@@ -1,6 +1,6 @@
 # `internal/grant/` — Core Domain, Authorization, and Rhiza Store
 
-`internal/grant` implements Grant's authorization engine, external identity verification, lifecycle management, and replicated SQLite storage on top of `rhiza v0.27.5`.
+`internal/grant` implements Grant's authorization engine, external identity verification, lifecycle management, and replicated SQLite storage on top of `rhiza v0.27.6`.
 
 ## Key Areas
 
@@ -14,4 +14,4 @@
   - `LookupResources` performs bounded, cursor-paginated reverse lookup (`limit` `1..1000`, default `100`) using `idx_role_bindings_active_lookup`.
 - **External Identity Verification**: [auth_external.go](auth_external.go), [auth_jwks.go](auth_jwks.go), [auth_goauthy.go](auth_goauthy.go), [auth_cache.go](auth_cache.go)
   - Supports `jwks`, `rauthy`, `oidc`, `external-check`, `pocketbase`, and `goauthy` modes with bounded (`4096`) identity caching and `refreshMu`-serialized JWKS updates.
-- **Backups & Authority Imports**: [store_backup.go](store_backup.go), [store_authority.go](store_authority.go)
+- **Backups**: [store_backup.go](store_backup.go)
