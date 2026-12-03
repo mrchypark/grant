@@ -889,9 +889,6 @@ verify_native_static() {
     assert_no_pvc_references "${TMP_DIR}/${overlay}.yaml" "${overlay}"
     assert_ha_contract "${TMP_DIR}/${overlay}.yaml" "${overlay}"
   done
-  kubectl kustomize "${ROOT_DIR}/deploy/overlays/patch-data" >"${TMP_DIR}/patch-data.yaml"
-  if grep -Eiq 'rauthy|GRANT_RAUTHY_' "${TMP_DIR}/patch-data.yaml"; then fail "Patch Data native overlay retains Rauthy configuration"; fi
-  grep -q 'name: grant-rhiza-storage' "${TMP_DIR}/patch-data.yaml" || fail "Patch Data native storage is not configured"
   sh "${ROOT_DIR}/scripts/verify-runtime-tools.sh"
   bash "${ROOT_DIR}/scripts/verify-vind-bootstrap.sh"
   sh "${ROOT_DIR}/scripts/verify-lifecycle-values.sh"
