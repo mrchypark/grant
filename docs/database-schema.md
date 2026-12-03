@@ -32,6 +32,8 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 ## Grant 테이블
 
+초기 DDL에 남아 있는 `patch_data_authority_imports`와 `patch_data_authority_import_entities`는 폐기된 테이블이다. 후속 마이그레이션이 두 테이블을 삭제하므로 현재 스키마에는 포함되지 않는다.
+
 ### `users`
 
 사용자 기본 프로필. 로그인 주체의 내부 ID, 이메일 스냅샷, 표시 이름, 활성 여부를 저장한다. `users.active`는 Grant의 로컬 kill switch다. identity 동기화나 bootstrap은 기존 사용자의 값을 덮어쓰지 않으며, master 관리자 API만 이 값을 변경한다. 비활성 사용자는 인증 및 모든 권한 판정에서 거부된다.

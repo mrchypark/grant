@@ -28,9 +28,7 @@
 |---|---|---|
 | `grant` | HTTP server (`voter` or `learner`) and CLI migration/restore | [cmd/grant/main.go](../cmd/grant/main.go) |
 | `grant-admin` | Standalone Admin UI server | [cmd/grant-admin/main.go](../cmd/grant-admin/main.go) |
-| `grant-patch-data-manifest-digest` | Canonical SHA-256 `manifestDigest` tool for authority imports | [cmd/grant-patch-data-manifest-digest/main.go](../cmd/grant-patch-data-manifest-digest/main.go) |
 | `grant-management-catalog` | Emits the management route registry / action catalog | [cmd/grant-management-catalog/main.go](../cmd/grant-management-catalog/main.go) |
-| `patch-data-catalog` | Emits reference HTTP capability catalog / stage payload | [cmd/patch-data-catalog/main.go](../cmd/patch-data-catalog/main.go) |
 
 ### 2.2 Runtime Modes and Read Consistency
 
