@@ -107,27 +107,101 @@ SHA256 `d5564c4906fcd4bcf5f3ae22371e2dfe997e5552cc1c68137a5d329f9da6a32f`;
 crate bytes and registry state were not independently verified here. The optional
 upstream HTTP service/client and Rust/native artifacts are not adopted.
 
-## Verification status at first candidate commit
+## Local results and unresolved timeout
 
-Required artifact identity checks finished before updating either module. This
-first commit permits independent native CI while local checks continue. Pending
-checks are not passes; final results will be a documentation follow-up commit.
+Source candidate `c2d79a51d5e11ecb4b7ef6eb98b52722d4330645` committed the artifact
+gate and pending status first. All later changes are results documentation;
+runtime/helper code, assertions and timeouts are unchanged. The parent separately
+pushed that candidate and opened [draft PR40](https://github.com/mrchypark/grant/pull/40)
+for native CI. It was observed open/draft at that exact head and was not marked
+ready here. This session did not push, merge, release or deploy.
 
-| Check | Initial status |
+| Command / check | Local result |
 | --- | --- |
-| Exact tag/module/dependency origins and sums | PASS, recorded above. |
-| Repeated Local recovery `go test -race -json -count=2 ./internal/grant -run '^(TestRestoreLocalStorage.*\|TestServiceLocalArchiveTotalLoss)$' -timeout=5m` | RUNNING. Each authority/service test loses its complete owned data directory twice per repetition. |
-| Root `go test -race -json -count=1 -timeout=15m ./...` | QUEUED after targeted Local tests. |
-| Helper race/vet/module verification/tidy | RUNNING in `scripts/replica-members-src`. |
-| CGO-disabled host/Linux AMD64/ARM64 builds and host helper contract | QUEUED. |
-| Root vet/module verification/tidy; standalone/no-PVC/render/tool/docs checks | QUEUED. |
-| `sh scripts/verify-go-container.sh` | UNVERIFIED: exit 1 at native AMD64 guard. |
-| `sh scripts/verify-standalone-container.sh` | UNVERIFIED: exit 1 at native AMD64 guard. |
-| `sh scripts/verify-independent-object-dr.sh` | UNVERIFIED: exit 1 at native-daemon ownership guard; S3/GCS/Azure contract and DR execution not run. |
+| Exact tag/module/dependency origins and sums | PASS before pin changes. |
+| `go test -race -json -count=2 ./internal/grant -run '^(TestRestoreLocalStorage.*\|TestServiceLocalArchiveTotalLoss)$' -timeout=5m` | **FAIL**, exit 1, package 237.181s: 11 top-level passes, 1 failure. Exact failure and narrow controls below. |
+| `go test -race -json -count=1 -timeout=15m ./...` | **NOT RUN**: the shell's `set -e` stopped at the preceding failed Local gate. No full-root race pass is claimed; no broad retry was started. |
+| `(cd scripts/replica-members-src && go test -race -json -count=1 ./...)` | PASS, 2.073s. |
+| `go vet ./...`, `go mod verify`, `go mod tidy -diff` in root and helper | PASS in both; no module drift. |
+| `CGO_ENABLED=0 go build ./...` and host `go build -trimpath -o ../runtime-build/grant ./cmd/grant` | PASS on darwin/arm64. |
+| `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../runtime-build/grant-linux-amd64 ./cmd/grant` | PASS: statically linked ELF; exact Rhiza/LatticeDB sums and clean candidate revision in binary metadata. |
+| Same Linux command with `GOARCH=arm64` and `grant-linux-arm64` output | PASS: statically linked ELF, same modules and clean candidate revision. Cross-compilation is not native execution. |
+| Actual host multicall `replica-members` vs cached `scripts/replica-members` | PASS: byte-identical synthetic member output, 32-byte public key, private token absent, malformed input rejected. |
+| `sh scripts/verify-standalone-deployment.sh` | PASS: manifest/ConfigFromEnv and real restore CLI checks. |
+| `sh scripts/verify-standalone-nopvc-deployment.sh` | PASS for synthetic remote-S3 configuration, async/before-ack handling and negative storage/config cases. `TestNoPVCProvidedConfig` SKIPPED: no real Secret file supplied. |
+| `sh scripts/verify-rhiza-deployment.sh`, `sh scripts/verify-runtime-tools.sh`, `sh scripts/verify-docs.sh`, `git diff --check` | PASS: rendering, packaging, links/schema inventory and whitespace. |
+| `sh scripts/verify-go-container.sh` | UNVERIFIED, exit 1: `container smoke requires a native AMD64 Docker daemon; emulation is not deployment proof`. |
+| `sh scripts/verify-standalone-container.sh` | UNVERIFIED, exit 1: `requires native AMD64 daemon; emulation is not deployment proof`. |
+| `sh scripts/verify-independent-object-dr.sh` | UNVERIFIED, exit 1: `bridge/proxy or unknown Docker context; independent native daemon ownership requires owner review`. All S3/GCS/Azure contract and DR executions remain unqualified. |
+
+The first `TestRestoreLocalStorageAuthorityContinuity` failed at
+`internal/grant/local_storage_recovery_authority_test.go:109` after 90.40s:
+
+```text
+open local storage for recovery: replay local decisions: context deadline exceeded
+    context deadline exceeded
+```
+
+Its existing context has a **90-second budget for the entire test**, including
+initial startup, authority setup, retained-directory restore and two complete
+data-directory losses. The error occurred in the first lost-directory restore;
+it does not measure 90 seconds of replay alone. No value, ownership, authorization
+or data-integrity assertion failed. In the same process, without code changes,
+the second authority repetition passed in 29.88s. Service total-loss recovery
+passed both repetitions, 70.27s and 37.86s. No-Grant-SQL recovery passed for async
+and before-ack; configuration rejection, cancellation and evidence preservation
+also passed. Each successful authority/service test checks two total directory
+losses, ownership revision, allow/deny behavior and new writes after recovery.
+
+Recorded host load averages around the initial run reached 196.83 (one minute)
+and 129.78 later. Concurrent builds/checks were active. After those commands
+finished, a bounded fresh-store ABBA comparison used the same Grant source and
+unchanged test with `GOMAXPROCS=2`, `-p=1`, `-race -json -count=1`, the same
+`-run '^TestRestoreLocalStorageAuthorityContinuity$'`, and `-timeout=5m`.
+The internal 90-second context and all assertions remained intact. Only control
+runs supplied `-modfile=../runtime-build/control-v0277.mod`, made from this
+checkout's module files and pinned to Rhiza v0.27.7 / LatticeDB v0.16.1. No PR39
+file, old dataset or archive was reused. Control checksums were verified.
+
+| Sequential fresh process | Test result / seconds |
+| --- | --- |
+| Control v0.27.7 / v0.16.1, first | PASS / 8.31 |
+| Candidate v0.28.0 / v0.17.0, first | PASS / 8.45 |
+| Candidate, second | PASS / 8.37 |
+| Control, second | PASS / 8.62 |
+| Candidate with original default runtime/build concurrency, no GOMAXPROCS override or `-p` flag | PASS / 9.08 |
+
+The final default-concurrency command was
+`go test -race -json -count=1 ./internal/grant -run '^TestRestoreLocalStorageAuthorityContinuity$' -timeout=5m`.
+The comparison's one-minute host load fell from 14.91 toward 7; the final default
+check recorded 7.28 to 6.65. These small, later samples do not establish performance
+equivalence or prove the cause of the first timeout.
+
+**Diagnosis remains unresolved.** The observed failure mechanism is shared
+test-context exhaustion, with high host contention as a supported hypothesis.
+A persistent functional regression was not reproduced by the narrow controls,
+including the unchanged default-concurrency candidate check. This does not prove
+that overload was the sole cause or exclude intermittent SDK/runtime behavior.
+The original failed attempt is retained and is not converted into a pass. Draft
+PR40's independent native CI remains a separate gate; this report does not mark
+the candidate ready.
+
+## Evidence, scope and cleanup
+
+All logs and exact artifact metadata remain beside the worktree at
+`/private/tmp/grant-rhiza-v0280.wh8Mn8/evidence`. Key files are
+`local-recovery-race.jsonl` (original failure), `authority-attempts.txt`,
+`host-load.log`, `control-1.jsonl`, `candidate-1.jsonl`, `candidate-2.jsonl`,
+`control-2.jsonl`, `comparison-host.log`, `default-authority-recheck.jsonl`,
+`default-recheck-host.log`, `config-and-static.log`, and the three native guard
+logs. Control modfile/sums, built-binary hashes and Go module/VCS metadata are
+retained as evidence; no tests or runtime files were edited to obtain results.
 
 Current platform is Go 1.27.4 darwin/arm64, Docker context `kiri`, Linux arm64
-server. Native isolation guards were not bypassed; no provider fixtures,
-containers or volumes were created. No cloud, cluster, production, other-project,
-push, merge or release operation is part of this assessment. Logs and exact asset
-metadata are retained at `/private/tmp/grant-rhiza-v0280.wh8Mn8/evidence`.
-Test/build cleanup will be recorded when running verification finishes.
+server. No guard was bypassed and no provider container/volume was created.
+No live cloud, Kubernetes, fencing, HA/Chaos, old-archive, downgrade or other-project
+qualification is claimed. No shared Yeoul database was modified.
+Owned verification processes have exited; task-specific binaries, helper cache,
+control module files and synthetic input are removed after recording evidence.
+The original checkout, PR39 worktree, current candidate and logs are preserved.
+Cleanup absence checks are recorded in `cleanup.txt`.
