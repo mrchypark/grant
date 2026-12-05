@@ -2,7 +2,11 @@
 
 Grant's Rhiza database is not file-compatible with Hiqlite. Rauthy remains a separate identity system with its existing backup/lifecycle controls. The old Grant/Rauthy encrypted backup-pair procedures are retained in [history/hiqlite/backup-restore.md](history/hiqlite/backup-restore.md) for recovering a legacy source; do not run the Hiqlite restore wrapper around the Go executable.
 
-Current source selects Rhiza v0.27.6. The v0.9.1 / v0.23.0 qualification
+Current source selects Rhiza v0.28.0. The v0.9.1 / v0.23.0 qualification
+is historical. The [v0.28.0 assessment](rhiza-v0.28.0-assessment.md) covers only
+fresh candidate stores and same-version recovery. Its LatticeDB Go v0.17.0 Graph
+catalog is rejected by v0.16.1 binaries; a matching Rhiza policy marker does not
+qualify old archives, downgrade, mixed peers or a rolling upgrade. The evidence
 below is historical and does not by itself qualify the current runtime.
 The current deployment is greenfield: start with a new, empty data directory and
 an independent archive or object-store namespace. Migration and reuse of data or
