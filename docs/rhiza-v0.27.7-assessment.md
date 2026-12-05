@@ -94,25 +94,31 @@ in-place production migration. No compatibility implementation was added.
 
 ## Verification
 
-This first candidate commit is reviewable while long-running checks continue.
-It is not a completed qualification. A follow-up commit will record final results.
+The first candidate commit, `93913ae11c405ec4f6b4355d87a0565a09511ae3`, recorded
+long-running checks as pending so native CI could start independently. The results
+below update that snapshot; runtime/helper contents have not changed since it.
 All commands run from the isolated Grant checkout unless otherwise shown.
 Local recovery uses owned temporary directories and independent filesystem
 archives; it is not remote DR.
 
-| Command / check | Status at the first candidate commit |
+| Command / check | Result |
 | --- | --- |
 | `go mod download -json github.com/mrchypark/rhiza@v0.27.7` and LatticeDB Go v0.16.1 download | PASS: exact origins and sums recorded above. |
 | `go mod verify` in root and `scripts/replica-members-src` | PASS: all modules verified in both. |
-| `go vet ./...` | PASS. |
+| `go vet ./...` in root and `scripts/replica-members-src` | PASS in both. |
+| `go mod tidy -diff` in both modules | PASS: no module drift. |
 | `CGO_ENABLED=0 go list -deps -json ./cmd/grant` | PASS: no selected Cgo files; does not prove container execution. |
-| `go test -race -count=1 -v -timeout=15m ./...` | RUNNING: full root suite, including Local recovery and authority continuity. |
+| `go test -race -count=1 -v -timeout=15m ./...` | PASS: 381 top-level tests passed, 7 skipped, 0 failed; no race warning. `internal/grant` 528.995s, `internal/api` 211.117s, `cmd/grant` 41.856s. |
+| `go test -race -count=1 -v ./internal/grant -run '^(TestRestoreLocalStorage.*\|TestServiceLocalArchiveTotalLoss)$' -timeout=5m` | PASS: dedicated Local recovery run, 18.005s. Started while the full suite's completion was still pending; neither run was interrupted. |
 | `(cd scripts/replica-members-src && go test -race -count=1 -v ./...)` | PASS: `grant.local/replica-members`, 2.511s. |
-| `CGO_ENABLED=0 go build ./...` and Linux amd64/arm64 builds | RUNNING; successful cross-compilation will not establish native execution. |
+| `CGO_ENABLED=0 go build ./...` | PASS on darwin/arm64. |
+| `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../runtime-build/grant-linux-amd64 ./cmd/grant` | PASS: statically linked ELF, expected Rhiza/LatticeDB versions in `go version -m`. |
+| `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../runtime-build/grant-linux-arm64 ./cmd/grant` | PASS: statically linked ELF, same expected module versions. Cross-compilation does not establish native execution. |
 | `sh scripts/verify-standalone-deployment.sh` | PASS: rendered configuration and restore CLI checks. |
-| `sh scripts/verify-standalone-nopvc-deployment.sh` | RUNNING after standalone check; synthetic S3 configuration only. |
-| `sh scripts/verify-rhiza-deployment.sh` and `sh scripts/verify-runtime-tools.sh` | QUEUED in the configuration/static runner. |
-| Host multicall/cached member-helper agreement and token-redaction smoke | RUNNING; synthetic inputs, no voter or network access. |
+| `sh scripts/verify-standalone-nopvc-deployment.sh` | PASS: synthetic remote-S3 configuration, async/before-ack preservation, missing/invalid durability and storage rejection, local filesystem/endpoint overrides. `TestNoPVCProvidedConfig` SKIPPED because no actual Secret file was supplied. |
+| `sh scripts/verify-rhiza-deployment.sh` and `sh scripts/verify-runtime-tools.sh` | PASS: rendered manifests and packaging checks; no cluster execution. |
+| `sh scripts/verify-docs.sh` and `git diff --check` | PASS: local links/schema inventory and whitespace. |
+| Host multicall/cached member-helper agreement and token-redaction smoke | PASS: `CGO_ENABLED=0 go build -trimpath -o ../runtime-build/grant ./cmd/grant`, invoke its `replica-members` symlink and `scripts/replica-members` on the same synthetic stdin; byte-identical output, 32-byte public key, no private token, malformed input rejected. |
 | `sh scripts/verify-go-container.sh` | UNVERIFIED, exit 1 at preflight: requires native AMD64 Docker daemon. |
 | `sh scripts/verify-standalone-container.sh` | UNVERIFIED, exit 1 at preflight: same architecture restriction. |
 | `sh scripts/verify-independent-object-dr.sh` | UNVERIFIED, exit 1 before fixtures: Kiri context fails the native-daemon ownership allowlist. All S3/GCS/Azure provider contracts and recovery executions remain unqualified. |
@@ -123,8 +129,43 @@ or volumes were created by those rejected checks. No live cloud, Kubernetes
 cluster, fencing, HA recovery, Chaos Mesh, old-state migration or production
 operation was attempted. No Grant image was published.
 
+The seven root skips are `TestGrantAdminBrowserPreview`,
+`TestExposureOrganizationContextE2E`, `TestPrincipalExposureNativePDP`,
+`TestPrincipalExposureProcess`, `TestIndependentObjectDRHelper`,
+`TestIndependentObjectDR`, and `TestSingleVoterRestoreObjectAdapters`.
+They require optional preview, other-project artifacts, or explicitly enabled
+native-Docker fixtures. Skips are not passes; no other project was opened to
+supply them. The no-PVC actual-Secret skip is additional to this root-suite count.
+
+Local recovery passed both `TestServiceLocalArchiveTotalLoss` (6.58s) and
+`TestRestoreLocalStorageAuthorityContinuity` (13.89s): each deletes the entire
+owned data directory twice while retaining the independent filesystem archive,
+checks ownership revision and allow/deny behavior, and writes/reads new state.
+`TestRestoreLocalStorageNoGrantSQL` passed for async and before-ack; rejection,
+cancellation and evidence-preservation tests also passed. The CLI entrypoint
+passed in the root race suite (32.56s). These are clean-close filesystem recovery
+results, not SIGKILL, remote-provider recovery, partition fencing or an async
+zero-loss guarantee.
+
+Build jobs crossed the first candidate commit. The host and AMD64 metadata record
+base `4400591` with `vcs.modified=true`; ARM64 records clean `93913ae`. The module
+versions and evaluated runtime/helper files match the candidate in all three.
+These are local build checks, not published-image provenance.
+
 The worktree is `/private/tmp/grant-rhiza-v0277.U4q42v/checkout`, branch
 `feature/rhiza-v0.27.7-assessment`. Logs and artifact metadata are retained beside
 it in `/private/tmp/grant-rhiza-v0277.U4q42v/evidence`. The original Grant checkout
-and other worktrees are preserved. Test/build cleanup will be verified after the
-running commands finish; retaining the worktree and evidence is intentional.
+and other worktrees are preserved. Owned build binaries, synthetic member input,
+symlinks and the task-specific helper cache were removed after recording hashes
+and metadata; absence was verified. All launched verification commands exited.
+The recorded root Go/test processes and its temporary Go build directory are
+absent; Go tests completed their owned temporary-data cleanup. No containers or
+volumes were created by the rejected native checks. Retaining the worktree and
+evidence is intentional. No shared Yeoul database was modified; the checked
+continuity was historical context, and this candidate's evidence stays with Grant.
+
+The required Go artifacts and Grant consumers pass this local source assessment.
+The candidate is committed for review, not merged or released. Native AMD64
+image execution, all three provider contracts/DR, actual deployment credentials,
+and operational fencing remain separate qualification requirements; historical
+images and upstream release checks do not satisfy them.
