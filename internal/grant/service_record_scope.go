@@ -160,12 +160,24 @@ func (s *Service) actionAgreementExpiry(ctx context.Context, provider, resourceT
 	if err != nil || len(bounds) != 1 {
 		return time.Time{}, serviceError(503, "record scope agreement lease unavailable")
 	}
-	if bound := rowString(bounds[0], "expires_at"); bound != "" {
-		expiry, err := time.Parse(agreementTimeLayout, bound)
-		if err != nil {
-			return time.Time{}, serviceError(503, "record scope agreement lease invalid")
-		}
-		return expiry, nil
+	bound, ok := bounds[0]["expires_at"]
+	if !ok {
+		return time.Time{}, serviceError(503, "record scope agreement lease unavailable")
 	}
-	return time.Time{}, nil
+	if bound == nil {
+		return time.Time{}, nil
+	}
+	var expiry time.Time
+	switch value := bound.(type) {
+	case string:
+		expiry, err = time.Parse(agreementTimeLayout, value)
+	case time.Time:
+		expiry = value.UTC()
+	default:
+		return time.Time{}, serviceError(503, "record scope agreement lease invalid")
+	}
+	if err != nil || expiry.IsZero() {
+		return time.Time{}, serviceError(503, "record scope agreement lease invalid")
+	}
+	return expiry, nil
 }

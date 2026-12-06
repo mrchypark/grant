@@ -290,7 +290,7 @@ func TestExactCapabilityAgreementLeaseContextParity(t *testing.T) {
 			if _, err = f.voter.ActivateHttpCapabilityGenerationAdmin(ctx, "compos", ActivateHttpCapabilityGeneration{TargetGeneration: 1, TargetCatalogDigest: stage.CatalogDigest}); err != nil {
 				t.Fatal(err)
 			}
-			until := time.Now().UTC().Add(4 * time.Second).Format(agreementTimeLayout)
+			until := time.Now().UTC().Add(4 * time.Second).Truncate(time.Microsecond).Add(68 * time.Nanosecond).Format(agreementTimeLayout)
 			f.exec(t, `INSERT INTO agreements(id,agreement_type,grantor_organization_id,grantee_organization_id,status,title,ends_at,created_at,updated_at) VALUES('exact-lease','delegation','conalog-grant','conalog-grant','active','Window','`+until+`','now','now')`)
 			f.exec(t, `UPDATE role_bindings SET agreement_id='exact-lease' WHERE id='read-collection'`)
 			f.exec(t, `UPDATE role_bindings SET state='disabled' WHERE id='z-overlap'`)
@@ -323,6 +323,42 @@ func TestExactCapabilityAgreementLeaseContextParity(t *testing.T) {
 			expires, _ := time.Parse(time.RFC3339Nano, out.ExpiresAt)
 			if err != nil || !out.Allowed || expires.Sub(issued) != 5*time.Second {
 				t.Fatalf("permanent neighboring grant changed: %+v %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAgreementLeasePreservesNanoseconds(t *testing.T) {
+	f, ctx, _, _ := resolvedContextFixture(t)
+	f.exec(t, `INSERT INTO agreements(id,agreement_type,grantor_organization_id,grantee_organization_id,status,title,created_at,updated_at) VALUES('precision-lease','delegation','conalog-grant','conalog-grant','active','Window','now','now')`)
+	f.exec(t, `UPDATE role_bindings SET agreement_id='precision-lease' WHERE id='read-collection'`)
+	instant := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		nanos int
+	}{
+		{"microsecond", 614295000},
+		{"nanosecond", 614295068},
+		{"single nanosecond", 1},
+		{"unbounded", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bound any
+			var want time.Time
+			if tc.nanos >= 0 {
+				want = instant.Add(4*time.Second + time.Duration(tc.nanos))
+				bound = want.Format(agreementTimeLayout)
+			}
+			if _, err := f.voter.store.Exec(ctx, "UPDATE agreements SET ends_at=? WHERE id='precision-lease'", bound); err != nil {
+				t.Fatal(err)
+			}
+			for _, svc := range []*Service{f.voter, f.learner} {
+				got, err := capabilityAuthorizationRead(ctx, svc, func(ctx context.Context) (time.Time, error) {
+					return svc.actionAgreementExpiry(ctx, "compos", "object_type", "compos.read", "conalog-grant", instant)
+				})
+				if err != nil || !got.Equal(want) {
+					t.Fatalf("lease changed precision or became unbounded: got=%s want=%s err=%v", got, want, err)
+				}
 			}
 		})
 	}
