@@ -70,7 +70,7 @@ File and conditional request headers can be explicitly allowed, including Range 
 
 ## Record-level list scope
 
-An authorized GET catalog entry can declare `recordScope` with `filterParameter`, `rowKey`, `grammar: fexpr`, `maxIds`, `maxFilterBytes`, sorted root-level `allowedFields`, and an optional `sortParameter`. Its existing action and resource type identify per-record authority. The constant resource ID identifies the list request only; it does not grant all records or require a fabricated collection permission.
+An authorized GET catalog entry can declare `recordScope` with `filterParameter`, `rowKey`, `grammar: fexpr`, `maxIds`, `maxFilterBytes`, sorted explicit ordinary field-path `allowedFields`, and an optional `sortParameter`. Its existing action and resource type identify per-record authority. The constant resource ID identifies the list request only; it does not grant all records or require a fabricated collection permission.
 
 Grant verifies principal and active organization membership, plus application action scope and consent in application mode, then evaluates exact candidate record IDs through its existing authorization engine in one fenced view. User mode omits only application admission/consent. The decision includes `recordScope.ids` as a sorted unique list. An empty array means a legitimately empty result scope; a missing scope is not equivalent. Literal `*` remains a literal resource ID, never a wildcard. Candidate enumeration is capped at 1000 and authorized output at the catalog's `maxIds` (at most 199); overflow fails closed rather than truncating.
 
@@ -176,8 +176,11 @@ Resolved capabilities use versioned PEP receipts. Application catalogs containin
 resolved capabilities explicitly publish application mode and policy revision;
 ordinary application catalogs retain omitted metadata. Default required and
 explicit orgless modes retain their meanings. Resolved context excludes batch
-and response-reference authorization and requires header-json collection scopes.
-Platform management still requires its explicit configured organization.
+and response-reference authorization. Its collection scopes use one of the
+explicit bounded transports: header-json, native-query-membership or pep-mutation.
+Exact-resource decisions can omit scope. Platform management still requires its
+explicit configured organization. Native READ and PEP mutation transports do
+not add backend context adapters.
 
 ## Configuration boundaries
 
@@ -201,3 +204,258 @@ explicit live `user` PEP policy, active local user/membership and exact authorit
 This is a private trust contract, not permission to expose identity headers on a
 public listener. Matching PEP/backend scope enforcement and deployment-specific
 acceptance remain required; Grant unit/race tests alone do not establish them.
+
+## PEP-only native query membership (unreleased)
+
+`recordScope.transport: "native-query-membership"` is a separate opt-in READ
+transport, not an alias for `header-json` or the existing expression mode. Grant
+returns the same complete sorted `ids` and canonical ordered-ID `digest`, using
+one fenced snapshot, one validation time and bounded internal pages. It retains
+5000 candidate IDs per organization, up to the catalog's `maxIds` (at most 5000),
+48 KiB serialized scope and the existing read budget and agreement/PEP leases.
+There is no truncation, cursor permit, OR-199 fallback, or separate-view page union.
+Resolved organization context explicitly supports this transport with the same
+active-membership, native action/resource, application and lease checks.
+
+The catalog selects a fixed-width lower-ASCII-alphanumeric domain with
+`tokenLength` (1–256 bytes) and `tokenFormat: "lowerAsciiAlnum"`. Grant rejects an
+authorized ID outside that domain rather than returning a partial scope.
+`scopeParameter` names a server-only native query carrier; it cannot be declared
+as a public query parameter or filter/sort/projection/pagination role, including
+case aliases. `scopeReference` is one
+bounded native identifier reference, optionally `@`-prefixed, with ordinary dotted
+identifier segments. Its final segment must exactly equal `scopeParameter`;
+the preceding namespace stays backend-owned catalog data, not a fixed request macro or
+an expression template. Neither field is accepted on other scope transports.
+
+The PEP encodes the complete IDs as `|id1|id2|...|idN|` and supplies the configured
+carrier exactly once. Its native predicate combines the nonempty row-key guard
+and reference membership with the fully parsed admitted client filter. An empty
+scope uses an always-false predicate. `maxExpressions` must admit at least the two
+reserved authorization leaves: a budget of 200 permits at most 198 client leaves,
+not 199. `maxFilterBytes` bounds the final decoded filter, and
+`maxEncodedURLBytes` bounds the entire emitted URL. The PEP, not Grant, parses and
+emits that native filter and enforces these outgoing budgets. Grant stores and
+binds the policy; it does not execute backend query syntax or fetch business rows.
+
+The mode requires GET, no body, authorized access, `request.authorization:
+"service-token"` and explicit `responseProjection`. It excludes mutations,
+batches, expansion authorization and context query parameters. The backend stays
+an ordinary native API: no authorization-context header or backend scope
+interpreter is involved. The PEP must reject client carrier spoofing, check the
+whole receipt, apply the native predicate before native sort/page/count, verify
+response selectors, and project allowed fields before releasing success bytes.
+No local row filtering, count repair or page fanout substitutes for native scope.
+
+### Generic response projection metadata
+
+`responseProjection` is an optional authorized/service-token output feature:
+GET supports root/list responses with or without `recordScope`; separate
+POST/PATCH JSON mutation policies may declare root-only success projection.
+Its typed field order is `recordPointer`,
+`listItemsPointer`, `fields`, `internalScopeField`, `envelopeFields`,
+`queryParameter`. Exactly one pointer is present: `recordPointer: ""` selects a
+root record, while `listItemsPointer: "/items"` selects one top-level array.
+Explicit null, duplicate/aliased/unknown policy members, nested envelopes,
+unsorted or duplicate fields, wildcards and modifiers are rejected.
+
+`fields` is the nonempty exact output whitelist and default, with ordinary dotted
+paths. A declared root grants its entire subtree; permission for a child does not
+implicitly grant its parent. List policies enumerate sorted unique
+`envelopeFields`, including the selected array member; root records have no
+envelope. `internalScopeField` is required and equals `recordScope.rowKey` for
+native membership. Without scope it is optional; if set it requires a pathSegment
+resource, and the PEP verifies it against the checked receipt resource ID.
+Constant-action lists/views omit it.
+
+The optional `queryParameter` follows `envelopeFields` and falls back to
+`recordScope.projectionParameter`. If both are set, they must match. An effective
+parameter must be explicitly declared as optional, nonrepeated bounded text. If
+neither is configured, the PEP enforces the default output policy without
+inventing a backend query parameter. Grant treats field names, response shapes
+and backend budgets as typed, digest-bound catalog metadata, not a separate
+field-authorization decision API.
+
+For READ, the PEP projects only bounded valid HTTP 200 JSON; POST/PATCH success
+projection additionally supports 201 and must select a single root record.
+Projection preserves native values and
+envelope count/page semantics, rejecting selector mismatches and removing internal
+fields before output. Existing `response.errorStatuses` admission still controls
+error passthrough: declared native errors retain their status/body and no-store;
+projection does not replace them with blanket dependency errors. File/range/HEAD,
+304 success projection and expansion graphs remain excluded. Native READ transport
+does not permit writes; scoped mutations are a separate feature below. DELETE
+success projection is not supported. A post-dispatch mutation projection or
+transport failure is an unknown outcome, not a rollback or retry guarantee.
+
+Exact membership additionally requires application-owned proof that all stored
+candidate selectors have the declared fixed-width lowercase scalar domain and
+that the configured reference denotes the carrier. Scope-token checks alone do
+not establish stored-row invariants. No new database constraint or schema rule is
+created here; without that native-backend proof, deployment remains unqualified.
+All new optional fields are omitted on older catalogs, preserving their typed
+serialization and digests. Contract/catalog changes require new pins and explicit
+activation; no new startup environment switch or decision wire is added.
+
+## PEP-only catalog overview (unreleased)
+
+| Feature | Catalog declaration | Enforcement boundary |
+| --- | --- | --- |
+| Native READ membership | `recordScope.transport: native-query-membership` | PEP adds one server carrier and bounded native predicate before backend sort/page/count. READ only; no backend Grant context. |
+| Response privacy | `responseProjection` | GET root/list 200; POST/PATCH JSON root-only 200/201. Explicit whitelist/default, internal selectors removed, admitted native errors preserved. |
+| Normal-writer mutations | `request.fieldConstraints`, `request.scopeBinding`, `recordScope.transport: pep-mutation` | PEP constrains original fields, checks action-specific parent scope and normal-writer invariants, performs fixed ordinary lookup for PATCH/DELETE, then checks leases before dispatch. |
+| Scalar data criteria | `dataConditions` | PEP composes explicit scalar criteria with client/native scope once before page/count and checks original responses before projection. Not composed Grant permissions. |
+
+All are opt-in digest-bound catalog metadata. They do not create new startup
+registries, schema constraints, IdP adapters, permission inheritance or wildcard
+bindings. Field names, token lengths, native paths/references and reviewed resource
+domains belong to application profiles; no backend/product names are built into
+common admission. Activation still requires reviewed cross-service catalog pins
+and actual backend qualification.
+
+### Parent-scoped mutation metadata
+
+Request serialization appends `fieldConstraints` then `scopeBinding` after
+`contentTypes`, omitting absent policies. `fieldConstraints` serializes
+`allowedFields`, optional `requiredFields`, then optional `domain`. Field arrays
+are sorted unique root identifiers, at most 128 entries; required fields are a
+subset. Field-only policies can constrain other unsafe JSON routes or empty
+body-none routes, including other credential modes. Opaque/multipart requests are
+unsupported rather than an exemption from declared field constraints.
+
+A scope binding requires authorized service-token transport and `pep-mutation`.
+POST uses a bounded original JSON body with an allowed, required parent field and
+no caller-assigned identity. PATCH/DELETE use exactly one fixed-origin ordinary
+GET preflight after the original mutation receipt allows: the looked-up identity
+must equal the validated path variable and its parent must occur in the same
+action's complete scope. PATCH disallows both identity and parent writes; DELETE
+is body-none with an explicit empty field allowlist. The lookup has its own
+bounded response size (at most 1 MiB), fixed canonical query and one declared path
+variable. It never requires an additional LIST/VIEW permission or forwards caller
+projection/query choices into lookup.
+
+The binding serializes `source`, `domain`, `identityField`, `parentField`, optional
+`pathVariable`, `lookupPathTemplate`, `lookupQuery`, `maxLookupBytes`, then
+`invariants`, then optional `denialResponse`. Its three exact invariant flags are `parentImmutableInDomain`,
+`serverAssignedIdentityInDomain`, and `pepOnlyUntrustedWriters`, all true. These
+attest an established, reviewed normal-writer contract; they are not DB guarantees
+or new business constraints. Offline administrative reparent/ID restore is
+excluded during live requests. Mutable or unqualified profiles must not activate.
+
+Lookup-only optional `denialResponse` reuses the strict constant JSON
+`status`/`body` shape, requires status404 declared in `response.errorStatuses`, and
+is at most4 KiB. The PEP uses the same configured status/body/public headers for
+a well-formed foreign-parent denial and an admitted native lookup404, avoiding
+an existence oracle. Without this policy, native lookup404 retains its admitted
+backend response. Empty scope and create denials remain403;
+malformed lookup, expiry and dependency failures retain their own behavior. The
+catalog owns the concrete body; no application-specific shape is hardcoded.
+
+`pep-mutation` uses mutation=true, json grammar, a constant collection resource,
+rowKey equal to parentField, allowedFields containing only that parent, configurable
+maxIds1..5000 and the fixed lower-ASCII token domain1..256 bytes. Only tokenLength
+and tokenFormat are admitted from the native READ additions: no carrier/header,
+reference, filter/sort/projection/pagination/context or READ expression/URL budget.
+It reuses `recordScope.ids` and `recordScope.digest`, complete fenced pages,
+48 KiB scope bytes, resolved contexts and the existing exact action/resource and
+nanosecond agreement/PEP leases. An empty scope denies at the PEP before lookup.
+The PDP does not turn read authority into mutation authority.
+
+Any scopeBinding opts the complete provider catalog into domain coverage. Every
+unsafe capability, including disabled entries and every credential mode, must
+declare fieldConstraints with a nonempty domain. Binding and constraint domains
+must match; every unsafe route into a protected domain requires its supported
+binding. Grant validates the complete set at staging and rechecks the inventory
+inside publication/activation transactions. This derives only from the complete
+authenticated catalog, not path/alias inference or a second manifest, environment
+setting or domain registry. Owners still must attest that route/alias domains
+match real backend semantics.
+
+The PEP rechecks original receipt, credential, catalog and cancellation deadlines
+before lookup and final dispatch. Native backend validation and transactions
+remain authoritative for business effects. No new lock, ID registry, transaction
+or general atomicity guarantee is introduced. Once dispatched, a timeout,
+projection failure or expired lease is an UNKNOWN outcome: do not assert rollback
+or automatically retry the write. Optional POST/PATCH root projection prevents
+implicit full-native-record disclosure; DELETE projection remains unsupported.
+
+### Bounded scalar data criteria
+
+Root optional `dataConditions` follows `responseProjection` in typed catalog
+order. Its fields are optional `filterParameter`, optional `allowedFields`,
+`maxFilterBytes`, `maxExpressions`, `rules`, optional `denialResponse`, then
+optional `sortParameter` (last). An explicit sort name falls back to the scope
+sort name when omitted; two nonempty names must match. Without scope, signed
+sorting uses `allowedFields`; no backend sort key is invented.
+It requires GET/authorized/service-token/body-none and explicit projection, and
+excludes mutations, batches and expansion. Rules are ANDed in declared order;
+there are1..200 rules within the declared expression budget and1..65536 complete
+predicate bytes. All applicable scope and data budgets apply: for example two
+scope leaves plus one criterion leave at most197 client leaves under a200 budget.
+
+Each rule serializes `field`, `operator`, `source`, optional raw JSON `value`,
+`parameter`, raw JSON `defaultValue`, then `format`. Only root scalar fields and
+string/bool literal values are supported; bool uses eq/ne, strings use lexical
+eq/ne/lt/lte/gt/gte. Query sources are optional, bounded, nonrepeated text with an
+explicit criterion mapping. Request-time sources use `rfc3339Nano` or `utcMillis`
+(`2006-01-02 15:04:05.000Z`). The PEP captures/resolves time and query defaults once
+per request, not once per row; missing query without a default denies, while an
+explicit empty-string default remains distinguishable from omission. There is no
+date interpreter, numeric rule, join, function, nested rule field or business
+permission composition.
+
+Native scope contextParameters stays empty. An extra ordinary query parameter is
+admitted only when a query-source criterion consumes it; it cannot collide with
+filter/sort/projection/page/carrier roles. Scoped criteria reuse the exact scope
+filter parameter and whitelist (omitted or identical); without scope, the policy
+must declare its client field whitelist and filter/projection/source roles.
+Only separately declared bounded uint/bool page options are additionally admitted.
+Declared sorting is optional bounded nonrepeated text. This supports profile-bound context
+filters without a blanket context escape hatch.
+
+Client filter/sort whitelist entries may name ordinary dotted paths explicitly,
+using the same identifier-segment syntax as projection paths. Unlike object-root
+output projection, a root filter whitelist entry does not grant descendants: the
+PEP matches each complete declared field path exactly. No wildcard, array index,
+modifier, function or macro is implied. `rowKey`, private carrier name and binding
+selectors remain root-only; criterion rule fields remain scalar root identifiers.
+Application catalogs own the concrete nested paths and backend qualification.
+
+Query parameters may append `omitFromUpstream` (optional bool, last after
+`repeated`) to declare an authorized GET routing hint. The hint remains optional,
+nonrepeated and subject to its normal bounded scalar validation, but has no data
+selection role. Its name cannot collide case-insensitively with public aliases,
+filter/sort/projection/page/carrier/criterion or resource-selector roles. The
+original complete query, including the hint, remains receipt-bound; only the
+private upstream hop drops the explicitly declared hint after authorization.
+This is not a blanket allowance for arbitrary context or unknown query keys.
+
+The PEP sends list criteria before native count/page, fetches criterion fields
+internally, checks the original root or every native list item using the same
+resolved values, and strips internal fields during projection. A failing list row
+rejects the whole response—never row dropping or count repair. Optional denial
+metadata is status403/404 plus a duplicate-free constant JSON object of at most
+4096 bytes; it can define a root denial shape. Backend errors retain existing
+response.errorStatuses behavior. Grant validates and binds this metadata only;
+it does not evaluate data rules or combine them into subject permissions.
+
+Only the new raw `value`, `defaultValue` and denial `body` metadata is normalized
+semantically at JSON marshal/decode boundaries: duplicate/null/invalid-UTF8 input
+rejects, object keys are sorted, and numbers retain exact decimal spelling rather
+than passing through floating point. HTML reescaping and equivalent JSON Unicode
+spellings do not alter pins; literal backslash-u text remains text. The existing
+typed catalog keeps Go field order and separator escaping, while the existing
+sorted contract serializer uses UTF-8 separators. Older metadata omissions and
+serializer conventions are unchanged.
+
+New raw metadata emits actual Unicode separators as explicit ASCII `\u2028` and
+`\u2029` escapes before any outer typed catalog encoder. This is a protocol byte
+rule, not a toolchain default: JSON v1 preserves raw fragments while JSON v2 can
+re-escape them. Direct raw-codec byte goldens and full typed-catalog byte fixtures
+must agree under both modes; contract JSON still uses its existing pair-aware
+UTF-8 separator conversion. Literal backslash-u text is never reinterpreted.
+The CI engine matrix compiles the actual dependency-free production catalog
+types/codecs and byte tests directly, without replacement types or copied codec
+implementations. This verifies both protocol engines; it does not claim that
+the complete service can disable JSON v2 when its SDK/SQLite dependencies import
+JSON v2 packages.

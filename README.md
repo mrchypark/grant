@@ -51,3 +51,5 @@ The unreleased [provider-bound user authorization API](docs/provider-user-author
 ### Trusted-PEP authentication (unreleased)
 
 `GRANT_AUTH_PROVIDER=gateway` opts into the existing trusted gateway identity path without IdP URL/client/secret configuration. Set a distinct 32-byte-or-longer `GRANT_TRUSTED_GATEWAY_KEY`; Bearer-only requests cannot authenticate in this mode. The private PEP must online-verify original credentials, strip caller identity headers and attest a stable issuer-scoped subject. Grant retains local membership, exact action/resource evaluation, learner fences and bound capability receipts. This provider-independent flow does not remove the existing optional authentication adapters or change the default provider. See [HTTP capabilities](docs/http-capabilities.md#configuration-boundaries) for startup settings, catalog opt-ins and live policy. These additions have not been released or deployed upstream.
+
+The [PEP-only catalog overview](docs/http-capabilities.md#pep-only-catalog-overview-unreleased) separates native READ scope, response projection, normal-writer mutation profiles and scalar data criteria for ordinary backends.

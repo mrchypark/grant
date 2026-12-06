@@ -559,3 +559,41 @@ each context at one shared time and fenced snapshot. Agreements and hierarchy do
 not create memberships or contexts. The bounded sorted resource union is a
 receipt observation, not a new stored relationship. Application contexts retain
 owning organization, action and consent checks. No DDL or user/role migration.
+
+## PEP-only READ catalog metadata (unreleased)
+
+Existing `provider_http_capability_sets.canonical_json` may opt into
+`recordScope.transport = "native-query-membership"`, with catalog-owned carrier,
+reference, fixed token domain and query budgets, plus `responseProjection` output
+shape/field metadata. These additions are digest-bound optional JSON members;
+there is no DDL, new column, identity migration or backend constraint.
+
+The existing exact action/resource bindings still supply the complete bounded
+ordered-ID scope. Resolved context continues to derive only active subject
+memberships; hierarchy and business relations create no new authority or context.
+Field and envelope declarations describe PEP response enforcement and do not
+create Grant field grants or stored relationships. Native backend query scope
+must be exact before page/count, with application-owner proof of the existing
+selector domain; no backend Grant scope adapter is required. Existing transports,
+mutation policies, membership semantics and nanosecond agreement/PEP lease bounds
+are unchanged. See [HTTP capabilities](http-capabilities.md#pep-only-native-query-membership-unreleased)
+for the runtime trust and qualification boundaries.
+
+## PEP mutation and data-criteria catalog declarations (unreleased)
+
+Optional request fieldConstraints/scopeBinding and root dataConditions extend
+only existing canonical capability JSON and its digest. No table, column,
+index, migration, DB writer constraint or business relationship is added.
+fieldConstraints.domain labels the reviewed resource domain; scopeBinding.domain
+must agree. Any binding opts the complete catalog into explicit unsafe-route
+classification and protected-domain binding coverage, including every credential
+mode and disabled alias. Staging/publication/activation checks derive this from
+the same immutable authenticated catalog, never a second registry or path guess.
+
+Normal-writer invariant declarations attest existing parent/identity/PEP writer
+behavior; they do not establish DB guarantees. Exact mutation actions still use
+the existing bindings, complete ordered scope and agreement/PEP lease checks.
+Data criteria describe profile-bound native scalar query/response checks at the
+PEP, not new Grant field grants, permission composition or inferred ownership.
+See the [PEP-only overview](http-capabilities.md#pep-only-catalog-overview-unreleased)
+for boundaries and unknown post-dispatch mutation outcomes.

@@ -56,7 +56,7 @@ func (s *Service) authorizedRecordScopeAt(ctx context.Context, provider string, 
 		return nil, serviceError(403, "forbidden: application action scope or consent is missing")
 	}
 	maxCandidates := 1000
-	if cap.RecordScope.Transport == "header-json" {
+	if cap.RecordScope.Transport == "header-json" || cap.RecordScope.Transport == "native-query-membership" || cap.RecordScope.Transport == "pep-mutation" {
 		maxCandidates = 5000
 	}
 	rows, e := s.store.Query(ctx, ReadStrong, "SELECT DISTINCT resource_id FROM role_bindings WHERE provider_id=? AND resource_type=? AND subject_organization_id=? AND state='active' ORDER BY resource_id LIMIT ?", provider, cap.Resource.ResourceType, principal.OrganizationID, maxCandidates+1)
@@ -66,7 +66,7 @@ func (s *Service) authorizedRecordScopeAt(ctx context.Context, provider string, 
 	if len(rows) > maxCandidates {
 		return nil, serviceError(503, "record scope candidate limit exceeded")
 	}
-	if cap.RecordScope.Transport == "header-json" {
+	if cap.RecordScope.Transport == "header-json" || cap.RecordScope.Transport == "native-query-membership" || cap.RecordScope.Transport == "pep-mutation" {
 		return s.authorizedHeaderRecordScopeAtTime(ctx, provider, cap, principal, validationTime, time.Now)
 	}
 	checks := make([]UserActionCheck, 0, len(rows))
@@ -124,6 +124,9 @@ func (s *Service) authorizedHeaderRecordScopeAtTime(ctx context.Context, provide
 		for _, id := range page.ResourceIDs {
 			if id == "" || boundedUTF8(id, 256) != nil || (len(scope.IDs) > 0 && id <= scope.IDs[len(scope.IDs)-1]) {
 				return nil, serviceError(503, "record scope has an unsupported or unordered identifier")
+			}
+			if (cap.RecordScope.Transport == "native-query-membership" || cap.RecordScope.Transport == "pep-mutation") && !nativeMembershipToken(id, cap.RecordScope.TokenLength) {
+				return nil, serviceError(503, "record scope identifier violates native membership token domain")
 			}
 			scope.IDs = append(scope.IDs, id)
 		}

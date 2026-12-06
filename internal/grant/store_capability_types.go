@@ -1,27 +1,65 @@
 package grant
 
+import "encoding/json"
+
 type HttpCapabilityResource struct {
 	ResourceType string                `json:"type"`
 	ID           HttpResourceExtractor `json:"id"`
 }
 type HttpCapability struct {
-	CapabilityID          string                     `json:"capabilityId"`
-	Version               uint64                     `json:"version"`
-	Enabled               bool                       `json:"enabled"`
-	AccessMode            HttpCapabilityAccessMode   `json:"accessMode"`
-	Method                string                     `json:"method"`
-	PathTemplate          string                     `json:"pathTemplate"`
-	ActionID              *string                    `json:"actionId"`
-	Resource              *HttpCapabilityResource    `json:"resource"`
-	Query                 HttpQueryPolicy            `json:"query"`
-	Request               HttpRequestPolicy          `json:"request"`
-	Response              HttpResponsePolicy         `json:"response"`
-	ContractDigest        string                     `json:"contractDigest"`
-	PathParameters        []HttpPathParameter        `json:"pathParameters,omitempty"`
-	RecordScope           *HttpRecordScopePolicy     `json:"recordScope,omitempty"`
-	Batch                 *HttpBatchPolicy           `json:"batch,omitempty"`
-	ResponseAuthorization *HttpResponseAuthorization `json:"responseAuthorization,omitempty"`
-	OrganizationContext   string                     `json:"organizationContext,omitempty"`
+	CapabilityID          string                        `json:"capabilityId"`
+	Version               uint64                        `json:"version"`
+	Enabled               bool                          `json:"enabled"`
+	AccessMode            HttpCapabilityAccessMode      `json:"accessMode"`
+	Method                string                        `json:"method"`
+	PathTemplate          string                        `json:"pathTemplate"`
+	ActionID              *string                       `json:"actionId"`
+	Resource              *HttpCapabilityResource       `json:"resource"`
+	Query                 HttpQueryPolicy               `json:"query"`
+	Request               HttpRequestPolicy             `json:"request"`
+	Response              HttpResponsePolicy            `json:"response"`
+	ContractDigest        string                        `json:"contractDigest"`
+	PathParameters        []HttpPathParameter           `json:"pathParameters,omitempty"`
+	RecordScope           *HttpRecordScopePolicy        `json:"recordScope,omitempty"`
+	Batch                 *HttpBatchPolicy              `json:"batch,omitempty"`
+	ResponseAuthorization *HttpResponseAuthorization    `json:"responseAuthorization,omitempty"`
+	OrganizationContext   string                        `json:"organizationContext,omitempty"`
+	ResponseProjection    *HttpResponseProjectionPolicy `json:"responseProjection,omitempty"`
+	DataConditions        *HttpDataConditionsPolicy     `json:"dataConditions,omitempty"`
+}
+
+type HttpDataConditionsPolicy struct {
+	FilterParameter string                           `json:"filterParameter,omitempty"`
+	AllowedFields   []string                         `json:"allowedFields,omitempty"`
+	MaxFilterBytes  uint64                           `json:"maxFilterBytes"`
+	MaxExpressions  uint64                           `json:"maxExpressions"`
+	Rules           []HttpDataConditionRule          `json:"rules"`
+	DenialResponse  *HttpDataConditionDenialResponse `json:"denialResponse,omitempty"`
+	SortParameter   string                           `json:"sortParameter,omitempty"`
+}
+
+type HttpDataConditionRule struct {
+	Field        string          `json:"field"`
+	Operator     string          `json:"operator"`
+	Source       string          `json:"source"`
+	Value        json.RawMessage `json:"value,omitempty"`
+	Parameter    string          `json:"parameter,omitempty"`
+	DefaultValue json.RawMessage `json:"defaultValue,omitempty"`
+	Format       string          `json:"format,omitempty"`
+}
+
+type HttpDataConditionDenialResponse struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
+}
+
+type HttpResponseProjectionPolicy struct {
+	RecordPointer      *string  `json:"recordPointer,omitempty"`
+	ListItemsPointer   *string  `json:"listItemsPointer,omitempty"`
+	Fields             []string `json:"fields"`
+	InternalScopeField string   `json:"internalScopeField,omitempty"`
+	EnvelopeFields     []string `json:"envelopeFields,omitempty"`
+	QueryParameter     string   `json:"queryParameter,omitempty"`
 }
 
 type HttpResponseResource struct {
@@ -84,6 +122,12 @@ type HttpRecordScopePolicy struct {
 	SortParameter       string                `json:"sortParameter,omitempty"`
 	Pagination          *HttpPaginationPolicy `json:"pagination,omitempty"`
 	ProjectionParameter string                `json:"projectionParameter,omitempty"`
+	ScopeParameter      string                `json:"scopeParameter,omitempty"`
+	ScopeReference      string                `json:"scopeReference,omitempty"`
+	TokenLength         uint64                `json:"tokenLength,omitempty"`
+	TokenFormat         string                `json:"tokenFormat,omitempty"`
+	MaxExpressions      uint64                `json:"maxExpressions,omitempty"`
+	MaxEncodedURLBytes  uint64                `json:"maxEncodedURLBytes,omitempty"`
 }
 type HttpPaginationPolicy struct {
 	PageParameter      string `json:"pageParameter,omitempty"`
@@ -96,18 +140,46 @@ type HttpPathParameter struct {
 	MaxBytes uint64 `json:"maxBytes"`
 }
 type HttpQueryParameter struct {
-	Name     string `json:"name"`
-	Format   string `json:"format"`
-	Required bool   `json:"required"`
-	MaxBytes uint64 `json:"maxBytes,omitempty"`
-	Repeated bool   `json:"repeated,omitempty"`
+	Name             string `json:"name"`
+	Format           string `json:"format"`
+	Required         bool   `json:"required"`
+	MaxBytes         uint64 `json:"maxBytes,omitempty"`
+	Repeated         bool   `json:"repeated,omitempty"`
+	OmitFromUpstream bool   `json:"omitFromUpstream,omitempty"`
 }
 type HttpRequestPolicy struct {
-	Body           HttpRequestBodyMode `json:"body"`
-	MaxBytes       uint64              `json:"maxBytes"`
-	ForwardHeaders []string            `json:"forwardHeaders"`
-	Authorization  string              `json:"authorization,omitempty"`
-	ContentTypes   []string            `json:"contentTypes,omitempty"`
+	Body             HttpRequestBodyMode         `json:"body"`
+	MaxBytes         uint64                      `json:"maxBytes"`
+	ForwardHeaders   []string                    `json:"forwardHeaders"`
+	Authorization    string                      `json:"authorization,omitempty"`
+	ContentTypes     []string                    `json:"contentTypes,omitempty"`
+	FieldConstraints *HttpFieldConstraintsPolicy `json:"fieldConstraints,omitempty"`
+	ScopeBinding     *HttpScopeBindingPolicy     `json:"scopeBinding,omitempty"`
+}
+
+type HttpFieldConstraintsPolicy struct {
+	AllowedFields  []string `json:"allowedFields"`
+	RequiredFields []string `json:"requiredFields,omitempty"`
+	Domain         string   `json:"domain,omitempty"`
+}
+
+type HttpScopeBindingPolicy struct {
+	Source             string                           `json:"source"`
+	Domain             string                           `json:"domain"`
+	IdentityField      string                           `json:"identityField"`
+	ParentField        string                           `json:"parentField"`
+	PathVariable       string                           `json:"pathVariable,omitempty"`
+	LookupPathTemplate string                           `json:"lookupPathTemplate,omitempty"`
+	LookupQuery        string                           `json:"lookupQuery,omitempty"`
+	MaxLookupBytes     uint64                           `json:"maxLookupBytes,omitempty"`
+	Invariants         HttpScopeBindingInvariants       `json:"invariants"`
+	DenialResponse     *HttpDataConditionDenialResponse `json:"denialResponse,omitempty"`
+}
+
+type HttpScopeBindingInvariants struct {
+	ParentImmutableInDomain        bool `json:"parentImmutableInDomain"`
+	ServerAssignedIdentityInDomain bool `json:"serverAssignedIdentityInDomain"`
+	PEPOnlyUntrustedWriters        bool `json:"pepOnlyUntrustedWriters"`
 }
 type HttpResponsePolicy struct {
 	MaxBytes       uint64             `json:"maxBytes"`
