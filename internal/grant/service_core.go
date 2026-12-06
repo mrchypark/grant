@@ -104,6 +104,10 @@ func (s *Service) CheckAuthorizations(ctx context.Context, checks []Authorizatio
 	})
 }
 func (s *Service) evaluateAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency, applicationID *string) ([]AuthorizationDecision, error) {
+	return s.evaluateAuthorizationsAt(ctx, checks, consistency, applicationID, time.Now())
+}
+
+func (s *Service) evaluateAuthorizationsAt(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency, applicationID *string, validationTime time.Time) ([]AuthorizationDecision, error) {
 	dbChecks := make([]UserActionCheck, 0, len(checks))
 	for _, check := range checks {
 		if check.Subject.SubjectType != "user" {
@@ -120,7 +124,7 @@ func (s *Service) evaluateAuthorizations(ctx context.Context, checks []Authoriza
 		}
 		dbChecks = append(dbChecks, UserActionCheck{UserID: normalized[0], OrganizationID: normalized[1], ProviderID: normalized[2], ResourceType: normalized[3], ResourceID: normalized[4], ActionID: normalized[5], ApplicationID: applicationID, Consistency: consistency})
 	}
-	rows, err := s.store.EvaluateUserActions(ctx, dbChecks)
+	rows, err := s.store.evaluateUserActionsAt(ctx, dbChecks, false, validationTime)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,1 @@
+ALTER TABLE authenticated_user_action_policies ADD COLUMN delegated_authorization_capability_id TEXT NOT NULL DEFAULT '' CHECK (length(delegated_authorization_capability_id)<=256 AND (selection_mode='full' OR delegated_authorization_capability_id=''));

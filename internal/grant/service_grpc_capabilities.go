@@ -69,7 +69,7 @@ func (s *Service) ActiveGRPCCapabilityCatalog(ctx context.Context, provider stri
 			return ActiveGRPCCatalog{}, err
 		}
 		now := time.Now().UTC()
-		expires, err := grpcPEPLeaseExpiry(pep, now, 30*time.Second)
+		expires, err := pepLeaseExpiry(pep, now, 30*time.Second)
 		if err != nil {
 			return ActiveGRPCCatalog{}, err
 		}
@@ -79,21 +79,6 @@ func (s *Service) ActiveGRPCCapabilityCatalog(ctx context.Context, provider stri
 			ExpiresAt: expires.Format(time.RFC3339Nano),
 		}, nil
 	})
-}
-
-func grpcPEPLeaseExpiry(pep ProviderPepClient, now time.Time, ttl time.Duration) (time.Time, error) {
-	if err := requireActivePEP(pep, now); err != nil {
-		return time.Time{}, err
-	}
-	expires := now.Add(ttl)
-	if pep.ValidUntil != nil {
-		// requireActivePEP already validated this timestamp.
-		validUntil, _ := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
-		if validUntil.Before(expires) {
-			expires = validUntil
-		}
-	}
-	return expires.UTC(), nil
 }
 
 func (s *Service) grpcCapabilityPolicy(ctx context.Context, provider string) (ProviderPepClient, GRPCCatalog, error) {
@@ -212,7 +197,7 @@ func (s *Service) evaluateGRPCRequest(ctx context.Context, identity ExternalIden
 		return GRPCCapabilityDecision{}, err
 	}
 	now := time.Now().UTC()
-	expires, err := grpcPEPLeaseExpiry(pep, now, 5*time.Second)
+	expires, err := pepLeaseExpiry(pep, now, 5*time.Second)
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}

@@ -530,3 +530,98 @@ their separate behavior described in the admission document.
 The broader legacy Operable `custom.*` isolation remains in effect; other
 providers' ordinary shared codes (including `custom.shared`) retain their prior
 eligibility behavior. No physical schema migration or rewrite of existing IDs is made.
+
+## Explicit parent scope for mutations
+
+The stored capability JSON may opt into `recordScope.mutation: true` for one
+explicit POST/PATCH/DELETE capability. There is no table or column migration.
+Resource bindings still name exact resources; for a backend-owned parent scope
+these IDs identify parents, separately for each action. The backend checks the
+current parent transactionally and records the original actor. Generated child
+IDs need no new binding. Read header scopes may declare exact bounded
+`contextParameters`; both optional fields participate in catalog digests.
+
+## Trusted gateway identity and bounded JSON record scope
+
+The unreleased generic integration adds `GRANT_AUTH_PROVIDER=gateway`, requiring the existing independent trusted-gateway key but no IdP connection configuration. It uses the existing identity tuple `(provider='gateway', issuer='', collection_id='', external_user_id=<verified issuer-scoped PEP subject>)`. Existing user IDs, memberships and exact action/resource role bindings retain their meanings. No DDL, provider-specific import table, role wildcard or new external IdP adapter is added. Existing optional authentication adapters and the default provider remain unchanged. The PEP, not an untrusted caller header, must verify credentials before asserting this namespace.
+
+HTTP capability `recordScope` can opt into `transport:'header-json'`, `scopeHeader:'X-Authz-Scope'`, `grammar:'json'`. These optional fields participate in contract/catalog digests, and remain omitted for legacy fexpr contracts. The complete ordered scope is still evaluated by the existing authorization engine in one fenced snapshot. This transport bounds candidate enumeration at 5000 IDs per organization, authorized output at 5000 IDs and serialized scope at 48 KiB, leaving headroom in the existing 64 KiB decision response budget. Overflow is a denial, never partial scope. Legacy expression transport retains candidate 1000 and output 199 bounds. The trusted PEP emits the validated scope only to a backend that enforces it before filter/sort/page/total/projection; this is not a direct REST filter rewrite or authorization rule in Grant.
+
+Header JSON receipts additionally carry optional `recordScope.digest`: the SHA256 digest of the canonical compact ordered IDs JSON array. It is required only for the opt-in transport; omitting it for legacy scopes preserves serialization. No new SQL column or digest frame for stored users/roles is introduced. `request.authorization='trusted-identity'` binds the existing private PEP identity assertion transport into capability digests; the default generated management catalog remains forward-user.
+
+## Resolved subject contexts
+
+Capability JSON may opt into `organizationContext: "resolved"`. It does not copy
+tenant bindings into orgless grants or change stored subject organizations.
+Candidate contexts come only from active `organization_memberships`, with active
+user and organization checks. Native role/group/agreement/resource SQL evaluates
+each context at one shared time and fenced snapshot. Agreements and hierarchy do
+not create memberships or contexts. The bounded sorted resource union is a
+receipt observation, not a new stored relationship. Application contexts retain
+owning organization, action and consent checks. No DDL or user/role migration.
+
+## PEP-only READ catalog metadata (unreleased)
+
+Existing `provider_http_capability_sets.canonical_json` may opt into
+`recordScope.transport = "native-query-membership"`, with catalog-owned carrier,
+reference, fixed token domain and query budgets, plus `responseProjection` output
+shape/field metadata. These additions are digest-bound optional JSON members;
+there is no DDL, new column, identity migration or backend constraint.
+
+The existing exact action/resource bindings still supply the complete bounded
+ordered-ID scope. Resolved context continues to derive only active subject
+memberships; hierarchy and business relations create no new authority or context.
+Field and envelope declarations describe PEP response enforcement and do not
+create Grant field grants or stored relationships. Native backend query scope
+must be exact before page/count, with application-owner proof of the existing
+selector domain; no backend Grant scope adapter is required. Existing transports,
+mutation policies, membership semantics and nanosecond agreement/PEP lease bounds
+are unchanged. See [HTTP capabilities](http-capabilities.md#pep-only-native-query-membership-unreleased)
+for the runtime trust and qualification boundaries.
+
+## PEP mutation and data-criteria catalog declarations (unreleased)
+
+Optional request fieldConstraints/scopeBinding and root dataConditions extend
+only existing canonical capability JSON and its digest. No table, column,
+index, migration, DB writer constraint or business relationship is added.
+fieldConstraints.domain labels the reviewed resource domain; scopeBinding.domain
+must agree. Any binding opts the complete catalog into explicit unsafe-route
+classification and protected-domain binding coverage, including every credential
+mode and disabled alias. Staging/publication/activation checks derive this from
+the same immutable authenticated catalog, never a second registry or path guess.
+
+Normal-writer invariant declarations attest existing parent/identity/PEP writer
+behavior; they do not establish DB guarantees. Exact mutation actions still use
+the existing bindings, complete ordered scope and agreement/PEP lease checks.
+Data criteria describe profile-bound native scalar query/response checks at the
+PEP, not new Grant field grants, permission composition or inferred ownership.
+See the [PEP-only overview](http-capabilities.md#pep-only-catalog-overview-unreleased)
+for boundaries and unknown post-dispatch mutation outcomes.
+
+## Private membership-ID projection
+
+The private membership selector reads existing `users`, `user_identities`, `organization_memberships` and `organizations` only; no DDL, migration, duplicated identity registry or userinfo table is added. Exact configured identity namespace maps internal users to external subject IDs. Complete existing resource authority is intersected before the shared-current-active-organization predicate; a target-only organization selector does not require actor membership there. Target user inactivity is not directory deletion. Projection returns current organization-ID memberships, including inactive target organizations where another shared active organization grants visibility; revoked affiliations and physically missing identity/user rows are not restored. No business parent relation or schema-only hierarchy snapshot creates new authorization. See [membership selection](membership-selection.md).
+
+An optional fixed startup subject prefix narrows the existing exact identity tuple and projects only its nonempty suffix as the target query identifier. This injective projection is applied before resource/client scope intersection; it does not change the four-part canonical identity key, actor identity resolution, stored IDs or memberships. Literal prefix matching does not interpret SQL wildcard characters. Import/deployment evidence must establish suffix-to-resource-ID correspondence; no guessed alias or new identity registry is introduced.
+
+The optional request data filter `requireSharedOrganization` defaults to true. Explicit false removes only the shared-membership predicate, after mandatory complete original row authority, and retains already-authorized foreign/no-organization target users. Source mapping, active actor, original context/action, target organization/client filters, bounds and leases are unchanged. Empty target membership facts remain empty, not fabricated relations; this does not add unscoped service enumeration or a new permission.
+
+## Authenticated-user action policies (V8)
+
+`authenticated_user_action_policies` is an explicit operator-managed permission relation. Its composite primary key is `(provider_id, action_id, resource_type, selection_mode)`; `selection_mode` is `static` or `full`, and `state` is `active` or `disabled`. `updated_at` and `updated_by` retain the latest operator change. Provider/action references cascade on deletion; evaluation additionally requires exact action-provider ownership and an active provider. No default policy rows are created.
+
+### Relations and reason
+
+The relation grants a permission to the currently verified **active mapped local user**, not to a provider, service account or application. Static mode admits only the requested single resource ID; full mode admits a collection operation but supplies no row grants. Full row authority remains the existing complete per-organization fenced union; a zero-organization active user has an empty set. No organization, membership, identity link, group, role or hierarchy is synthesized. Invalid explicit organization context is still denied.
+
+Both root USER HTTP decisions and private membership selection consult this same relation. Root mode is derived from signed catalog shape: authorized projected service-token GET, path-segment/root-record projection for static, constant/list projection for full. The client cannot request a baseline through a body flag. Policy updates use the master-only closed management API and atomically increment existing provider PEP revisions and append their revision receipts. Decisions retain original-user proof, quorum fence and at-most-five-second live PEP lease. Email/field visibility is a separate output-disclosure boundary.
+
+The append-only V8 DDL does not alter historical migration text. Canonical schema digest and snapshot/restore inventories include the new table; historical V7 and earlier snapshots restore with no authenticated-user policies rather than fabricated permissions. See [membership selection](membership-selection.md).
+
+## Exact delegated authorization capability (V9)
+
+V8 migration text is immutable. The append-only V9 migration adds `delegated_authorization_capability_id TEXT NOT NULL DEFAULT ''` to `authenticated_user_action_policies`. Empty preserves prior behavior; a nonempty value must be an exact capability ID on a `full` policy. The operator PUT field is `delegatedAuthorizationCapabilityId`; omitting it clears delegation without removing the base full permission. Field changes and clearing use the same atomic provider PEP revision/receipt mutation.
+
+A delegation selects only that active catalog capability under the same provider/action/resource-type/full policy. Eligibility requires an authorized fixed-path POST, trusted-identity, bounded application/json body and constant resource, with no record scope, projection, response graph, data conditions, batch or mutation scope binding. Structural eligibility does **not** prove the backend is read-only: the operator explicitly attests that the selected configured backend delegates authorization queries and preserves the original user's final action/resource/scope checks. Physical upstream origin is deployment configuration, not a field verified by the Grant catalog. This is not permission to delegate arbitrary profile/business writes.
+
+Snapshot inventory stays32 tables. Current snapshots retain the exact ID and active/disabled state. Historical V8 snapshots retain all original static/full permission rows and gain only the empty default, never carrier authority. V7 and earlier behavior is unchanged. Schema digest, column validation and post-restore digest comparison distinguish these versions; no old migration checksum or historical snapshot authority is rewritten.

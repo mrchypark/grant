@@ -34,9 +34,12 @@ func (c *HttpCapability) UnmarshalJSON(data []byte) error {
 		}
 		if name == "organizationContext" {
 			var policy string
-			if err = json.Unmarshal(raw, &policy); err != nil || (policy != "required" && policy != "optional") {
+			if err = json.Unmarshal(raw, &policy); err != nil || (policy != "required" && policy != "optional" && policy != "resolved") {
 				return fmt.Errorf("invalid organizationContext")
 			}
+		}
+		if (name == "responseProjection" || name == "dataConditions") && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return fmt.Errorf("%s cannot be null", name)
 		}
 	}
 	if _, err = d.Token(); err != nil {
@@ -57,7 +60,7 @@ func (c *HttpCapability) UnmarshalJSON(data []byte) error {
 }
 
 func validateOrganizationContext(c HttpCapability) error {
-	if c.OrganizationContext != "" && c.OrganizationContext != "required" && c.OrganizationContext != "optional" {
+	if c.OrganizationContext != "" && c.OrganizationContext != "required" && c.OrganizationContext != "optional" && c.OrganizationContext != "resolved" {
 		return fmt.Errorf("invalid organizationContext")
 	}
 	if c.OrganizationContext != "" && c.AccessMode != "authorized" {
@@ -66,118 +69,12 @@ func validateOrganizationContext(c HttpCapability) error {
 	if c.OrganizationContext == "optional" && (c.RecordScope != nil || c.ResponseAuthorization != nil) {
 		return fmt.Errorf("optional organizationContext cannot use scoped or response authorization")
 	}
+	if c.OrganizationContext == "resolved" && (c.Batch != nil || c.ResponseAuthorization != nil || c.RecordScope != nil && c.RecordScope.Transport != "header-json" && c.RecordScope.Transport != "native-query-membership" && c.RecordScope.Transport != "pep-mutation") {
+		return fmt.Errorf("resolved organization context requires single requests and bounded header scope")
+	}
 	return nil
 }
 
-func (h HttpQueryPolicy) MarshalJSON() ([]byte, error) {
-	if h.Mode == "none" {
-		return []byte(`{"mode":"none"}`), nil
-	}
-	return json.Marshal(struct {
-		Mode       string               `json:"mode"`
-		Parameters []HttpQueryParameter `json:"parameters"`
-	}{h.Mode, h.Parameters})
-}
-func (h *HttpQueryPolicy) UnmarshalJSON(b []byte) error {
-	var obj map[string]json.RawMessage
-	if e := json.Unmarshal(b, &obj); e != nil {
-		return e
-	}
-	if e := json.Unmarshal(obj["mode"], &h.Mode); e != nil {
-		return e
-	}
-	if h.Mode == "none" {
-		if len(obj) != 1 {
-			return fmt.Errorf("none query policy contains unknown fields")
-		}
-		h.Parameters = nil
-		return nil
-	}
-	if h.Mode != "exact" || len(obj) != 2 || obj["parameters"] == nil {
-		return fmt.Errorf("invalid query policy")
-	}
-	d := json.NewDecoder(bytes.NewReader(obj["parameters"]))
-	d.DisallowUnknownFields()
-	return d.Decode(&h.Parameters)
-}
-func (h HttpResourceExtractor) MarshalJSON() ([]byte, error) {
-	switch h.Kind {
-	case "pathSegment", "queryScalar":
-		return json.Marshal(struct {
-			Kind   string `json:"kind"`
-			Name   string `json:"name"`
-			Format string `json:"format"`
-		}{h.Kind, h.Name, h.Format})
-	case "jsonPointer":
-		return json.Marshal(struct {
-			Kind    string `json:"kind"`
-			Pointer string `json:"pointer"`
-			Format  string `json:"format"`
-		}{h.Kind, h.Pointer, h.Format})
-	case "constant":
-		return json.Marshal(struct {
-			Kind  string `json:"kind"`
-			Value string `json:"value"`
-		}{h.Kind, h.Value})
-	}
-	return nil, fmt.Errorf("invalid extractor")
-}
-func (h *HttpResourceExtractor) UnmarshalJSON(b []byte) error {
-	type plain HttpResourceExtractor
-	var p plain
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if e := d.Decode(&p); e != nil {
-		return e
-	}
-	var m map[string]json.RawMessage
-	json.Unmarshal(b, &m)
-	switch p.Kind {
-	case "pathSegment", "queryScalar":
-		if len(m) != 3 || m["name"] == nil || m["format"] == nil {
-			return fmt.Errorf("invalid scalar extractor")
-		}
-	case "jsonPointer":
-		if len(m) != 3 || m["pointer"] == nil || m["format"] == nil {
-			return fmt.Errorf("invalid pointer extractor")
-		}
-	case "constant":
-		if len(m) != 2 || m["value"] == nil {
-			return fmt.Errorf("invalid constant extractor")
-		}
-	default:
-		return fmt.Errorf("invalid extractor kind")
-	}
-	*h = HttpResourceExtractor(p)
-	return nil
-}
-func HttpCapabilityContractDigest(c HttpCapability) (string, error) {
-	v, e := canonicalJSON(c, "contractDigest")
-	if e != nil {
-		return "", e
-	}
-	return digestBytes([]byte(v)), nil
-}
-
-type canonicalGeneration struct {
-	SchemaVersion     uint64                 `json:"schemaVersion"`
-	ProviderID        string                 `json:"providerId"`
-	Generation        uint64                 `json:"generation"`
-	Capabilities      []HttpCapability       `json:"capabilities"`
-	ResponseResources []HttpResponseResource `json:"responseResources,omitempty"`
-}
-
-func generationJSON(provider string, c StageHttpCapabilityGeneration) (string, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	e := enc.Encode(canonicalGeneration{c.SchemaVersion, provider, c.Generation, c.Capabilities, c.ResponseResources})
-	return strings.TrimSuffix(b.String(), "\n"), e
-}
-func HttpCapabilityCatalogDigest(provider string, c StageHttpCapabilityGeneration) (string, error) {
-	b, e := generationJSON(provider, c)
-	return digestBytes([]byte(b)), e
-}
 func capabilityToken(s string) bool {
 	if s == "" || len(s) > 256 {
 		return false
@@ -227,6 +124,15 @@ func validateCapability(c HttpCapability) error {
 	if err := validateResponsePolicy(c); err != nil {
 		return err
 	}
+	if err := validateResponseProjectionPolicy(c); err != nil {
+		return err
+	}
+	if err := validateMutationMetadata(c); err != nil {
+		return err
+	}
+	if err := validateDataConditionsPolicy(c); err != nil {
+		return err
+	}
 	if err := validateBatchPolicy(c); err != nil {
 		return err
 	}
@@ -251,12 +157,39 @@ func validateCapability(c HttpCapability) error {
 	}
 	if c.RecordScope != nil {
 		p := c.RecordScope
-		if c.AccessMode != "authorized" || c.Method != "GET" || c.Resource == nil || c.Resource.ID.Kind != "constant" || c.Request.Body != "none" || p.Grammar != "fexpr" || !fieldIdentifier(p.RowKey) || !fieldIdentifier(p.FilterParameter) || p.MaxIDs == 0 || p.MaxIDs > 199 || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
+		maxIDs := uint64(199)
+		switch p.Transport {
+		case "":
+			if p.Grammar != "fexpr" || p.ScopeHeader != "" {
+				return fmt.Errorf("invalid recordScope expression transport")
+			}
+		case "header-json":
+			if p.Grammar != "json" || p.ScopeHeader != "X-Authz-Scope" {
+				return fmt.Errorf("invalid recordScope header transport")
+			}
+			maxIDs = 5000
+		case "native-query-membership":
+			if err := validateNativeQueryMembership(c); err != nil {
+				return err
+			}
+			maxIDs = 5000
+		case "pep-mutation":
+			if !p.Mutation || p.Grammar != "json" || p.ScopeHeader != "" || p.TokenLength == 0 || p.TokenLength > 256 || p.TokenFormat != "lowerAsciiAlnum" || c.Request.ScopeBinding == nil {
+				return fmt.Errorf("invalid pep-mutation scope")
+			}
+			maxIDs = 5000
+		default:
+			return fmt.Errorf("invalid recordScope transport")
+		}
+		if p.Transport != "native-query-membership" && (p.ScopeParameter != "" || p.ScopeReference != "" || p.MaxExpressions != 0 || p.MaxEncodedURLBytes != 0) || p.Transport != "native-query-membership" && p.Transport != "pep-mutation" && (p.TokenLength != 0 || p.TokenFormat != "") {
+			return fmt.Errorf("native membership fields require native-query-membership transport")
+		}
+		if c.AccessMode != "authorized" || c.Resource == nil || c.Resource.ID.Kind != "constant" || !fieldIdentifier(p.RowKey) || p.MaxIDs == 0 || p.MaxIDs > maxIDs {
 			return fmt.Errorf("invalid recordScope policy")
 		}
 		previous, rowKeyFound := "", false
 		for _, field := range p.AllowedFields {
-			if !fieldIdentifier(field) || field <= previous {
+			if !projectionFieldPath(field) || field <= previous {
 				return fmt.Errorf("invalid recordScope allowedFields")
 			}
 			rowKeyFound = rowKeyFound || field == p.RowKey
@@ -265,42 +198,96 @@ func validateCapability(c HttpCapability) error {
 		if !rowKeyFound {
 			return fmt.Errorf("recordScope rowKey must be allowed")
 		}
-		filterFound, sortFound := false, p.SortParameter == ""
-		if p.SortParameter != "" && (!fieldIdentifier(p.SortParameter) || p.SortParameter == p.FilterParameter) {
-			return fmt.Errorf("invalid recordScope sortParameter")
-		}
-		roles := map[string]string{p.FilterParameter: "text"}
-		if c.ResponseAuthorization != nil {
-			roles[c.ResponseAuthorization.QueryParameter] = "text"
-		}
-		if p.SortParameter != "" {
-			roles[p.SortParameter] = "text"
-		}
-		if p.Pagination != nil {
-			for _, role := range []struct{ name, format string }{{p.Pagination.PageParameter, "uint"}, {p.Pagination.PageSizeParameter, "uint"}, {p.Pagination.SkipTotalParameter, "bool"}} {
-				if role.name == "" {
+		if p.Mutation {
+			jsonWrite := (c.Method == "POST" || c.Method == "PATCH") && c.Request.Body == "json" && c.Request.MaxBytes > 0
+			emptyDelete := c.Method == "DELETE" && c.Request.Body == "none" && c.Request.MaxBytes == 0
+			if (p.Transport != "header-json" && p.Transport != "pep-mutation") || (!jsonWrite && !emptyDelete) || c.Query.Mode != "none" || len(c.Query.Parameters) != 0 || len(p.ContextParameters) != 0 || p.FilterParameter != "" || p.MaxFilterBytes != 0 || p.SortParameter != "" || p.Pagination != nil || p.ProjectionParameter != "" || c.ResponseAuthorization != nil || len(p.AllowedFields) != 1 {
+				return fmt.Errorf("invalid explicit mutation scope policy")
+			}
+		} else {
+			if c.Method != "GET" || c.Request.Body != "none" || !fieldIdentifier(p.FilterParameter) || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
+				return fmt.Errorf("invalid read recordScope policy")
+			}
+			filterFound, sortFound := false, p.SortParameter == ""
+			sortParameter := p.SortParameter
+			if sortParameter == "" && c.DataConditions != nil {
+				sortParameter = c.DataConditions.SortParameter
+			}
+			sortFound = sortParameter == ""
+			if p.SortParameter != "" && (!fieldIdentifier(p.SortParameter) || p.SortParameter == p.FilterParameter) {
+				return fmt.Errorf("invalid recordScope sortParameter")
+			}
+			roles := map[string]string{p.FilterParameter: "text"}
+			if c.DataConditions != nil {
+				for _, rule := range c.DataConditions.Rules {
+					if rule.Source == "query" {
+						roles[rule.Parameter] = "text"
+					}
+				}
+			}
+			if c.ResponseAuthorization != nil {
+				roles[c.ResponseAuthorization.QueryParameter] = "text"
+			}
+			if sortParameter != "" {
+				roles[sortParameter] = "text"
+			}
+			if p.Pagination != nil {
+				for _, role := range []struct{ name, format string }{{p.Pagination.PageParameter, "uint"}, {p.Pagination.PageSizeParameter, "uint"}, {p.Pagination.SkipTotalParameter, "bool"}} {
+					if role.name == "" {
+						continue
+					}
+					if !fieldIdentifier(role.name) || roles[role.name] != "" {
+						return fmt.Errorf("ambiguous pagination parameter")
+					}
+					roles[role.name] = role.format
+				}
+			}
+			projectionParameter := p.ProjectionParameter
+			if c.ResponseProjection != nil && projectionParameter == "" {
+				projectionParameter = c.ResponseProjection.QueryParameter
+			}
+			if projectionParameter != "" {
+				if !fieldIdentifier(projectionParameter) || roles[projectionParameter] != "" {
+					return fmt.Errorf("ambiguous projection parameter")
+				}
+				roles[projectionParameter] = "text"
+			}
+			lastContext := ""
+			for _, name := range p.ContextParameters {
+				if p.Transport != "header-json" || !fieldIdentifier(name) || name <= lastContext || roles[name] != "" {
+					return fmt.Errorf("invalid recordScope context parameter")
+				}
+				lastContext = name
+				for _, q := range c.Query.Parameters {
+					if q.Name == name && !q.Repeated {
+						roles[name] = q.Format
+					}
+				}
+				if roles[name] == "" {
+					return fmt.Errorf("undeclared recordScope context parameter")
+				}
+			}
+			for _, parameter := range c.Query.Parameters {
+				if parameter.OmitFromUpstream {
 					continue
 				}
-				if !fieldIdentifier(role.name) || roles[role.name] != "" {
-					return fmt.Errorf("ambiguous pagination parameter")
+				if parameter.Name == projectionParameter && parameter.Required {
+					return fmt.Errorf("projection parameter must be optional")
 				}
-				roles[role.name] = role.format
+				if expected, ok := roles[parameter.Name]; !ok || parameter.Format != expected || parameter.Repeated {
+					return fmt.Errorf("recordScope query lacks a safe declared role")
+				}
+				delete(roles, parameter.Name)
+				if parameter.Name == p.FilterParameter {
+					filterFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+				}
+				if parameter.Name == sortParameter {
+					sortFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+				}
 			}
-		}
-		for _, parameter := range c.Query.Parameters {
-			if expected, ok := roles[parameter.Name]; !ok || parameter.Format != expected || parameter.Repeated {
-				return fmt.Errorf("recordScope query lacks a safe declared role")
+			if c.Query.Mode != "exact" || !filterFound || !sortFound || len(roles) != 0 {
+				return fmt.Errorf("recordScope query policies are missing or ambiguous")
 			}
-			delete(roles, parameter.Name)
-			if parameter.Name == p.FilterParameter {
-				filterFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
-			}
-			if parameter.Name == p.SortParameter {
-				sortFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
-			}
-		}
-		if c.Query.Mode != "exact" || !filterFound || !sortFound || len(roles) != 0 {
-			return fmt.Errorf("recordScope query policies are missing or ambiguous")
 		}
 	}
 	previousName := ""
@@ -328,7 +315,10 @@ func validateCapability(c HttpCapability) error {
 	} else if c.Query.Mode != "none" || len(c.Query.Parameters) != 0 {
 		return fmt.Errorf("invalid query policy")
 	}
-	if (c.Request.Authorization != "" && c.Request.Authorization != "forward-user" && c.Request.Authorization != "service-token") || (c.Request.Authorization == "service-token" && c.AccessMode != "authorized") {
+	if err := validateOmittedQueryParameters(c); err != nil {
+		return err
+	}
+	if (c.Request.Authorization != "" && c.Request.Authorization != "forward-user" && c.Request.Authorization != "service-token" && c.Request.Authorization != "trusted-identity") || ((c.Request.Authorization == "service-token" || c.Request.Authorization == "trusted-identity") && c.AccessMode != "authorized") {
 		return fmt.Errorf("invalid request authorization policy")
 	}
 	if (c.Request.Body == "none" && c.Request.MaxBytes != 0) || (c.Request.Body != "none" && c.Request.MaxBytes == 0) || (c.Request.Body != "none" && c.Request.Body != "json" && c.Request.Body != "opaque" && c.Request.Body != "multipart") || c.Response.MaxBytes == 0 || c.Response.Redirects != "deny" {
@@ -436,6 +426,9 @@ func fieldIdentifier(value string) bool {
 	return true
 }
 func validateGeneration(provider string, c StageHttpCapabilityGeneration) error {
+	if err := validateMutationDomainInventory(c.Capabilities); err != nil {
+		return err
+	}
 	if err := validateResponseResources(c); err != nil {
 		return err
 	}

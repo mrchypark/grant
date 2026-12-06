@@ -1,6 +1,7 @@
 package grant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -207,5 +208,74 @@ func TestRecordScopeRechecksPEPInsideFence(t *testing.T) {
 	_, e = NewService(cfg, store).recordScopeDecision(ctx, "grant", c, applicationAuthorizationContext{}, 1, generation.CatalogDigest, "previous-pep")
 	if ErrorStatus(e) != 403 {
 		t.Fatal("stale PEP admitted", e)
+	}
+}
+
+func TestHeaderScopePolicyBindsTransportAndBounds(t *testing.T) {
+	action := "example.read"
+	c := HttpCapability{CapabilityID: "list", Version: 1, Enabled: true, AccessMode: "authorized", Method: "GET", PathTemplate: "/records", ActionID: &action, Resource: &HttpCapabilityResource{ResourceType: "record", ID: HttpResourceExtractor{Kind: "constant", Value: "records"}}, Query: HttpQueryPolicy{Mode: "exact", Parameters: []HttpQueryParameter{{Name: "filter", Format: "text", MaxBytes: 3500}}}, Request: HttpRequestPolicy{Body: "none", ForwardHeaders: []string{}}, Response: HttpResponsePolicy{MaxBytes: 1024, Redirects: "deny", ForwardHeaders: []string{}}, RecordScope: &HttpRecordScopePolicy{FilterParameter: "filter", RowKey: "id", Grammar: "fexpr", MaxIDs: 199, MaxFilterBytes: 3500, AllowedFields: []string{"id"}}}
+	legacyDigest, err := HttpCapabilityContractDigest(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(c)
+	if err != nil || bytes.Contains(encoded, []byte(`"transport"`)) || bytes.Contains(encoded, []byte(`"scopeHeader"`)) {
+		t.Fatalf("legacy serialization changed: %s %v", encoded, err)
+	}
+	c.RecordScope.Transport, c.RecordScope.ScopeHeader, c.RecordScope.Grammar, c.RecordScope.MaxIDs = "header-json", "X-Authz-Scope", "json", 5000
+	if err = validateTestCapability(c); err != nil {
+		t.Fatal(err)
+	}
+	headerDigest, err := HttpCapabilityContractDigest(c)
+	if err != nil || headerDigest == legacyDigest {
+		t.Fatalf("transport is not digest-bound: %v", err)
+	}
+	for _, header := range []string{"Authorization", "X-Grant-Subject", "X-Organization-Id", "x-authz-scope", "X-Authz-Scope\r\nInjected: x"} {
+		c.RecordScope.ScopeHeader = header
+		if err = validateTestCapability(c); err == nil {
+			t.Fatalf("unsafe scope header accepted: %q", header)
+		}
+	}
+	c.RecordScope.ScopeHeader = "X-Authz-Scope"
+	c.RecordScope.MaxIDs = 5001
+	if err = validateTestCapability(c); err == nil {
+		t.Fatal("header max IDs exceeded")
+	}
+	c.RecordScope.MaxIDs, c.RecordScope.Grammar = 5000, "fexpr"
+	if err = validateTestCapability(c); err == nil {
+		t.Fatal("header transport accepted fexpr scope")
+	}
+}
+
+func TestRecordScopeProjectionParameter(t *testing.T) {
+	action := "rows.read"
+	makeCap := func() HttpCapability {
+		return HttpCapability{CapabilityID: "rows", Version: 1, Enabled: true, AccessMode: "authorized", Method: "GET", PathTemplate: "/records", ActionID: &action, Resource: &HttpCapabilityResource{ResourceType: "row", ID: HttpResourceExtractor{Kind: "constant", Value: "collection"}}, Query: HttpQueryPolicy{Mode: "exact", Parameters: []HttpQueryParameter{{Name: "fields", Format: "text", MaxBytes: 512}, {Name: "filter", Format: "text", MaxBytes: 3500}}}, Request: HttpRequestPolicy{Body: "none", ForwardHeaders: []string{}}, Response: HttpResponsePolicy{MaxBytes: 65536, Redirects: "deny", ForwardHeaders: []string{}}, RecordScope: &HttpRecordScopePolicy{Transport: "header-json", ScopeHeader: "X-Authz-Scope", FilterParameter: "filter", RowKey: "id", Grammar: "json", MaxIDs: 5000, MaxFilterBytes: 3500, AllowedFields: []string{"id", "name"}, ProjectionParameter: "fields"}}
+	}
+	c := makeCap()
+	if e := validateTestCapability(c); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := json.Marshal(c.RecordScope)
+	if e != nil {
+		t.Fatal(e)
+	}
+	const expected = `{"transport":"header-json","scopeHeader":"X-Authz-Scope","filterParameter":"filter","rowKey":"id","grammar":"json","maxIds":5000,"maxFilterBytes":3500,"allowedFields":["id","name"],"projectionParameter":"fields"}`
+	if string(raw) != expected {
+		t.Fatal("projection cross-DTO wire changed")
+	}
+	t.Logf("projection policy digest=%s", digestBytes(raw))
+	for _, mutate := range []func(*HttpCapability){func(c *HttpCapability) { c.RecordScope.ProjectionParameter = "filter" }, func(c *HttpCapability) { c.RecordScope.ProjectionParameter = "unknown" }, func(c *HttpCapability) { c.Query.Parameters[0].Repeated = true }, func(c *HttpCapability) { c.Query.Parameters[0].Required = true }, func(c *HttpCapability) { c.RecordScope.ProjectionParameter = "fields;secret" }} {
+		c := makeCap()
+		mutate(&c)
+		if validateTestCapability(c) == nil {
+			t.Fatal("invalid projection role admitted")
+		}
+	}
+	c = makeCap()
+	c.RecordScope.ProjectionParameter = ""
+	raw, _ = json.Marshal(c.RecordScope)
+	if bytes.Contains(raw, []byte("projectionParameter")) {
+		t.Fatal("legacy omitted projection serialization changed")
 	}
 }

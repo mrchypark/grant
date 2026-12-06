@@ -28,7 +28,7 @@ func TestGRPCPEPLeaseExpiryAtIssuance(t *testing.T) {
 			if tc.validUntil != "" {
 				pep.ValidUntil = &tc.validUntil
 			}
-			expires, err := grpcPEPLeaseExpiry(pep, now, tc.ttl)
+			expires, err := pepLeaseExpiry(pep, now, tc.ttl)
 			if tc.want == 0 {
 				if err == nil || ErrorStatus(err) != 403 || !expires.IsZero() {
 					t.Fatalf("issued an invalid lease: %s %v", expires, err)

@@ -192,6 +192,17 @@ jobs:
       - name: Verify runtime tool packaging
         run: sh scripts/verify-runtime-tools.sh
 
+      - name: Verify catalog JSON v1 and v2 protocol bytes
+        working-directory: internal/grant
+        shell: sh
+        run: |
+          set -eu
+          for grant_json_mode in nojsonv2 jsonv2; do
+            GOEXPERIMENT="$grant_json_mode" go test -race -count=1 -timeout 60s \
+              store_capability_types.go store_capability_json.go store_digest.go \
+              capability_json_engines_test.go field_visibility_wire_test.go
+          done
+
       - name: Compile Grant and API tests
         run: go test -run '^$' ./internal/grant ./internal/api
 

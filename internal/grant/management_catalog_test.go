@@ -467,3 +467,29 @@ func TestManagementCatalogHistoricalGenerationRead(t *testing.T) {
 	}
 	t.Fatal("generation read capability missing")
 }
+
+func TestManagementCatalogTrustedIdentityTransport(t *testing.T) {
+	stage, _, err := ManagementCatalog(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDigest := stage.CatalogDigest
+	for i := range stage.Capabilities {
+		cap := &stage.Capabilities[i]
+		wasOnboarding := managementOnboardingCapability("grant-management", *cap)
+		wasOrganization := managementOrganizationCapability("grant-management", *cap)
+		wasEnsure := managementEnsureCapability("grant-management", *cap)
+		cap.Request.Authorization = "trusted-identity"
+		cap.ContractDigest, err = HttpCapabilityContractDigest(*cap)
+		if err != nil || wasOnboarding != managementOnboardingCapability("grant-management", *cap) || wasOrganization != managementOrganizationCapability("grant-management", *cap) || wasEnsure != managementEnsureCapability("grant-management", *cap) {
+			t.Fatalf("identity transport changed management semantics: %v", err)
+		}
+	}
+	stage.CatalogDigest, err = HttpCapabilityCatalogDigest("grant-management", stage)
+	if err != nil || stage.CatalogDigest == legacyDigest {
+		t.Fatalf("identity transport not digest bound: %v", err)
+	}
+	if err = validateGeneration("grant-management", stage); err != nil {
+		t.Fatal(err)
+	}
+}

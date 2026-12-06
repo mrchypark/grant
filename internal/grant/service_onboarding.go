@@ -61,11 +61,11 @@ func managementOwnerBindingStatements(org, user, actor string) []Statement {
 
 func managementOrganizationCapability(provider string, cap HttpCapability) bool {
 	r, ok := LookupManagementRoute(cap.Method, cap.PathTemplate)
-	return provider == "grant-management" && ok && !r.Platform && strings.HasPrefix(r.Path, "/api/v1/orgs/{organizationId}") && cap.ActionID != nil && *cap.ActionID == "grant-management."+r.ActionCode && cap.AccessMode == "authorized" && cap.Request.Authorization == "forward-user" && cap.Resource != nil && cap.Resource.ResourceType == "organization" && cap.Resource.ID.Kind == "pathSegment" && cap.Resource.ID.Name == "organizationId" && cap.RecordScope == nil && cap.Batch == nil && cap.ResponseAuthorization == nil
+	return provider == "grant-management" && ok && !r.Platform && strings.HasPrefix(r.Path, "/api/v1/orgs/{organizationId}") && cap.ActionID != nil && *cap.ActionID == "grant-management."+r.ActionCode && cap.AccessMode == "authorized" && (cap.Request.Authorization == "forward-user" || cap.Request.Authorization == "trusted-identity") && cap.Resource != nil && cap.Resource.ResourceType == "organization" && cap.Resource.ID.Kind == "pathSegment" && cap.Resource.ID.Name == "organizationId" && cap.RecordScope == nil && cap.Batch == nil && cap.ResponseAuthorization == nil
 }
 
 func managementOnboardingCapability(provider string, cap HttpCapability) bool {
-	if provider != "grant-management" || cap.ActionID == nil || cap.Resource == nil || cap.AccessMode != "authorized" || cap.Request.Authorization != "forward-user" || cap.Resource.ResourceType != "service" || cap.Resource.ID.Kind != "constant" || cap.Resource.ID.Value != "grant" || cap.RecordScope != nil || cap.Batch != nil || cap.ResponseAuthorization != nil {
+	if provider != "grant-management" || cap.ActionID == nil || cap.Resource == nil || cap.AccessMode != "authorized" || (cap.Request.Authorization != "forward-user" && cap.Request.Authorization != "trusted-identity") || cap.Resource.ResourceType != "service" || cap.Resource.ID.Kind != "constant" || cap.Resource.ID.Value != "grant" || cap.RecordScope != nil || cap.Batch != nil || cap.ResponseAuthorization != nil {
 		return false
 	}
 	action, body := "", "none"

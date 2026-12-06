@@ -21,6 +21,7 @@ const (
 type ServerConfig struct{ BindAddr string }
 type SecurityConfig struct {
 	MasterKey, AppAuthKey, TrustedGatewayKey, HTTPCapabilityPEPClientID, ManagementApplicationID, ManagementOrganizationID, BootstrapUserID, BootstrapUserName string
+	MembershipSource                                                                                                                                           *MembershipIdentitySource
 }
 type RauthyConfig struct {
 	BaseURL, IntrospectPath, UserinfoPath, ClientID, ClientSecret, ClientReadAPIKey string
@@ -98,6 +99,15 @@ func ConfigFromEnv() (Config, error) {
 	if c.Security.TrustedGatewayKey != "" && (len(c.Security.TrustedGatewayKey) < 32 || c.Security.TrustedGatewayKey == c.Security.MasterKey || c.Security.TrustedGatewayKey == c.Security.AppAuthKey) {
 		return c, fmt.Errorf("GRANT_TRUSTED_GATEWAY_KEY must be at least 32 bytes and distinct from master/app keys")
 	}
+	source := MembershipIdentitySource{Provider: strings.TrimSpace(os.Getenv("GRANT_MEMBERSHIP_SOURCE_PROVIDER")), Issuer: strings.TrimSpace(os.Getenv("GRANT_MEMBERSHIP_SOURCE_ISSUER")), CollectionID: strings.TrimSpace(os.Getenv("GRANT_MEMBERSHIP_SOURCE_COLLECTION_ID")), SubjectPrefix: os.Getenv("GRANT_MEMBERSHIP_SOURCE_SUBJECT_PREFIX")}
+	if source.Provider != "" {
+		if c.Security.TrustedGatewayKey == "" || !membershipSelectionText(source.Provider, 256) || !membershipSelectionText(source.Issuer, 2048) || !membershipSelectionText(source.CollectionID, 256) || !membershipSelectionText(source.SubjectPrefix, 256) {
+			return c, fmt.Errorf("membership source requires bounded namespace and independent trusted gateway key")
+		}
+		c.Security.MembershipSource = &source
+	} else if source.Issuer != "" || source.CollectionID != "" || source.SubjectPrefix != "" {
+		return c, fmt.Errorf("membership source provider is required")
+	}
 	c.Auth.ProviderMode = envDefault("GRANT_AUTH_PROVIDER", "rauthy")
 	defaultIntrospectPath := "/auth/v1/oidc/introspect"
 	defaultUserinfoPath := "/auth/v1/oidc/userinfo"
@@ -132,6 +142,10 @@ func ConfigFromEnv() (Config, error) {
 		}
 	}
 	switch c.Auth.ProviderMode {
+	case "gateway":
+		if c.Security.TrustedGatewayKey == "" {
+			return c, fmt.Errorf("GRANT_TRUSTED_GATEWAY_KEY is required for gateway auth provider")
+		}
 	case "jwks":
 		if c.Auth.Rauthy.JWKSURL == "" {
 			return c, fmt.Errorf("GRANT_OIDC_JWKS_URL is required for jwks auth provider")

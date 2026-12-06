@@ -106,11 +106,7 @@ func TestTrustedGatewayHTTPCapabilityDecide(t *testing.T) {
 			HTTPCapabilityPEPClientID: "exposure-pep",
 		},
 		Auth: grant.AuthConfig{
-			ProviderMode: "goauthy",
-			Goauthy: &grant.GoauthyConfig{
-				Issuer:        "https://auth.example.test",
-				ApplicationID: "operable-app",
-			},
+			ProviderMode: "gateway",
 		},
 	}, store)
 

@@ -44,7 +44,7 @@ func (s *Service) AuthorizePlatformManagement(ctx context.Context, token, org, a
 	default:
 		return "", serviceError(503, "unavailable: unsupported PEP policy")
 	}
-	identity, err := s.externalIdentity(ctx, token)
+	identity, err := s.resolveExternalIdentity(ctx, token, ReadStrong)
 	if err != nil {
 		return "", err
 	}
@@ -122,6 +122,6 @@ func managementEnsureCapability(provider string, cap HttpCapability) bool {
 		cap.ActionID != nil && *cap.ActionID == "grant-management.user.materialize" &&
 		cap.Resource != nil && cap.Resource.ResourceType == "service" &&
 		cap.Resource.ID.Kind == "constant" && cap.Resource.ID.Value == "grant" &&
-		cap.Request.Body == "none" && cap.Request.Authorization == "forward-user" &&
+		cap.Request.Body == "none" && (cap.Request.Authorization == "forward-user" || cap.Request.Authorization == "trusted-identity") &&
 		cap.RecordScope == nil && cap.Batch == nil && cap.ResponseAuthorization == nil
 }

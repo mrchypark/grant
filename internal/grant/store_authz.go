@@ -28,6 +28,7 @@ type LookupResourcesInput struct {
 	Limit          int
 	Cursor         string
 	Consistency    ReadConsistency
+	ValidationTime time.Time
 }
 
 type LookupResourcesResult struct {
@@ -49,6 +50,10 @@ func (s *Store) LookupResources(ctx context.Context, in LookupResourcesInput) (L
 	if limit > 1000 {
 		return LookupResourcesResult{}, serviceError(400, "limit must be between 1 and 1000")
 	}
+	validationTime := in.ValidationTime
+	if validationTime.IsZero() {
+		validationTime = time.Now()
+	}
 	rows, err := s.Query(
 		ctx,
 		in.Consistency,
@@ -59,7 +64,7 @@ func (s *Store) LookupResources(ctx context.Context, in LookupResourcesInput) (L
 		in.ResourceType,
 		in.ActionID,
 		in.ApplicationID,
-		time.Now().UTC().Format(agreementTimeLayout),
+		validationTime.UTC().Format(agreementTimeLayout),
 		in.Cursor,
 		int64(limit+1),
 		int64(limit+1),
@@ -90,11 +95,15 @@ func (s *Store) EvaluateUserActions(ctx context.Context, checks []UserActionChec
 const authzBatchChunkSize = 90
 
 func (s *Store) evaluateUserActions(ctx context.Context, checks []UserActionCheck, inactive bool) ([]UserActionDecision, error) {
+	return s.evaluateUserActionsAt(ctx, checks, inactive, time.Now())
+}
+
+func (s *Store) evaluateUserActionsAt(ctx context.Context, checks []UserActionCheck, inactive bool, validationTime time.Time) ([]UserActionDecision, error) {
 	if len(checks) == 0 {
 		return []UserActionDecision{}, nil
 	}
 	out := make([]UserActionDecision, 0, len(checks))
-	now := time.Now().UTC().Format(agreementTimeLayout)
+	now := validationTime.UTC().Format(agreementTimeLayout)
 	for start := 0; start < len(checks); {
 		consistency := checks[start].Consistency
 		end := start + 1

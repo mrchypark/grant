@@ -13,10 +13,11 @@ const providerUserFilterPath = "/api/v2/providers/{providerId}/authz/filter"
 
 func (s *Server) providerUserAuthorizationRead(r *http.Request) bool {
 	_, pattern := s.mux.Handler(r)
-	return pattern == "POST "+providerUserBatchPath || pattern == "POST "+providerUserFilterPath
+	return pattern == "POST "+providerUserBatchPath || pattern == "POST "+providerUserFilterPath || pattern == "POST "+providerMembershipSelectionPath
 }
 
 func (s *Server) providerUserAuthorizationRoutes() {
+	s.membershipSelectionRoutes()
 	s.route("POST", providerUserBatchPath, "application", false, 200, providerUserAuthorizationBody(func(r *request, v applicationBatch) (any, error) {
 		return providerUserChecks(r.Context(), s.service, r.bearer, r.org, r.PathValue("providerId"), v.Checks)
 	}))

@@ -39,7 +39,7 @@ func (s *Store) StageHttpCapabilityGeneration(ctx context.Context, p string, in 
 		return out, e
 	}
 	ss := []Statement{{SQL: "INSERT INTO provider_http_capability_sets(provider_id,generation,catalog_digest,canonical_json,created_at) SELECT ?,?,?," + stagedTextSQL() + ",? WHERE EXISTS(SELECT 1 FROM service_providers WHERE id=? AND active=1) AND ?=COALESCE((SELECT MAX(generation) FROM provider_http_capability_sets WHERE provider_id=?),0)+1 AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM provider_http_capability_sets WHERE provider_id=?)) OR ?=(SELECT MAX(generation) FROM provider_http_capability_sets WHERE provider_id=?))", Args: []any{p, in.Generation, in.CatalogDigest, stageID, "capabilities", nowString(), p, in.Generation, p, in.ExpectedLatestGeneration, p, in.ExpectedLatestGeneration, p}, ExpectedRowsAffected: requireOne()},
-		capabilityCatalogAssertion(p, in.Generation, n)}
+		capabilityCatalogAssertion(p, in.Generation, n), mutationDomainInventoryAssertion(p, in.Generation)}
 	ss = append(ss, Statement{SQL: "DELETE FROM grant_import_payloads WHERE import_id=? AND kind='capabilities'", Args: []any{stageID}})
 	if e = s.Transaction(ctx, ss); e != nil {
 		return out, capabilityWriteError(e)
@@ -165,6 +165,22 @@ func requireActivePEP(v ProviderPepClient, at time.Time) error {
 	}
 	return nil
 }
+
+func pepLeaseExpiry(pep ProviderPepClient, now time.Time, ttl time.Duration) (time.Time, error) {
+	if err := requireActivePEP(pep, now); err != nil {
+		return time.Time{}, err
+	}
+	expires := now.Add(ttl)
+	if pep.ValidUntil != nil {
+		// requireActivePEP already validated this timestamp.
+		validUntil, _ := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
+		if validUntil.Before(expires) {
+			expires = validUntil
+		}
+	}
+	return expires.UTC(), nil
+}
+
 func (s *Store) ActivateHttpCapabilityGeneration(ctx context.Context, p, actor string, in ActivateHttpCapabilityGeneration) (HttpCapabilityActivation, error) {
 	var out HttpCapabilityActivation
 	if !capabilityToken(p) || in.TargetGeneration == 0 || !validDigest(in.TargetCatalogDigest) || (in.ExpectedGeneration == nil) != (in.ExpectedCatalogDigest == nil) {
@@ -196,6 +212,7 @@ func (s *Store) ActivateHttpCapabilityGeneration(ctx context.Context, p, actor s
  WHERE provider_id=? AND generation=? AND NOT EXISTS
  (SELECT 1 FROM json_tree(s.canonical_json) ref WHERE ref.key='actionId' AND ref.value IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM actions a WHERE a.id=ref.value AND a.provider_id=s.provider_id))`, p, in.TargetGeneration)}, ss...)
+	ss = append([]Statement{mutationDomainInventoryAssertion(p, in.TargetGeneration)}, ss...)
 	if e = s.Transaction(ctx, ss); e != nil {
 		return out, capabilityWriteError(e)
 	}
