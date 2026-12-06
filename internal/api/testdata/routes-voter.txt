@@ -72,13 +72,14 @@ POST /api/v1/orgs/{organizationId}/apps
 POST /api/v1/orgs/{organizationId}/bindings
 POST /api/v1/orgs/{organizationId}/deactivate
 POST /api/v1/orgs/{organizationId}/groups
+POST /api/v1/orgs/{organizationId}/providers/{providerId}/actions
 POST /api/v1/orgs/{organizationId}/reactivate
 POST /api/v1/orgs/{organizationId}/roles
-POST /api/v1/orgs/{organizationId}/providers/{providerId}/actions
 POST /api/v2/grpc-capabilities/decide
 POST /api/v2/http-capabilities/decide
 POST /api/v2/providers/{providerId}/authz/batch-check
 POST /api/v2/providers/{providerId}/authz/filter
+POST /api/v2/providers/{providerId}/authz/membership-selection
 POST /ops/backups
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/actions/{actionId}
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/identity-binding
@@ -97,5 +98,6 @@ PUT /api/v1/orgs/{organizationId}/owner
 PUT /api/v1/orgs/{organizationId}/owners/{userId}
 PUT /api/v1/orgs/{organizationId}/roles/{roleId}/actions
 PUT /api/v1/orgs/{organizationId}/roles/{roleId}/actions/{actionId}
+PUT /ops/authenticated-user-action-policies
 PUT /ops/orgless-bindings/{bindingId}
 PUT /ops/providers/{providerId}/enforcers/{pepClientId}

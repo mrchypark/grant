@@ -12,7 +12,22 @@ func (p *HttpResponseProjectionPolicy) UnmarshalJSON(data []byte) error {
 	if err := rejectDuplicateJSONKeys(data); err != nil {
 		return err
 	}
-	return decodeContractPatch(data, (*plain)(p), "recordPointer", "listItemsPointer", "fields", "internalScopeField", "envelopeFields", "queryParameter")
+	if err := decodeContractPatch(data, (*plain)(p), "recordPointer", "listItemsPointer", "fields", "internalScopeField", "envelopeFields", "queryParameter", "fieldVisibility"); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["fieldVisibility"]; present && len(p.FieldVisibility) == 0 {
+		return fmt.Errorf("fieldVisibility must be nonempty when present")
+	}
+	return nil
+}
+
+func (p *HttpFieldVisibility) UnmarshalJSON(data []byte) error {
+	type plain HttpFieldVisibility
+	return decodeStrictCapabilityPolicy(data, (*plain)(p))
 }
 
 func (p *HttpRecordScopePolicy) UnmarshalJSON(data []byte) error {
@@ -121,6 +136,31 @@ func validateResponseProjectionPolicy(c HttpCapability) error {
 	mutationProjection := (c.Method == "POST" || c.Method == "PATCH") && c.Request.Body == "json" && c.Request.FieldConstraints != nil
 	if c.AccessMode != "authorized" || (!mutationProjection && (c.Method != "GET" || c.Request.Body != "none")) || c.Request.Authorization != "service-token" || c.Resource == nil || c.Batch != nil || c.ResponseAuthorization != nil || (p.RecordPointer == nil) == (p.ListItemsPointer == nil) || len(p.Fields) == 0 {
 		return fmt.Errorf("invalid response projection policy")
+	}
+	if len(p.FieldVisibility) > 64 || len(p.FieldVisibility) > 0 && (c.Method != "GET" || c.Request.Body != "none") {
+		return fmt.Errorf("fieldVisibility requires bounded readonly projection")
+	}
+	lastVisibility := ""
+	for _, v := range p.FieldVisibility {
+		for _, path := range []string{v.Field, v.PublicField, v.SubjectField} {
+			if len(path) > 512 || strings.Count(path, ".") >= 16 || !projectionFieldPath(path) {
+				return fmt.Errorf("invalid fieldVisibility path")
+			}
+		}
+		if v.Field <= lastVisibility {
+			return fmt.Errorf("fieldVisibility targets must be sorted unique")
+		}
+		lastVisibility = v.Field
+		found := false
+		for _, allowed := range p.Fields {
+			found = found || allowed == v.Field
+			if allowed != v.Field && (strings.HasPrefix(v.Field, allowed+".") || strings.HasPrefix(allowed, v.Field+".")) {
+				return fmt.Errorf("fieldVisibility target overlaps another projected field")
+			}
+		}
+		if !found {
+			return fmt.Errorf("fieldVisibility target must be explicitly projected")
+		}
 	}
 	if mutationProjection && (p.RecordPointer == nil || *p.RecordPointer != "" || p.ListItemsPointer != nil || len(p.EnvelopeFields) != 0) {
 		return fmt.Errorf("mutation success projection must select one root record")

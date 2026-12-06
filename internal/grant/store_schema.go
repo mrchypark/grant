@@ -25,6 +25,12 @@ var pepPolicySchemaV6SQL string
 //go:embed store_schema_grpc_v7.sql
 var grpcSchemaV7SQL string
 
+//go:embed store_schema_authenticated_v8.sql
+var authenticatedSchemaV8SQL string
+
+//go:embed store_schema_delegated_v9.sql
+var delegatedSchemaV9SQL string
+
 const pepIdentityMigrationSQL = `ALTER TABLE provider_pep_clients RENAME TO provider_pep_clients_application_v1;
 ALTER TABLE provider_pep_client_receipts RENAME TO provider_pep_client_receipts_application_v1;
 CREATE TABLE provider_pep_clients (
@@ -54,6 +60,14 @@ DROP TABLE provider_pep_client_receipts_application_v1;
 CREATE INDEX idx_provider_pep_clients_provider_lifecycle ON provider_pep_clients (provider_id, lifecycle, valid_until);`
 
 func canonicalSchemaDigest() string {
+	return digestBytes([]byte(schemaSQL + indexesSQL + goauthySchemaV4SQL + pepIdentityMigrationSQL + pepPolicySchemaV6SQL + grpcSchemaV7SQL + authenticatedSchemaV8SQL + delegatedSchemaV9SQL))
+}
+
+func legacySchemaDigestV8() string {
+	return digestBytes([]byte(schemaSQL + indexesSQL + goauthySchemaV4SQL + pepIdentityMigrationSQL + pepPolicySchemaV6SQL + grpcSchemaV7SQL + authenticatedSchemaV8SQL))
+}
+
+func legacySchemaDigestV7() string {
 	return digestBytes([]byte(schemaSQL + indexesSQL + goauthySchemaV4SQL + pepIdentityMigrationSQL + pepPolicySchemaV6SQL + grpcSchemaV7SQL))
 }
 
@@ -107,6 +121,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 		grpcStatements = append(grpcStatements, Statement{SQL: q})
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant gRPC capability catalogs", Statements: grpcStatements})
+	var authenticatedStatements []Statement
+	for _, q := range strings.Split(authenticatedSchemaV8SQL, ";") {
+		if strings.TrimSpace(q) != "" {
+			authenticatedStatements = append(authenticatedStatements, Statement{SQL: q})
+		}
+	}
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant authenticated user action policies", Statements: authenticatedStatements})
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant exact delegated authorization capabilities", Statements: []Statement{{SQL: delegatedSchemaV9SQL}}})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) }); err != nil {
@@ -152,6 +174,9 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	}
 	if rowInt(rows[0], "grpc_objects") != 4 {
 		return fmt.Errorf("gRPC capability schema is incomplete")
+	}
+	if _, err := s.Query(ctx, consistency, "SELECT provider_id,action_id,resource_type,selection_mode,state,updated_at,updated_by,delegated_authorization_capability_id FROM authenticated_user_action_policies LIMIT 0"); err != nil {
+		return fmt.Errorf("authenticated user policy schema is incomplete: %w", err)
 	}
 	return s.coarsePreflight(ctx, consistency)
 }

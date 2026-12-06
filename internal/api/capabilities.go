@@ -10,6 +10,9 @@ import (
 )
 
 func (s *Server) capabilityRoutes() {
+	s.route("PUT", "/ops/authenticated-user-action-policies", "master", true, 200, body(true, func(r *request, v grant.AuthenticatedUserActionPolicy) (any, error) {
+		return s.service.SetAuthenticatedUserActionPolicyAdmin(r.Context(), v)
+	}))
 	s.route("PUT", "/ops/orgless-bindings/{bindingId}", "master", true, 200, body(true, func(r *request, v grant.OrglessUserBinding) (any, error) {
 		return s.service.SetOrglessUserBindingAdmin(r.Context(), r.PathValue("bindingId"), v)
 	}))

@@ -459,3 +459,11 @@ types/codecs and byte tests directly, without replacement types or copied codec
 implementations. This verifies both protocol engines; it does not claim that
 the complete service can disable JSON v2 when its SDK/SQLite dependencies import
 JSON v2 packages.
+
+## Read-only field visibility metadata
+
+Optional `responseProjection.fieldVisibility` follows `queryParameter` in typed order. Entries are `{field, publicField, subjectField}` with exact keys. When present there are1..64 sorted unique targets, each an EXACT allowed projection field; all new paths use ordinary identifier segments, at most512bytes/16segments. Wildcards, modifiers, null/empty/unknown/aliased entries, duplicate targets and ancestor/descendant target overlaps with other projected fields reject. Existing unrelated path limits are unchanged.
+
+This is GET/body-none projection only on the existing service-token path. It does not introduce a forward-user projection exception or constrain unrelated native writes in a mixed catalog. A private facade may receive a server-owned original-Authorization forwarding header while the backend's ordinary service credential enforces technical ingress; that credential is never the actor for visibility. Verified-original-user proof, private origin and forwarding-header ownership are additionally enforced by the PEP deployment, not created by these metadata fields.
+
+The PEP evaluates each target against the original raw record: exact boolean true at `publicField`, OR exact match of `subjectField` to the verified ORIGINAL namespaced external subject. Missing/null/wrong types do not grant visibility; helpers do not automatically become output fields. No Grant internal ID, service identity, guessed legacy ID or manager exception substitutes for that proof. Helpers remain internal unless independently admitted/requested. Metadata is digest-bound and omitted on old catalogs; JSON v1/v2 legacy byte rules remain unchanged. The [private membership selector](membership-selection.md) is separate IDs-only trusted-PEP plumbing, not userinfo or a public directory API.

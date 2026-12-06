@@ -191,7 +191,7 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("archive cold recovery source snapshot: %v", safeRestoreError("verify_export", err))
 			}
-			if len(beforeClose.Tables) != 31 {
+			if len(beforeClose.Tables) != 32 {
 				t.Fatalf("archive cold recovery source has %d canonical tables, want 31", len(beforeClose.Tables))
 			}
 			// Clean Close publishes the archive. This does not qualify crash
@@ -224,7 +224,7 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 				t.Fatal("archive cold recovery schema verification failed")
 			}
 			afterOpen, err := cold.ExportSnapshot(ctx)
-			if err != nil || len(afterOpen.Tables) != 31 || afterOpen.SchemaDigest != beforeClose.SchemaDigest {
+			if err != nil || len(afterOpen.Tables) != 32 || afterOpen.SchemaDigest != beforeClose.SchemaDigest {
 				t.Fatal("archive cold recovery canonical inventory changed")
 			}
 			for i, want := range beforeClose.Tables {

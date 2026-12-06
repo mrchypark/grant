@@ -54,12 +54,19 @@ type HttpDataConditionDenialResponse struct {
 }
 
 type HttpResponseProjectionPolicy struct {
-	RecordPointer      *string  `json:"recordPointer,omitempty"`
-	ListItemsPointer   *string  `json:"listItemsPointer,omitempty"`
-	Fields             []string `json:"fields"`
-	InternalScopeField string   `json:"internalScopeField,omitempty"`
-	EnvelopeFields     []string `json:"envelopeFields,omitempty"`
-	QueryParameter     string   `json:"queryParameter,omitempty"`
+	RecordPointer      *string               `json:"recordPointer,omitempty"`
+	ListItemsPointer   *string               `json:"listItemsPointer,omitempty"`
+	Fields             []string              `json:"fields"`
+	InternalScopeField string                `json:"internalScopeField,omitempty"`
+	EnvelopeFields     []string              `json:"envelopeFields,omitempty"`
+	QueryParameter     string                `json:"queryParameter,omitempty"`
+	FieldVisibility    []HttpFieldVisibility `json:"fieldVisibility,omitempty"`
+}
+
+type HttpFieldVisibility struct {
+	Field        string `json:"field"`
+	PublicField  string `json:"publicField"`
+	SubjectField string `json:"subjectField"`
 }
 
 type HttpResponseResource struct {

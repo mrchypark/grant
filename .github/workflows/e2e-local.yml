@@ -200,7 +200,7 @@ jobs:
           for grant_json_mode in nojsonv2 jsonv2; do
             GOEXPERIMENT="$grant_json_mode" go test -race -count=1 -timeout 60s \
               store_capability_types.go store_capability_json.go store_digest.go \
-              capability_json_engines_test.go
+              capability_json_engines_test.go field_visibility_wire_test.go
           done
 
       - name: Compile Grant and API tests

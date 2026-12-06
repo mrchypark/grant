@@ -14,7 +14,13 @@ func pepSnapshotFixtureVersion(t *testing.T, source StoreSnapshot, digest string
 	out.SchemaDigest = digest
 	out.Tables = make([]SnapshotTable, 0, len(source.Tables))
 	for _, original := range source.Tables {
-		if digest != canonicalSchemaDigest() && grpcSnapshotColumns(original.Name) != nil {
+		if digest != canonicalSchemaDigest() && digest != legacySchemaDigestV8() && original.Name == "authenticated_user_action_policies" {
+			if original.Count != 0 || len(original.Rows) != 0 {
+				t.Fatal("legacy fixture would drop authenticated user authority")
+			}
+			continue
+		}
+		if digest != canonicalSchemaDigest() && digest != legacySchemaDigestV8() && digest != legacySchemaDigestV7() && grpcSnapshotColumns(original.Name) != nil {
 			if original.Count != 0 || len(original.Rows) != 0 {
 				t.Fatal("legacy fixture would drop gRPC authority")
 			}
@@ -25,6 +31,15 @@ func pepSnapshotFixtureVersion(t *testing.T, source StoreSnapshot, digest string
 		table.Rows = make([][]any, len(original.Rows))
 		for j, row := range original.Rows {
 			table.Rows[j] = append([]any(nil), row...)
+		}
+		if digest == legacySchemaDigestV8() && table.Name == "authenticated_user_action_policies" {
+			table.Columns = table.Columns[:7]
+			for j, row := range table.Rows {
+				if row[7] != "" {
+					t.Fatal("legacy fixture would drop delegated authority")
+				}
+				table.Rows[j] = row[:7]
+			}
 		}
 		if !snapshotHasPEPPolicy(digest) && (table.Name == "provider_pep_clients" || table.Name == "provider_pep_client_receipts") {
 			table.Columns = table.Columns[:len(table.Columns)-2]

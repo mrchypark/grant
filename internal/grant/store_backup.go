@@ -40,6 +40,12 @@ type StoreSnapshot struct {
 }
 
 func applicationTables() []string {
+	names := append(v7ApplicationTables(), schemaTables(authenticatedSchemaV8SQL)...)
+	sort.Strings(names)
+	return names
+}
+
+func v7ApplicationTables() []string {
 	names := append(legacyApplicationTables(), schemaTables(grpcSchemaV7SQL)...)
 	sort.Strings(names)
 	return names
@@ -203,17 +209,19 @@ func ReadStoreSnapshot(path string) (StoreSnapshot, error) {
 	return s, ValidateStoreSnapshot(s)
 }
 func snapshotHasPEPPolicy(digest string) bool {
-	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV6()
+	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV8() || digest == legacySchemaDigestV7() || digest == legacySchemaDigestV6()
 }
 
 func ValidateStoreSnapshot(s StoreSnapshot) error {
 	current := s.SchemaDigest == canonicalSchemaDigest()
-	if s.Version != 1 || (!current && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
+	if s.Version != 1 || (!current && s.SchemaDigest != legacySchemaDigestV8() && s.SchemaDigest != legacySchemaDigestV7() && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
 		return fmt.Errorf("snapshot schema mismatch")
 	}
 	expected := legacyApplicationTables()
-	if current {
+	if current || s.SchemaDigest == legacySchemaDigestV8() {
 		expected = applicationTables()
+	} else if s.SchemaDigest == legacySchemaDigestV7() {
+		expected = v7ApplicationTables()
 	}
 	hasPEPPolicy := snapshotHasPEPPolicy(s.SchemaDigest)
 	if len(s.Tables) != len(expected) {
@@ -222,6 +230,38 @@ func ValidateStoreSnapshot(s StoreSnapshot) error {
 	for i, t := range s.Tables {
 		if t.Name != expected[i] || int64(len(t.Rows)) != t.Count {
 			return fmt.Errorf("snapshot count/inventory mismatch")
+		}
+		if t.Name == "authenticated_user_action_policies" {
+			columns := authenticatedPolicySnapshotColumns()
+			if s.SchemaDigest == legacySchemaDigestV8() {
+				columns = columns[:7]
+			}
+			if !slices.Equal(t.Columns, columns) {
+				return fmt.Errorf("snapshot authenticated policy columns mismatch")
+			}
+			seen := map[string]bool{}
+			for _, row := range t.Rows {
+				if len(row) != len(columns) {
+					return fmt.Errorf("snapshot authenticated policy row mismatch")
+				}
+				values := make([]string, len(columns))
+				for i, v := range row {
+					var ok bool
+					values[i], ok = v.(string)
+					if !ok {
+						return fmt.Errorf("snapshot authenticated policy value mismatch")
+					}
+				}
+				policy := AuthenticatedUserActionPolicy{ProviderID: values[0], ActionID: values[1], ResourceType: values[2], SelectionMode: values[3], State: values[4]}
+				if len(values) == 8 {
+					policy.DelegatedAuthorizationCapabilityID = values[7]
+				}
+				key := strings.Join(values[:4], "\x00")
+				if !validAuthenticatedUserPolicy(policy) || seen[key] {
+					return fmt.Errorf("snapshot authenticated policy invalid or duplicated")
+				}
+				seen[key] = true
+			}
 		}
 		// V6 appends policy columns; legacy snapshots must retain their old shape.
 		var pepColumns []string
@@ -258,7 +298,7 @@ func ValidateStoreSnapshot(s StoreSnapshot) error {
 	if e != nil || d != s.Digest {
 		return fmt.Errorf("snapshot digest mismatch")
 	}
-	if current {
+	if current || s.SchemaDigest == legacySchemaDigestV8() || s.SchemaDigest == legacySchemaDigestV7() {
 		return validateGRPCSnapshot(s.Tables)
 	}
 	if s.SchemaDigest == legacySchemaDigestV3() {
@@ -272,6 +312,15 @@ func ValidateStoreSnapshot(s StoreSnapshot) error {
 // Compare restored legacy rows after SQLite has supplied the v6 defaults,
 // without changing the source digest used by admission and restore receipts.
 func restoredTableDigest(source SnapshotTable, schemaDigest string) (string, error) {
+	if schemaDigest == legacySchemaDigestV8() && source.Name == "authenticated_user_action_policies" {
+		source.Columns = append(append([]string(nil), source.Columns...), "delegated_authorization_capability_id")
+		rows := make([][]any, len(source.Rows))
+		for i, row := range source.Rows {
+			rows[i] = append(append([]any(nil), row...), "")
+		}
+		source.Rows = rows
+		return tableDigest(source)
+	}
 	if snapshotHasPEPPolicy(schemaDigest) || (source.Name != "provider_pep_clients" && source.Name != "provider_pep_client_receipts") {
 		return source.Digest, nil
 	}
@@ -302,7 +351,11 @@ func verifyRestoredSnapshotTables(source, restored StoreSnapshot) error {
 		}
 		original, ok := byName[t.Name]
 		if !ok {
-			if columns := grpcSnapshotColumns(t.Name); source.SchemaDigest == canonicalSchemaDigest() ||
+			columns := grpcSnapshotColumns(t.Name)
+			if t.Name == "authenticated_user_action_policies" {
+				columns = authenticatedPolicySnapshotColumns()
+			}
+			if source.SchemaDigest == canonicalSchemaDigest() ||
 				columns == nil || !slices.Equal(t.Columns, columns) || t.Count != 0 || len(t.Rows) != 0 {
 				return fmt.Errorf("unexpected restored table: %s", t.Name)
 			}

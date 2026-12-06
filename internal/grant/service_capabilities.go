@@ -200,6 +200,16 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	managementRoute, managementKnown := LookupManagementRoute(cap.Method, cap.PathTemplate)
 	platformManagementOrgRequired := r.ProviderID == "grant-management" && managementKnown && managementRoute.Platform &&
 		(s.cfg.Security.ManagementOrganizationID == "" || org != s.cfg.Security.ManagementOrganizationID)
+	if pep.AuthorizationMode == "user" && !platformManagementOrgRequired {
+		identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+		if !ok {
+			return HttpCapabilityDecision{}, serviceError(401, "verified identity required")
+		}
+		out, handled, err := s.authenticatedUserCapabilityDecision(ctx, token, org, r, pep, *cap, identity)
+		if err != nil || handled {
+			return out, err
+		}
+	}
 	if org == "" && cap.OrganizationContext == "resolved" {
 		if platformManagementOrgRequired {
 			return HttpCapabilityDecision{}, serviceError(403, "platform management requires explicit organization context")

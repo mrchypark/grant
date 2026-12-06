@@ -81,7 +81,7 @@ func TestPEPIdentitySnapshotCompatibility(t *testing.T) {
 			t.Fatal("PEP snapshot unexpectedly requires an application")
 		}
 	}
-	for _, version := range []struct{ name, digest string }{{"v7", canonicalSchemaDigest()}, {"v6", legacySchemaDigestV6()}, {"v5", legacySchemaDigestV5()}, {"v4", legacySchemaDigestV4()}} {
+	for _, version := range []struct{ name, digest string }{{"v9", canonicalSchemaDigest()}, {"v8", legacySchemaDigestV8()}, {"v7", legacySchemaDigestV7()}, {"v6", legacySchemaDigestV6()}, {"v5", legacySchemaDigestV5()}, {"v4", legacySchemaDigestV4()}} {
 		t.Run(version.name, func(t *testing.T) {
 			compatible := pepSnapshotFixtureVersion(t, snapshot, version.digest)
 			cfg := Config{Database: DatabaseConfig{DataDir: filepath.Join(root, version.name)}}
