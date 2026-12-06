@@ -17,6 +17,8 @@ func (s *Service) externalIdentity(ctx context.Context, authorization string) (E
 		return ExternalIdentity{}, serviceError(401, "unauthorized: missing bearer token")
 	}
 	switch s.cfg.Auth.ProviderMode {
+	case "gateway":
+		return ExternalIdentity{}, serviceError(401, "unauthorized: trusted gateway identity required")
 	case "pocketbase":
 		return s.pocketBaseIdentity(ctx, authorization)
 	case "external-check":

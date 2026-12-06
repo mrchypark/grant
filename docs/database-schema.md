@@ -530,3 +530,32 @@ their separate behavior described in the admission document.
 The broader legacy Operable `custom.*` isolation remains in effect; other
 providers' ordinary shared codes (including `custom.shared`) retain their prior
 eligibility behavior. No physical schema migration or rewrite of existing IDs is made.
+
+## Explicit parent scope for mutations
+
+The stored capability JSON may opt into `recordScope.mutation: true` for one
+explicit POST/PATCH/DELETE capability. There is no table or column migration.
+Resource bindings still name exact resources; for a backend-owned parent scope
+these IDs identify parents, separately for each action. The backend checks the
+current parent transactionally and records the original actor. Generated child
+IDs need no new binding. Read header scopes may declare exact bounded
+`contextParameters`; both optional fields participate in catalog digests.
+
+## Trusted gateway identity and bounded JSON record scope
+
+The unreleased generic integration adds `GRANT_AUTH_PROVIDER=gateway`, requiring the existing independent trusted-gateway key but no IdP connection configuration. It uses the existing identity tuple `(provider='gateway', issuer='', collection_id='', external_user_id=<verified issuer-scoped PEP subject>)`. Existing user IDs, memberships and exact action/resource role bindings retain their meanings. No DDL, provider-specific import table, role wildcard or new external IdP adapter is added. Existing optional authentication adapters and the default provider remain unchanged. The PEP, not an untrusted caller header, must verify credentials before asserting this namespace.
+
+HTTP capability `recordScope` can opt into `transport:'header-json'`, `scopeHeader:'X-Authz-Scope'`, `grammar:'json'`. These optional fields participate in contract/catalog digests, and remain omitted for legacy fexpr contracts. The complete ordered scope is still evaluated by the existing authorization engine in one fenced snapshot. This transport bounds candidate enumeration at 5000 IDs per organization, authorized output at 5000 IDs and serialized scope at 48 KiB, leaving headroom in the existing 64 KiB decision response budget. Overflow is a denial, never partial scope. Legacy expression transport retains candidate 1000 and output 199 bounds. The trusted PEP emits the validated scope only to a backend that enforces it before filter/sort/page/total/projection; this is not a direct REST filter rewrite or authorization rule in Grant.
+
+Header JSON receipts additionally carry optional `recordScope.digest`: the SHA256 digest of the canonical compact ordered IDs JSON array. It is required only for the opt-in transport; omitting it for legacy scopes preserves serialization. No new SQL column or digest frame for stored users/roles is introduced. `request.authorization='trusted-identity'` binds the existing private PEP identity assertion transport into capability digests; the default generated management catalog remains forward-user.
+
+## Resolved subject contexts
+
+Capability JSON may opt into `organizationContext: "resolved"`. It does not copy
+tenant bindings into orgless grants or change stored subject organizations.
+Candidate contexts come only from active `organization_memberships`, with active
+user and organization checks. Native role/group/agreement/resource SQL evaluates
+each context at one shared time and fenced snapshot. Agreements and hierarchy do
+not create memberships or contexts. The bounded sorted resource union is a
+receipt observation, not a new stored relationship. Application contexts retain
+owning organization, action and consent checks. No DDL or user/role migration.

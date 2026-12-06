@@ -156,9 +156,6 @@ func (s *Service) LookupApplicationResources(ctx context.Context, token, org, pr
 }
 
 func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider, resourceType, actionID string, limit *int, cursor *string) (UserLookupResourcesResult, error) {
-	if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
-		return UserLookupResourcesResult{}, serviceError(403, "forbidden: Goauthy user authentication required")
-	}
 	org, err := required("organizationId", org)
 	if err != nil {
 		return UserLookupResourcesResult{}, err
@@ -175,9 +172,15 @@ func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider
 	if err != nil {
 		return UserLookupResourcesResult{}, err
 	}
-	identity, err := s.externalIdentity(ctx, bearer)
-	if err != nil {
-		return UserLookupResourcesResult{}, err
+	identity, trusted := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
+	if !trusted {
+		if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
+			return UserLookupResourcesResult{}, serviceError(403, "forbidden: verified user authentication required")
+		}
+		identity, err = s.externalIdentity(ctx, bearer)
+		if err != nil {
+			return UserLookupResourcesResult{}, err
+		}
 	}
 	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
 	return capabilityAuthorizationRead(ctx, s, func(ctx context.Context) (out UserLookupResourcesResult, err error) {

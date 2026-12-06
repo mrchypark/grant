@@ -132,6 +132,10 @@ func ConfigFromEnv() (Config, error) {
 		}
 	}
 	switch c.Auth.ProviderMode {
+	case "gateway":
+		if c.Security.TrustedGatewayKey == "" {
+			return c, fmt.Errorf("GRANT_TRUSTED_GATEWAY_KEY is required for gateway auth provider")
+		}
 	case "jwks":
 		if c.Auth.Rauthy.JWKSURL == "" {
 			return c, fmt.Errorf("GRANT_OIDC_JWKS_URL is required for jwks auth provider")

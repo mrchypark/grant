@@ -1,5 +1,7 @@
 package grant
 
+import "time"
+
 type CreateApplicationInput struct {
 	ID              string             `json:"id"`
 	Slug            string             `json:"slug"`
@@ -195,7 +197,9 @@ type HttpCapabilityDecision struct {
 	ResponseReferencesDigest string           `json:"responseReferencesDigest,omitempty"`
 }
 type HttpRecordScope struct {
-	IDs []string `json:"ids"`
+	IDs       []string `json:"ids"`
+	Digest    string   `json:"digest,omitempty"`
+	expiresAt time.Time
 }
 
 type BackupInfo struct {

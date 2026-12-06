@@ -71,14 +71,19 @@ type HttpBatchMultipart struct {
 	FileFieldPatterns []string `json:"fileFieldPatterns"`
 }
 type HttpRecordScopePolicy struct {
-	FilterParameter string                `json:"filterParameter"`
-	RowKey          string                `json:"rowKey"`
-	Grammar         string                `json:"grammar"`
-	MaxIDs          uint64                `json:"maxIds"`
-	MaxFilterBytes  uint64                `json:"maxFilterBytes"`
-	AllowedFields   []string              `json:"allowedFields"`
-	SortParameter   string                `json:"sortParameter,omitempty"`
-	Pagination      *HttpPaginationPolicy `json:"pagination,omitempty"`
+	Mutation            bool                  `json:"mutation,omitempty"`
+	ContextParameters   []string              `json:"contextParameters,omitempty"`
+	Transport           string                `json:"transport,omitempty"`
+	ScopeHeader         string                `json:"scopeHeader,omitempty"`
+	FilterParameter     string                `json:"filterParameter"`
+	RowKey              string                `json:"rowKey"`
+	Grammar             string                `json:"grammar"`
+	MaxIDs              uint64                `json:"maxIds"`
+	MaxFilterBytes      uint64                `json:"maxFilterBytes"`
+	AllowedFields       []string              `json:"allowedFields"`
+	SortParameter       string                `json:"sortParameter,omitempty"`
+	Pagination          *HttpPaginationPolicy `json:"pagination,omitempty"`
+	ProjectionParameter string                `json:"projectionParameter,omitempty"`
 }
 type HttpPaginationPolicy struct {
 	PageParameter      string `json:"pageParameter,omitempty"`

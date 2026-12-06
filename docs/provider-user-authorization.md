@@ -58,6 +58,16 @@ server's configured `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`. That deployment's
 application admission, application consent, or HTTP capability catalog is needed.
 An application-mode PEP is rejected, without fallback.
 
+The unreleased `GRANT_AUTH_PROVIDER=gateway` mode also supports these operations
+through the private trusted-gateway assertion instead of a Bearer header. The
+PEP must online-verify the original credential, strip caller identity headers
+and attest a stable issuer-scoped subject using the independent gateway key.
+Grant then uses its existing gateway identity mapping and the same local
+membership, exact action/resource and fenced `user` policy checks; it does not
+verify the original bearer in this mode. This is not a service-token substitute
+for end-user identity and does not change the default Goauthy flow described
+above. See [configuration boundaries](http-capabilities.md#configuration-boundaries).
+
 The path selects one provider. Every resource and registered action must belong
 to it; mixed-provider requests are rejected. A deployment bound to one provider's
 PEP cannot represent another provider. Consumers needing different providers

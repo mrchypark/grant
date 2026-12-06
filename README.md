@@ -11,7 +11,7 @@ before using this tag.
 
 ## 구성
 
-Exposure 전용 판정과 고정 `plant.get` 계약, 권한 행을 반영하지 않던 V2 snapshot 수신 API·exporter는 폐기됐다. 현재 라우트 인벤토리는 [routes-voter.txt](internal/api/testdata/routes-voter.txt)(98개 메서드 항목)에 정의되어 있다. 이 개수는 지원 경로 수이며 실환경 검증 완료를 뜻하지 않는다. [범용 HTTP capability](docs/http-capabilities.md)와 실제 권한을 반영하는 V1 import는 유지한다. 내부 Provider·Application 등록과 신규 조회는 [등록 API 관리](docs/registration-api-management.md)를 따른다.
+Exposure 전용 판정과 고정 `plant.get` 계약, 권한 행을 반영하지 않던 V2 snapshot 수신 API·exporter는 폐기됐다. 현재 라우트 인벤토리는 [routes-voter.txt](internal/api/testdata/routes-voter.txt)(98개 메서드 항목)에 정의되어 있다. 이 개수는 지원 경로 수이며 실환경 검증 완료를 뜻하지 않는다. [범용 HTTP capability](docs/http-capabilities.md)와 canonical native backup/restore는 유지한다. 현재 authority import REST 경로는 없으며 권한 이관은 기존 membership·role·binding API와 실제 readback 검증을 사용한다. 내부 Provider·Application 등록과 신규 조회는 [등록 API 관리](docs/registration-api-management.md)를 따른다.
 
 이번 정리는 의도적인 비호환 변경이다. 이전 스키마 checksum을 가진 DB는 시작 시 거부되고 이전 backup도 현재 스키마와 호환되지 않으므로 새 DB로 시작해야 한다. 기존 데이터를 삭제하거나 자동 변환하지 않는다. 폐기한 snapshot 수신 경로는 404를 반환하고 exporter 실행 파일은 더 이상 제공하지 않는다.
 
@@ -47,3 +47,7 @@ Kubernetes 기본 배포는 3 voter를 유지하며, 같은 Rhiza object-store b
 [API 계약](docs/porting-go-http-contract.md), [권한 모델](docs/authorization-model.md), [스키마](docs/database-schema.md)를 함께 관리한다. 스키마나 릴레이션 의미가 바뀌면 스키마 문서도 갱신한다. 이전 Rust/Hiqlite 운영 문서는 [history/hiqlite](docs/history/hiqlite)에 보존한다.
 
 The unreleased [provider-bound user authorization API](docs/provider-user-authorization.md) documents application-free private batch checks and candidate filtering.
+
+### Trusted-PEP authentication (unreleased)
+
+`GRANT_AUTH_PROVIDER=gateway` opts into the existing trusted gateway identity path without IdP URL/client/secret configuration. Set a distinct 32-byte-or-longer `GRANT_TRUSTED_GATEWAY_KEY`; Bearer-only requests cannot authenticate in this mode. The private PEP must online-verify original credentials, strip caller identity headers and attest a stable issuer-scoped subject. Grant retains local membership, exact action/resource evaluation, learner fences and bound capability receipts. This provider-independent flow does not remove the existing optional authentication adapters or change the default provider. See [HTTP capabilities](docs/http-capabilities.md#configuration-boundaries) for startup settings, catalog opt-ins and live policy. These additions have not been released or deployed upstream.

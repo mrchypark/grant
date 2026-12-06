@@ -17,7 +17,7 @@ type UserFilterResult struct {
 	PEPPolicyRevision int64    `json:"pepPolicyRevision"`
 }
 
-// UserBatchCheck derives the only subject from fresh online Goauthy evidence.
+// UserBatchCheck derives the only subject from verified identity evidence.
 // It deliberately does not consult application admission, consent or a catalog.
 func (s *Service) UserBatchCheck(ctx context.Context, bearer, org, provider string, checks []ApplicationAuthorizationCheck) (UserBatchCheckResult, error) {
 	return s.userAuthorizationRead(ctx, bearer, org, provider, checks, "")
@@ -40,13 +40,13 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 			}
 		}
 	}
-	if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
-		return UserBatchCheckResult{}, serviceError(403, "forbidden: Goauthy user authentication required")
-	}
 	// Bypass identity caches and perform introspection/UserInfo once, outside
 	// the three-second local retry budget. The caller supplies the original header.
 	identity, ok := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
 	if !ok {
+		if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
+			return UserBatchCheckResult{}, serviceError(403, "forbidden: verified user authentication required")
+		}
 		var err error
 		identity, err = s.externalIdentity(ctx, bearer)
 		if err != nil {

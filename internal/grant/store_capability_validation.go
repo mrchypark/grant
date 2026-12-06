@@ -34,7 +34,7 @@ func (c *HttpCapability) UnmarshalJSON(data []byte) error {
 		}
 		if name == "organizationContext" {
 			var policy string
-			if err = json.Unmarshal(raw, &policy); err != nil || (policy != "required" && policy != "optional") {
+			if err = json.Unmarshal(raw, &policy); err != nil || (policy != "required" && policy != "optional" && policy != "resolved") {
 				return fmt.Errorf("invalid organizationContext")
 			}
 		}
@@ -57,7 +57,7 @@ func (c *HttpCapability) UnmarshalJSON(data []byte) error {
 }
 
 func validateOrganizationContext(c HttpCapability) error {
-	if c.OrganizationContext != "" && c.OrganizationContext != "required" && c.OrganizationContext != "optional" {
+	if c.OrganizationContext != "" && c.OrganizationContext != "required" && c.OrganizationContext != "optional" && c.OrganizationContext != "resolved" {
 		return fmt.Errorf("invalid organizationContext")
 	}
 	if c.OrganizationContext != "" && c.AccessMode != "authorized" {
@@ -65,6 +65,9 @@ func validateOrganizationContext(c HttpCapability) error {
 	}
 	if c.OrganizationContext == "optional" && (c.RecordScope != nil || c.ResponseAuthorization != nil) {
 		return fmt.Errorf("optional organizationContext cannot use scoped or response authorization")
+	}
+	if c.OrganizationContext == "resolved" && (c.Batch != nil || c.ResponseAuthorization != nil || c.RecordScope != nil && c.RecordScope.Transport != "header-json") {
+		return fmt.Errorf("resolved organization context requires single requests and bounded header scope")
 	}
 	return nil
 }
@@ -251,7 +254,21 @@ func validateCapability(c HttpCapability) error {
 	}
 	if c.RecordScope != nil {
 		p := c.RecordScope
-		if c.AccessMode != "authorized" || c.Method != "GET" || c.Resource == nil || c.Resource.ID.Kind != "constant" || c.Request.Body != "none" || p.Grammar != "fexpr" || !fieldIdentifier(p.RowKey) || !fieldIdentifier(p.FilterParameter) || p.MaxIDs == 0 || p.MaxIDs > 199 || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
+		maxIDs := uint64(199)
+		switch p.Transport {
+		case "":
+			if p.Grammar != "fexpr" || p.ScopeHeader != "" {
+				return fmt.Errorf("invalid recordScope expression transport")
+			}
+		case "header-json":
+			if p.Grammar != "json" || p.ScopeHeader != "X-Authz-Scope" {
+				return fmt.Errorf("invalid recordScope header transport")
+			}
+			maxIDs = 5000
+		default:
+			return fmt.Errorf("invalid recordScope transport")
+		}
+		if c.AccessMode != "authorized" || c.Resource == nil || c.Resource.ID.Kind != "constant" || !fieldIdentifier(p.RowKey) || p.MaxIDs == 0 || p.MaxIDs > maxIDs {
 			return fmt.Errorf("invalid recordScope policy")
 		}
 		previous, rowKeyFound := "", false
@@ -265,42 +282,77 @@ func validateCapability(c HttpCapability) error {
 		if !rowKeyFound {
 			return fmt.Errorf("recordScope rowKey must be allowed")
 		}
-		filterFound, sortFound := false, p.SortParameter == ""
-		if p.SortParameter != "" && (!fieldIdentifier(p.SortParameter) || p.SortParameter == p.FilterParameter) {
-			return fmt.Errorf("invalid recordScope sortParameter")
-		}
-		roles := map[string]string{p.FilterParameter: "text"}
-		if c.ResponseAuthorization != nil {
-			roles[c.ResponseAuthorization.QueryParameter] = "text"
-		}
-		if p.SortParameter != "" {
-			roles[p.SortParameter] = "text"
-		}
-		if p.Pagination != nil {
-			for _, role := range []struct{ name, format string }{{p.Pagination.PageParameter, "uint"}, {p.Pagination.PageSizeParameter, "uint"}, {p.Pagination.SkipTotalParameter, "bool"}} {
-				if role.name == "" {
-					continue
+		if p.Mutation {
+			jsonWrite := (c.Method == "POST" || c.Method == "PATCH") && c.Request.Body == "json" && c.Request.MaxBytes > 0
+			emptyDelete := c.Method == "DELETE" && c.Request.Body == "none" && c.Request.MaxBytes == 0
+			if p.Transport != "header-json" || (!jsonWrite && !emptyDelete) || c.Query.Mode != "none" || len(c.Query.Parameters) != 0 || len(p.ContextParameters) != 0 || p.FilterParameter != "" || p.MaxFilterBytes != 0 || p.SortParameter != "" || p.Pagination != nil || p.ProjectionParameter != "" || c.ResponseAuthorization != nil || len(p.AllowedFields) != 1 {
+				return fmt.Errorf("invalid explicit mutation scope policy")
+			}
+		} else {
+			if c.Method != "GET" || c.Request.Body != "none" || !fieldIdentifier(p.FilterParameter) || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
+				return fmt.Errorf("invalid read recordScope policy")
+			}
+			filterFound, sortFound := false, p.SortParameter == ""
+			if p.SortParameter != "" && (!fieldIdentifier(p.SortParameter) || p.SortParameter == p.FilterParameter) {
+				return fmt.Errorf("invalid recordScope sortParameter")
+			}
+			roles := map[string]string{p.FilterParameter: "text"}
+			if c.ResponseAuthorization != nil {
+				roles[c.ResponseAuthorization.QueryParameter] = "text"
+			}
+			if p.SortParameter != "" {
+				roles[p.SortParameter] = "text"
+			}
+			if p.Pagination != nil {
+				for _, role := range []struct{ name, format string }{{p.Pagination.PageParameter, "uint"}, {p.Pagination.PageSizeParameter, "uint"}, {p.Pagination.SkipTotalParameter, "bool"}} {
+					if role.name == "" {
+						continue
+					}
+					if !fieldIdentifier(role.name) || roles[role.name] != "" {
+						return fmt.Errorf("ambiguous pagination parameter")
+					}
+					roles[role.name] = role.format
 				}
-				if !fieldIdentifier(role.name) || roles[role.name] != "" {
-					return fmt.Errorf("ambiguous pagination parameter")
+			}
+			if p.ProjectionParameter != "" {
+				if !fieldIdentifier(p.ProjectionParameter) || roles[p.ProjectionParameter] != "" {
+					return fmt.Errorf("ambiguous projection parameter")
 				}
-				roles[role.name] = role.format
+				roles[p.ProjectionParameter] = "text"
 			}
-		}
-		for _, parameter := range c.Query.Parameters {
-			if expected, ok := roles[parameter.Name]; !ok || parameter.Format != expected || parameter.Repeated {
-				return fmt.Errorf("recordScope query lacks a safe declared role")
+			lastContext := ""
+			for _, name := range p.ContextParameters {
+				if p.Transport != "header-json" || !fieldIdentifier(name) || name <= lastContext || roles[name] != "" {
+					return fmt.Errorf("invalid recordScope context parameter")
+				}
+				lastContext = name
+				for _, q := range c.Query.Parameters {
+					if q.Name == name && !q.Repeated {
+						roles[name] = q.Format
+					}
+				}
+				if roles[name] == "" {
+					return fmt.Errorf("undeclared recordScope context parameter")
+				}
 			}
-			delete(roles, parameter.Name)
-			if parameter.Name == p.FilterParameter {
-				filterFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+			for _, parameter := range c.Query.Parameters {
+				if parameter.Name == p.ProjectionParameter && parameter.Required {
+					return fmt.Errorf("projection parameter must be optional")
+				}
+				if expected, ok := roles[parameter.Name]; !ok || parameter.Format != expected || parameter.Repeated {
+					return fmt.Errorf("recordScope query lacks a safe declared role")
+				}
+				delete(roles, parameter.Name)
+				if parameter.Name == p.FilterParameter {
+					filterFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+				}
+				if parameter.Name == p.SortParameter {
+					sortFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+				}
 			}
-			if parameter.Name == p.SortParameter {
-				sortFound = parameter.Format == "text" && !parameter.Repeated && !parameter.Required
+			if c.Query.Mode != "exact" || !filterFound || !sortFound || len(roles) != 0 {
+				return fmt.Errorf("recordScope query policies are missing or ambiguous")
 			}
-		}
-		if c.Query.Mode != "exact" || !filterFound || !sortFound || len(roles) != 0 {
-			return fmt.Errorf("recordScope query policies are missing or ambiguous")
 		}
 	}
 	previousName := ""
@@ -328,7 +380,7 @@ func validateCapability(c HttpCapability) error {
 	} else if c.Query.Mode != "none" || len(c.Query.Parameters) != 0 {
 		return fmt.Errorf("invalid query policy")
 	}
-	if (c.Request.Authorization != "" && c.Request.Authorization != "forward-user" && c.Request.Authorization != "service-token") || (c.Request.Authorization == "service-token" && c.AccessMode != "authorized") {
+	if (c.Request.Authorization != "" && c.Request.Authorization != "forward-user" && c.Request.Authorization != "service-token" && c.Request.Authorization != "trusted-identity") || ((c.Request.Authorization == "service-token" || c.Request.Authorization == "trusted-identity") && c.AccessMode != "authorized") {
 		return fmt.Errorf("invalid request authorization policy")
 	}
 	if (c.Request.Body == "none" && c.Request.MaxBytes != 0) || (c.Request.Body != "none" && c.Request.MaxBytes == 0) || (c.Request.Body != "none" && c.Request.Body != "json" && c.Request.Body != "opaque" && c.Request.Body != "multipart") || c.Response.MaxBytes == 0 || c.Response.Redirects != "deny" {

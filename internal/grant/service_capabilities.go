@@ -107,6 +107,15 @@ func (s *Service) activeHttpCapabilityCatalog(ctx context.Context, provider stri
 		catalog.AuthorizationMode, catalog.PEPPolicyRevision = "user", pep.PolicyRevision
 	} else {
 		catalog.AuthorizationMode, catalog.PEPPolicyRevision = "", 0
+		for _, cap := range catalog.Capabilities {
+			if cap.OrganizationContext == "resolved" {
+				if pep.PolicyRevision <= 0 {
+					return ActiveHttpCapabilityCatalog{}, serviceError(503, "invalid resolved PEP policy revision")
+				}
+				catalog.AuthorizationMode, catalog.PEPPolicyRevision = "application", pep.PolicyRevision
+				break
+			}
+		}
 	}
 	return catalog, nil
 }
@@ -185,12 +194,22 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	if (!trustedGateway || token != "") && CredentialDigest(token) != r.ProviderCredentialDigest {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
-	if org == "" && cap.OrganizationContext != "optional" {
+	if org == "" && cap.OrganizationContext != "optional" && cap.OrganizationContext != "resolved" {
 		return HttpCapabilityDecision{}, serviceError(400, "organization context is required")
 	}
 	managementRoute, managementKnown := LookupManagementRoute(cap.Method, cap.PathTemplate)
 	platformManagementOrgRequired := r.ProviderID == "grant-management" && managementKnown && managementRoute.Platform &&
 		(s.cfg.Security.ManagementOrganizationID == "" || org != s.cfg.Security.ManagementOrganizationID)
+	if org == "" && cap.OrganizationContext == "resolved" {
+		if platformManagementOrgRequired {
+			return HttpCapabilityDecision{}, serviceError(403, "platform management requires explicit organization context")
+		}
+		identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+		if !ok || r.WireVersion != 2 || readScope(ctx) == nil {
+			return HttpCapabilityDecision{}, serviceError(503, "resolved organization context requires a verified identity and local fenced policy")
+		}
+		return s.resolvedCapabilityDecisionAt(ctx, token, r, pep, *cap, identity, time.Now)
+	}
 	if pep.AuthorizationMode == "user" {
 		identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
 		if !ok {
@@ -201,7 +220,7 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 			return HttpCapabilityDecision{}, e
 		}
 		if platformManagementOrgRequired {
-			return httpCapabilityDecisionResult(r, c, *cap, pep, false, "platform_management_organization_required", nil), nil
+			return httpCapabilityDecisionResult(r, c, *cap, pep, false, "platform_management_organization_required", nil, time.Time{})
 		}
 		return s.decideUserHTTPCapability(ctx, token, org, r, pep, *cap, c)
 	}
@@ -241,11 +260,15 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 		return HttpCapabilityDecision{}, serviceError(503, "authorized capability action or resource missing")
 	}
 	var scope *HttpRecordScope
+	var expiresAt time.Time
+	validationTime := time.Now().UTC()
+	exactResource := false
 	allowed, reason := false, "denied"
 	if orglessOnboarding {
 		allowed, reason = true, "management_onboarding"
 	} else if trustedTenantManagement {
-		decisions, e := s.store.evaluateUserActions(ctx, []UserActionCheck{{UserID: c.UserID, OrganizationID: org, ProviderID: r.ProviderID, ResourceType: "organization", ResourceID: r.ResourceID, ActionID: *cap.ActionID, Consistency: ReadStrong}}, tenantReactivation)
+		exactResource = true
+		decisions, e := s.store.evaluateUserActionsAt(ctx, []UserActionCheck{{UserID: c.UserID, OrganizationID: org, ProviderID: r.ProviderID, ResourceType: "organization", ResourceID: r.ResourceID, ActionID: *cap.ActionID, Consistency: ReadStrong}}, tenantReactivation, validationTime)
 		if e != nil {
 			return HttpCapabilityDecision{}, e
 		}
@@ -277,11 +300,12 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 		}
 		allowed, reason = true, "record_scope"
 	} else if managementReactivationCapability(r.ProviderID, *cap, org, r.ResourceID, r.CanonicalPath) {
-		decisions, e := s.store.evaluateUserActions(ctx, []UserActionCheck{{
+		exactResource = true
+		decisions, e := s.store.evaluateUserActionsAt(ctx, []UserActionCheck{{
 			UserID: c.UserID, OrganizationID: c.OrganizationID, ProviderID: r.ProviderID,
 			ResourceType: "organization", ResourceID: org, ActionID: *cap.ActionID,
 			ApplicationID: &c.ApplicationID, Consistency: ReadStrong,
-		}}, true)
+		}}, true, validationTime)
 		if e != nil {
 			return HttpCapabilityDecision{}, e
 		}
@@ -304,22 +328,42 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 		}
 		allowed, reason = len(rows) == 1, "management_materialize"
 	} else {
-		decisions, err := s.evaluateAuthorizations(ctx, []AuthorizationCheck{{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: *cap.ActionID, Resource: AuthorizationResource{ProviderID: r.ProviderID, ResourceType: cap.Resource.ResourceType, ID: r.ResourceID}}}, ReadStrong, &c.ApplicationID)
+		exactResource = true
+		decisions, err := s.evaluateAuthorizationsAt(ctx, []AuthorizationCheck{{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: *cap.ActionID, Resource: AuthorizationResource{ProviderID: r.ProviderID, ResourceType: cap.Resource.ResourceType, ID: r.ResourceID}}}, ReadStrong, &c.ApplicationID, validationTime)
 		if err != nil {
 			return HttpCapabilityDecision{}, err
 		}
 		allowed, reason = decisions[0].Allowed, decisions[0].Reason
 	}
-	return httpCapabilityDecisionResult(r, c, *cap, pep, allowed, reason, scope), nil
+	if allowed && exactResource {
+		expiresAt, err = s.actionAgreementExpiry(ctx, r.ProviderID, r.ResourceType, *cap.ActionID, org, validationTime)
+		if err != nil {
+			return HttpCapabilityDecision{}, err
+		}
+	}
+	return httpCapabilityDecisionResult(r, c, *cap, pep, allowed, reason, scope, expiresAt)
 }
 
-func httpCapabilityDecisionResult(r HttpCapabilityDecisionInput, c applicationAuthorizationContext, cap HttpCapability, pep ProviderPepClient, allowed bool, reason string, scope *HttpRecordScope) HttpCapabilityDecision {
+func httpCapabilityDecisionResult(r HttpCapabilityDecisionInput, c applicationAuthorizationContext, cap HttpCapability, pep ProviderPepClient, allowed bool, reason string, scope *HttpRecordScope, agreementExpiry time.Time) (HttpCapabilityDecision, error) {
 	now := time.Now().UTC()
+	expiresAt, err := pepLeaseExpiry(pep, now, 5*time.Second)
+	if err != nil {
+		return HttpCapabilityDecision{}, err
+	}
+	if !agreementExpiry.IsZero() && agreementExpiry.Before(expiresAt) {
+		expiresAt = agreementExpiry
+	}
+	if scope != nil && !scope.expiresAt.IsZero() && scope.expiresAt.Before(expiresAt) {
+		expiresAt = scope.expiresAt
+	}
+	if !expiresAt.After(now) {
+		allowed, reason = false, "authorization_lease_expired"
+	}
 	var revision int64
 	if r.WireVersion == 2 {
 		revision = pep.PolicyRevision
 	}
-	return HttpCapabilityDecision{WireVersion: r.WireVersion, PEPPolicyRevision: revision, Allowed: allowed, Reason: reason, ProviderID: r.ProviderID, PEPClientID: r.PEPClientID, CatalogGeneration: r.CatalogGeneration, CatalogDigest: r.CatalogDigest, CapabilityID: r.CapabilityID, CapabilityVersion: r.CapabilityVersion, ContractDigest: r.ContractDigest, ActionID: *cap.ActionID, ResourceType: r.ResourceType, ResourceID: r.ResourceID, Method: r.Method, CanonicalPath: r.CanonicalPath, CanonicalQueryDigest: r.CanonicalQueryDigest, ForwardedHeaderDigest: r.ForwardedHeaderDigest, BodyDigest: r.BodyDigest, BodyLength: r.BodyLength, ProviderCredentialDigest: r.ProviderCredentialDigest, ProviderSubject: c.ExternalSubject, ProviderAudience: c.ProviderAudience, RequestBinding: r.RequestBinding, PrincipalDigest: ExposurePrincipalDigest(c.UserID, c.OrganizationID, c.ApplicationID), IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(5 * time.Second).Format(time.RFC3339Nano), RecordScope: scope, BatchDigest: r.BatchDigest, ResponseDigest: r.ResponseDigest, ResponseLength: r.ResponseLength, ResponseReferencesDigest: r.ResponseReferencesDigest}
+	return HttpCapabilityDecision{WireVersion: r.WireVersion, PEPPolicyRevision: revision, Allowed: allowed, Reason: reason, ProviderID: r.ProviderID, PEPClientID: r.PEPClientID, CatalogGeneration: r.CatalogGeneration, CatalogDigest: r.CatalogDigest, CapabilityID: r.CapabilityID, CapabilityVersion: r.CapabilityVersion, ContractDigest: r.ContractDigest, ActionID: *cap.ActionID, ResourceType: r.ResourceType, ResourceID: r.ResourceID, Method: r.Method, CanonicalPath: r.CanonicalPath, CanonicalQueryDigest: r.CanonicalQueryDigest, ForwardedHeaderDigest: r.ForwardedHeaderDigest, BodyDigest: r.BodyDigest, BodyLength: r.BodyLength, ProviderCredentialDigest: r.ProviderCredentialDigest, ProviderSubject: c.ExternalSubject, ProviderAudience: c.ProviderAudience, RequestBinding: r.RequestBinding, PrincipalDigest: ExposurePrincipalDigest(c.UserID, c.OrganizationID, c.ApplicationID), IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: expiresAt.Format(time.RFC3339Nano), RecordScope: scope, BatchDigest: r.BatchDigest, ResponseDigest: r.ResponseDigest, ResponseLength: r.ResponseLength, ResponseReferencesDigest: r.ResponseReferencesDigest}, nil
 }
 
 func (s *Service) decideUserHTTPCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput, pep ProviderPepClient, cap HttpCapability, c applicationAuthorizationContext) (HttpCapabilityDecision, error) {
@@ -331,6 +375,7 @@ func (s *Service) decideUserHTTPCapability(ctx context.Context, token, org strin
 		return HttpCapabilityDecision{}, serviceError(503, "authorized capability action or resource missing")
 	}
 	var scope *HttpRecordScope
+	var expiresAt time.Time
 	var allowed bool
 	var reason string
 	var err error
@@ -345,20 +390,24 @@ func (s *Service) decideUserHTTPCapability(ctx context.Context, token, org strin
 		scope, err = s.recordScopeDecision(ctx, r.ProviderID, cap, c, r.CatalogGeneration, r.CatalogDigest, r.PEPClientID)
 		allowed, reason = err == nil, "record_scope"
 	default:
+		validationTime := time.Now().UTC()
 		var decisions []AuthorizationDecision
-		decisions, err = s.evaluateAuthorizations(ctx, []AuthorizationCheck{{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: *cap.ActionID, Resource: AuthorizationResource{ProviderID: r.ProviderID, ResourceType: cap.Resource.ResourceType, ID: r.ResourceID}}}, ReadStrong, nil)
+		decisions, err = s.evaluateAuthorizationsAt(ctx, []AuthorizationCheck{{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: *cap.ActionID, Resource: AuthorizationResource{ProviderID: r.ProviderID, ResourceType: cap.Resource.ResourceType, ID: r.ResourceID}}}, ReadStrong, nil, validationTime)
 		if err == nil {
 			if len(decisions) != 1 {
 				err = serviceError(503, "incomplete authorization decision")
 			} else {
 				allowed, reason = decisions[0].Allowed, decisions[0].Reason
+				if allowed {
+					expiresAt, err = s.actionAgreementExpiry(ctx, r.ProviderID, r.ResourceType, *cap.ActionID, org, validationTime)
+				}
 			}
 		}
 	}
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	return httpCapabilityDecisionResult(r, c, cap, pep, allowed, reason, scope), nil
+	return httpCapabilityDecisionResult(r, c, cap, pep, allowed, reason, scope, expiresAt)
 }
 
 // Follow-up evidence retains the original principal and server-selected mode.

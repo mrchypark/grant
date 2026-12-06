@@ -15,6 +15,22 @@ func (s *Service) resolveLocalUserAuthorizationContext(ctx context.Context, iden
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}
+	c, err := s.resolveLocalUserIdentityContext(ctx, identity)
+	if err != nil {
+		return applicationAuthorizationContext{}, err
+	}
+	member, err := s.store.HasActiveOrganizationMembershipWithConsistency(ctx, c.UserID, org, ReadStrong)
+	if err != nil {
+		return applicationAuthorizationContext{}, err
+	}
+	if !member {
+		return applicationAuthorizationContext{}, serviceError(403, "forbidden: local user is not an active member of an active organization")
+	}
+	c.OrganizationID = org
+	return c, nil
+}
+
+func (s *Service) resolveLocalUserIdentityContext(ctx context.Context, identity ExternalIdentity) (applicationAuthorizationContext, error) {
 	_, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
 	cfg := s.cfg.Auth.Goauthy
 	if trustedGateway {
@@ -31,13 +47,6 @@ func (s *Service) resolveLocalUserAuthorizationContext(ctx context.Context, iden
 	if !u.Active {
 		return applicationAuthorizationContext{}, serviceError(403, "forbidden: local user is inactive")
 	}
-	member, err := s.store.HasActiveOrganizationMembershipWithConsistency(ctx, u.ID, org, ReadStrong)
-	if err != nil {
-		return applicationAuthorizationContext{}, err
-	}
-	if !member {
-		return applicationAuthorizationContext{}, serviceError(403, "forbidden: local user is not an active member of an active organization")
-	}
 	subject := identity.ExternalUserID
 	if !trustedGateway && identity.Issuer != "" {
 		subject = goauthySubject(identity.Issuer, identity.ExternalUserID)
@@ -46,7 +55,7 @@ func (s *Service) resolveLocalUserAuthorizationContext(ctx context.Context, iden
 	if trustedGateway && audience == "" {
 		audience = identity.TokenClientID
 	}
-	return applicationAuthorizationContext{UserID: u.ID, OrganizationID: org, ExternalSubject: subject, ProviderAudience: audience}, nil
+	return applicationAuthorizationContext{UserID: u.ID, ExternalSubject: subject, ProviderAudience: audience}, nil
 }
 
 func (s *Service) resolveApplicationAuthorizationContext(ctx context.Context, token, org string) (applicationAuthorizationContext, error) {
@@ -80,35 +89,38 @@ func (s *Service) resolveLocalApplicationAuthorizationContext(ctx context.Contex
 	}
 	var a Application
 	if s.AuthProviderMode() == "pocketbase" {
-		a, err = s.store.GetApplicationWithConsistency(ctx, s.cfg.Auth.PocketBase.ApplicationID, ReadStrong)
+		app, err := s.store.FindApplicationForOrganizationWithConsistency(ctx, s.cfg.Auth.PocketBase.ApplicationID, org, ReadStrong)
 		if err != nil {
-			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured PocketBase application is not ready")
+			return applicationAuthorizationContext{}, err
 		}
-		if a.OrganizationID != org || !a.Active || a.ProvisioningStatus != "ready" {
+		if app == nil || !app.Active || app.ProvisioningStatus != "ready" {
 			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured PocketBase application is not active for this organization")
 		}
+		a = *app
 	} else if s.AuthProviderMode() == "external-check" {
 		if s.cfg.Auth.ExternalCheck == nil {
 			return applicationAuthorizationContext{}, serviceError(403, "forbidden: external-check application is not configured")
 		}
-		a, err = s.store.GetApplicationWithConsistency(ctx, s.cfg.Auth.ExternalCheck.ApplicationID, ReadStrong)
+		app, err := s.store.FindApplicationForOrganizationWithConsistency(ctx, s.cfg.Auth.ExternalCheck.ApplicationID, org, ReadStrong)
 		if err != nil {
-			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured external-check application is not ready")
+			return applicationAuthorizationContext{}, err
 		}
-		if a.OrganizationID != org || !a.Active || a.ProvisioningStatus != "ready" {
+		if app == nil || !app.Active || app.ProvisioningStatus != "ready" {
 			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured external-check application is not active for this organization")
 		}
+		a = *app
 	} else if s.AuthProviderMode() == "goauthy" {
 		if s.cfg.Auth.Goauthy == nil {
 			return applicationAuthorizationContext{}, serviceError(503, "Goauthy is not configured")
 		}
-		a, err = s.store.GetApplicationWithConsistency(ctx, s.cfg.Auth.Goauthy.ApplicationID, ReadStrong)
+		app, err := s.store.FindApplicationForOrganizationWithConsistency(ctx, s.cfg.Auth.Goauthy.ApplicationID, org, ReadStrong)
 		if err != nil {
-			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured Goauthy application is not ready")
+			return applicationAuthorizationContext{}, err
 		}
-		if a.OrganizationID != org || !a.Active || a.ProvisioningStatus != "ready" {
+		if app == nil || !app.Active || app.ProvisioningStatus != "ready" {
 			return applicationAuthorizationContext{}, serviceError(403, "forbidden: configured Goauthy application is not active for this organization")
 		}
+		a = *app
 	} else {
 		rows, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE rauthy_client_id=? AND organization_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID, org)
 		if e != nil {

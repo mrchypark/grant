@@ -165,6 +165,22 @@ func requireActivePEP(v ProviderPepClient, at time.Time) error {
 	}
 	return nil
 }
+
+func pepLeaseExpiry(pep ProviderPepClient, now time.Time, ttl time.Duration) (time.Time, error) {
+	if err := requireActivePEP(pep, now); err != nil {
+		return time.Time{}, err
+	}
+	expires := now.Add(ttl)
+	if pep.ValidUntil != nil {
+		// requireActivePEP already validated this timestamp.
+		validUntil, _ := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
+		if validUntil.Before(expires) {
+			expires = validUntil
+		}
+	}
+	return expires.UTC(), nil
+}
+
 func (s *Store) ActivateHttpCapabilityGeneration(ctx context.Context, p, actor string, in ActivateHttpCapabilityGeneration) (HttpCapabilityActivation, error) {
 	var out HttpCapabilityActivation
 	if !capabilityToken(p) || in.TargetGeneration == 0 || !validDigest(in.TargetCatalogDigest) || (in.ExpectedGeneration == nil) != (in.ExpectedCatalogDigest == nil) {
