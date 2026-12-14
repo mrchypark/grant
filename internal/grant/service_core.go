@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/client"
 )
 
 type Error struct {
@@ -26,6 +27,12 @@ func ErrorStatus(err error) int {
 	var typed *Error
 	if errors.As(err, &typed) {
 		return typed.Status
+	}
+	// Backend SDK availability/rejection is not caller authentication failure.
+	// Keep the original typed outcome/receipt error untouched; 503 does NOT
+	// imply an uncertain write was absent or permit automatic resubmission.
+	if errors.Is(err, client.ErrReadUnavailable) || errors.Is(err, client.ErrReadRejected) || errors.Is(err, client.ErrOutcomeUnknown) {
+		return 503
 	}
 	text := err.Error()
 	switch {

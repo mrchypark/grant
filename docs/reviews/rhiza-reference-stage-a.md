@@ -80,6 +80,27 @@ Final V4 product hashes:
 | reference_read_plan.go | `56d23e4b62a857cb44c87152b200002e242cb94d1e566916705ff8a97ee38fa0` |
 | service_management.go | `c296012afeb43f7299b824228f2b5c8e03a23b54a602cbcbd5c663875dd8bbf0` |
 
+V5 adds one product-file correction after an actual whole-peer partition exposed
+V4's SDK error-classification gap: both Grant clients failed closed but returned
+HTTP500 (`all read endpoints unavailable`), while old reference SQL returned503
+and HTTP/S3/API stayed reachable. That attempt is **not** a503 fault PASS.
+`service_core.go` SHA256
+`bc84e9a2432435bae35be67ed5e078e06e5ee4059dc7be055cf1fcdbfddfd4e1`
+now recognizes official SDK ReadUnavailable/ReadRejected/OutcomeUnknown as503
+after explicit local Grant errors. It does not replace the typed error, alter
+unknown outcomes or replay any operation. All V4 product files above are unchanged.
+The actual-SDK Query/QueryBatch/Execute/Migrate→shared API regression passes race
+2.305s, checking503, exactly one request, retained sentinel and no token leak.
+V5 product build, affected-package vet and the complete API package regression
+also PASS (`internal/api`27.232s). The earlier full-root result is V4; no V5
+full-root/all-package-race or candidate CI pass is inferred from it.
+V5's rebuilt image and actual whole-partition retest remain separate execution
+gates; V4's full suite/race and HTTP policy smoke are not relabeled as V5 faults.
+Euler reports V5's rebuilt local ARM64 image config ID
+`366afb3f804e1498778ec66129ec0702db42b0e02e5c5eb2171aa9f4aef3cf55`
+and two Grant clients Ready, with all three guarded reference Pods unchanged.
+Its new45s whole-partition case is distinct from the retained V4 failure.
+
 ## Implementation-worker verification
 
 ```sh
