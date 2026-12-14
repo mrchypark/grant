@@ -251,10 +251,18 @@ Actual Floci IAM credential enforcement FAILED for both NotAction and explicit
 DenyAction policies: separate IAM-issued credentials could HEAD/GET but their
 new owned PUT was accepted. No read-only principal qualification is claimed.
 Attempted objects remain in the execution-owner disposable namespace for
-cleanup; no remote DELETE is used. A parent decision is needed before treating
-the mechanically read-only verifier under this explicit IAM gap as an accepted
-local-only test, or choosing a fresh backend/profile. No silent RW→secure-RO
-reclassification and no Grant application S3 credential are permitted.
+cleanup; no remote DELETE was used by those Floci probes. The parent selected
+a **fresh VersityGW development namespace/emptyDir/profile**, not an exception
+to the verifier's actual read-only-principal requirement. Before first genesis
+DR it must pass official native ProbeCAS and an independent real reader
+GET/HEAD/LIST with PUT/DELETE403 against disposable probe objects. Floci results
+qualify only their recorded CAS/SDK/HTTP/quorum-heal scope, not IAM or full DR.
+No HEAD copy, in-place backend migration, proxy engine, RW→secure-RO relabeling
+or contract exception is allowed. Grant V6/root+helper SDK3d9/reference image
+and separate verifier8ab stay unchanged; only fresh fixture endpoint/profile
+changes. The new source requires its own pre-change witness and provenance;
+an old Floci admission snapshot cannot substitute for it. No Grant application
+receives S3 credentials.
 
 The [published .37 baseline](rhiza-v0.37.0-local-validation.md) remains historical
 evidence; its full suite/CI does not qualify this candidate. Parent-owned baseline
