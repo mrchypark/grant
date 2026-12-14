@@ -4,6 +4,8 @@
 
 기존 direct + passive learner는 유지한다. 새 main용 `reference-sql` 시험 모드는 [별도 후보 overlay](deploy/overlays/rhiza-reference-candidate/README.md)를 사용하며, Data의 로컬 learner + Exposure를 중앙 SQL client로 대체하지 않는다. 기존 [정식 v0.37 baseline 검증](docs/reviews/rhiza-v0.37.0-local-validation.md)과 후보 검증은 별도다.
 
+후보의 [Versity/Kiri 로컬 first-DR 기능 검증](docs/verification/rhiza-reference-versity-kiri.md)은 봉인 소유권·old Host 차단·정책 ACK 보존을 확인했다. 단일 물리 노드의 한정된 검증이며 운영 승인이 아니다. 최초 `MigrationOutcomeUnknown` 후 Grant Pod 재시작과 원요청 reconciliation·재시작 후 Migrate 재전송 안전성은 미검증으로 남긴다.
+
 For one retained-PVC Local instance with application-owned Open/Close init, see
 [the standalone guide](docs/single-node.md). The overlay targets the forthcoming
 `ghcr.io/mrchypark/grant:v0.4.1` image with Rhiza v0.21.2. Verify image publication

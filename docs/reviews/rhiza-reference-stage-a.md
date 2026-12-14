@@ -1,5 +1,14 @@
 # Reference SQL Stage A — candidate, local only
 
+**Final bounded result:** the fresh Versity run passed local first-DR functional
+qualification on the unchanged V6 product source. See the
+[final evidence report](../verification/rhiza-reference-versity-kiri.md) for
+authoritative seal/old-writer/payload/cleanup evidence and limitations. Both Grant
+containers initially restarted after **MigrationOutcomeUnknown**; later readiness
+does not qualify original-ID reconciliation or restart-driven migration re-POST.
+The earlier Floci/V4 failures below remain historical failures, not overwritten
+by the final result.
+
 ## Pin and scope
 
 Both Go modules pin **candidate pseudoversion**
@@ -36,7 +45,10 @@ not any remote host. Full official Migrate is the first SQL operation before
 schema checks. Reference Execute/Migrate never use Grant's direct-native retry.
 Original unknown/partial-plan errors are preserved. Migration status is a local
 observation, not durable non-submission proof; restart/reconciliation remains an
-explicit operational gate, not an automatic new-ID migration/write retry.
+explicit operational gate. In-process no-outer-retry behavior does not prevent
+Kubernetes from restarting Grant and invoking startup Migrate again. The final
+run observed one such restart per Grant container after MigrationOutcomeUnknown;
+its original-ID reconciliation and restart/re-POST safety remain unqualified.
 
 Reference decisions prepare detached immutable observations, all using actual
 STRONG requests, and recheck their entire readset in one final official batch.
@@ -198,7 +210,11 @@ uses200 checks; no public limit or production time budget was relaxed. The
 actual candidate service fixture still exercises199/200/1000 decisions through
 the official SDK. Failed and passing logs are retained separately.
 
-## Actual Kiri evidence ownership and outstanding gates
+## Actual Kiri history and final evidence
+
+The following Floci/V4/V5 results and gates describe their stages, not the final
+Versity outcome. The [final report](../verification/rhiza-reference-versity-kiri.md)
+records the later V6 first-DR functional PASS, cleanup and remaining gates.
 
 Euler owns cluster execution and cleanup; this worker starts no cluster
 resources, containers, forwards or Chaos runtime. Reported actual candidate
@@ -220,7 +236,7 @@ not replayed; an independent new fixture binding/resource was committed by a
 normal official typed Execute with ExpectedRowsAffected1. Do not reclassify
 that earlier unknown as non-applied from a later read or diagnostic log.
 
-These gates do not yet establish guarded fault/DR qualification. Actual target
+Those initial gates did not establish guarded fault/DR qualification. Actual target
 Pod-bound TokenRequest/SelfSubjectReview/SSAR, immutable SQL Secret source→target
 binding, ACK retention, seal verification, live old strong/read-write rejection,
 Service UID/selector switch, keepalive and in-flight concurrency need their own
@@ -228,7 +244,8 @@ execution evidence. A503 or `durability_unavailable` log alone is not a seal
 proof; the official authoritative seal+operation-owner verification and identified
 post-seal requests must be combined with credential/storage/peer controls.
 Health/local reads can remain alive. Unknown writes are never inferred absent
-from status or an empty later query and are never automatically resubmitted.
+from status or an empty later query. Fault/probe writes were not resubmitted by
+the harness; that is not a lifecycle-wide claim about startup after Pod restart.
 
 Euler additionally reports a30s UID-preserving minority peer partition PASS:
 Chaos AllInjected while both Grant clients returned known allow200 and distinct
@@ -236,8 +253,8 @@ provider-creation201 ACKs; the isolated source network namespace retained S3/API
 reachability while its peer transport failed. Timed AllRecovered restored peers,
 all3 original Pod UIDs/restart counts/generation0 remained, no authority transition
 occurred, and both ACK rows and decisions survived. This is not PodKill/replacement
-or generation-switch evidence. The actual seal verification utility remains a
-gate; no private HEAD decoder or inferred prefix/owner is substituted. The local
+or generation-switch evidence. At that stage the actual seal verification utility
+remained a gate; no private HEAD decoder or inferred prefix/owner was substituted. The local
 Floci accepts arbitrary synthetic credentials, so an actual read-only IAM-token
 enforcement claim needs a separate denied-Put test or remains an explicit gap.
 
@@ -266,8 +283,8 @@ authoritative seal ownership at a point in time, not complete DR or fencing.
 Actual Floci IAM credential enforcement FAILED for both NotAction and explicit
 DenyAction policies: separate IAM-issued credentials could HEAD/GET but their
 new owned PUT was accepted. No read-only principal qualification is claimed.
-Attempted objects remain in the execution-owner disposable namespace for
-cleanup; no remote DELETE was used by those Floci probes. The parent selected
+Attempted objects were retained until the execution-owner disposable namespace
+was cleaned; no remote DELETE was used by those Floci probes. The parent selected
 a **fresh VersityGW development namespace/emptyDir/profile**, not an exception
 to the verifier's actual read-only-principal requirement. Before first genesis
 DR it must pass official native ProbeCAS and an independent real reader
@@ -292,11 +309,16 @@ The fresh Versity namespace `grant-ref-versity-a23fccbb` uses official v1.12.0
 ARM64 manifest `64d410b6b0926a2ed38d4a8ab370ef2b66fb0563f9fa6ef06402b8708a302f49`
 with emptyDir POSIX storage/internal IAM. Euler reports official native ProbeCAS
 PASS and a separate USER reader's real SDK HEAD/GET/LIST success plus
-PUT/DELETE403 AccessDenied, with canonical policy readback. These initial IAM
-checks cover the CAS diagnostic prefix only. The actual source-prefix policy
-must be scoped using the official binding and validated before Verify; fresh
-source genesis and later seal/fencing/Service/ACK-retention evidence remain
-separate. A PASS here is not yet generation DR, cloud parity or other providers.
+PUT/DELETE403 AccessDenied, with canonical policy readback. Initial checks covered
+the CAS diagnostic prefix only. The final run additionally verified actual
+source-prefix read-only access and outside-prefix403, authoritative exact seal
+owner, healed live old Host rejection, stable-Service handoff/keepalive and
+recorded policy ACK/revoke retention. These establish the bounded local first-DR
+functional result, not production, cloud parity or other-provider qualification.
+The [final report](../verification/rhiza-reference-versity-kiri.md) preserves exact
+pins, payloads, corrected verifier timing, initial MigrationOutcomeUnknown/
+restart caveat, independent artifact review and verified cleanup. It supersedes
+the earlier pending first-DR status, not the historical failures or lifecycle gaps.
 
 The [published .37 baseline](rhiza-v0.37.0-local-validation.md) remains historical
 evidence; its full suite/CI does not qualify this candidate. Parent-owned baseline

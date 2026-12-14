@@ -90,6 +90,13 @@ This exercises two concurrent full migration clients, canonical bootstrap,
 identity/PEP/catalog and199/200/1000 coherent decisions plus cross-client revoke.
 Default tests SKIP this actual-service fixture. Focused SDK-boundary tests use
 a503 observer to prove request admission only, not server/snapshot execution.
-Actual target-SA/RBAC/Secret handoff, single-voter faults, HTTP-reachable quorum
-loss, ACK retention, old STRONG/read-write rejection and Service/keepalive switch
-must be recorded separately by the Kiri execution owner before qualification.
+Actual execution is recorded separately in the
+[final Versity/Kiri report](../../../docs/verification/rhiza-reference-versity-kiri.md):
+bounded local first-DR functional PASS, with authoritative seal, healed live old
+Host rejection, Service/keepalive switch, recorded ACK/revoke retention and
+verified cleanup. It does not qualify the templates generically or production.
+Both Grant containers initially restarted after **MigrationOutcomeUnknown**;
+subsequent readiness does not establish original-ID reconciliation or the safety
+of restart-driven Migrate re-POST. No in-process outer retry is distinct from
+process restart behavior. Direct/Data learner support and other report limitations
+remain unchanged.
