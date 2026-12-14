@@ -1,6 +1,14 @@
 package grant
 
-import "github.com/mrchypark/rhiza/client"
+import (
+	"errors"
+	"github.com/mrchypark/rhiza/client"
+)
+
+// A diagnostic read cannot classify an original uncertain write as a rejection.
+func (s *Store) referenceOutcomeUnknown(err error) bool {
+	return s.cfg.Database.ReferenceSQL != nil && errors.Is(err, client.ErrOutcomeUnknown)
+}
 
 // Stage A only: root go.mod pins the publicly accessible candidate pseudoversion,
 // not a stable release. This copies no wire protocol or recovery implementation.

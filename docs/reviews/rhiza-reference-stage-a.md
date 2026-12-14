@@ -101,6 +101,46 @@ Euler reports V5's rebuilt local ARM64 image config ID
 and two Grant clients Ready, with all three guarded reference Pods unchanged.
 Its new45s whole-partition case is distinct from the retained V4 failure.
 
+V6 preserves UNKNOWN through five additional service/store diagnostic paths:
+provider creation, organization creation, owner change, ownership transfer and
+checked action mutation. A later row/snapshot cannot turn the original SDK
+unknown into409/412/success. A shared reference-only predicate returns the
+original error before diagnostics; confirmed duplicate/stale409/412 behavior
+remains. Staged actions still perform independent staging/deferred cleanup
+writes; only the original guarded mutation is proven single-attempt, not one
+total Execute for the staged operation. Reference startup still excludes direct
+restore, whose separate winner-reconciliation path is outside this change.
+
+V6 also restores the audited static-master empty raw batch/filter contract:
+`CheckAuthorizations(empty)` marks that exact callsite and finalizes with one
+official STRONG `SELECT 1 AS valid` batch, requiring one column/row and int64(1).
+An arbitrary generic callback with no registered metadata remains503; USER/app
+empty requests retain identity/PEP/catalog reads, and sticky errors are checked
+before the empty fallback. Healthy API empty200 and fault503 need final-image
+Kiri smoke; this is not a generic unrecorded-allow escape hatch.
+
+Final V6 changed-file hashes (all other V4/V5 product files unchanged):
+
+| File | SHA256 |
+| --- | --- |
+| reference_sdk_candidate.go | `5b635f193d6a0c3652c7a9644cdce1297fc88f0094477e1187cf2ee2c0138b93` |
+| service_contract_lifecycle.go | `6d56a78818d4e83c6c3301501be5f3cc884f97799907a3690e919c6444cd9ada` |
+| service_ownership.go | `f346e57c015d3f181a66a7c35445409f36052db63fcacbab6838314ff046d782` |
+| store_action_mutations.go | `c1cb249e0527192d91d86ef8630276961204499c04dd9e97914ed00643d939f7` |
+| reference_runtime.go | `b322704da5d9fdd0516650f634dd9ea6fa290232b3e6d2522856ec2ac04ed8be` |
+| service_core.go | `dd32f5e0bcefd01cc154e25935bdedbe96a5f4a3728c465a5f29787728a1b62b` |
+
+V6 native-commit-then-lost-response, no-post-error-diagnostic, confirmed409/412,
+scoped empty guard and sticky-error race tests PASS8.377s. The ownership fixture
+first omitted QueryBatch forwarding and failed before its target write; only
+that test wrapper was fixed. The retained failure excerpt explicitly records
+that the first full fixture log was overwritten, rather than claiming it exists.
+V6 full default suite PASS (`internal/grant`137.052s, `internal/api`35.094s),
+CGO-disabled build and affected-package vet PASS. The prior broad focused V4
+race covers its unchanged nonempty readset paths; no full all-package V6 race
+or remote candidate CI PASS is claimed. Source-only independent review found
+no outstanding P1/P2 within the requested uncertainty/empty-raw scope.
+
 ## Implementation-worker verification
 
 ```sh
@@ -184,6 +224,37 @@ or generation-switch evidence. The actual seal verification utility remains a
 gate; no private HEAD decoder or inferred prefix/owner is substituted. The local
 Floci accepts arbitrary synthetic credentials, so an actual read-only IAM-token
 enforcement claim needs a separate denied-Put test or remains an explicit gap.
+
+V5's actual45s whole-peer partition also PASS after timed heal: both identified
+Grant clients returned known-allow authz503 and unique new write503 (UNKNOWN,
+never retried); all3 reference HTTP endpoints stayed alive, STRONG failed503,
+and each isolated source network namespace retained S3/API reachability. Chaos
+AllRecovered restored ordinary allow/deny, all3 original UIDs/restart0/generation0
+and original SQL Service UID/selector, with no authority transition and the
+official incident clock cleared. Scope was all protocols BETWEEN the fixed old
+voter IP pairs, not UDP8100-only; non-peer Grant/operator HTTP remained alive.
+The V4 failed500 case remains separate. These are V5 fault results, not yet a
+V6 image fault or generation-switch result.
+
+The separate seal witness uses verifier-only pseudoversion
+`v0.37.1-0.20261214194622-8ab4d26ea885`; Grant root/helper SDK and reference
+images stay on3d9. Original actual admission snapshot, independently observed
+authority and original Service UID must be retained before transition. Actual
+target assignment/bootstrap may be observed when status later persists them,
+but independent target UID/storage/profile binding must prove the same attempt;
+never back-calculate current source state or guess a plan/prefix/owner. The
+[corrected timing contract](https://github.com/mrchypark/rhiza/blob/cb6af1f5/pkg/operator/managed_seal_verification.md)
+does not change8ab code. Resolve is not proof; Verify success observes exact
+authoritative seal ownership at a point in time, not complete DR or fencing.
+
+Actual Floci IAM credential enforcement FAILED for both NotAction and explicit
+DenyAction policies: separate IAM-issued credentials could HEAD/GET but their
+new owned PUT was accepted. No read-only principal qualification is claimed.
+Attempted objects remain in the execution-owner disposable namespace for
+cleanup; no remote DELETE is used. A parent decision is needed before treating
+the mechanically read-only verifier under this explicit IAM gap as an accepted
+local-only test, or choosing a fresh backend/profile. No silent RW→secure-RO
+reclassification and no Grant application S3 credential are permitted.
 
 The [published .37 baseline](rhiza-v0.37.0-local-validation.md) remains historical
 evidence; its full suite/CI does not qualify this candidate. Parent-owned baseline

@@ -112,6 +112,9 @@ func (s *Service) ChangeOrganizationOwnerAuthorized(ctx context.Context, user, o
 		)
 	}
 	if err = s.store.Transaction(ctx, statements); err != nil {
+		if s.store.referenceOutcomeUnknown(err) {
+			return OrganizationOwnerSnapshot{}, err
+		}
 		current, readErr := s.organizationOwnerSnapshot(ctx, org)
 		if readErr == nil {
 			if !add && len(current.Owners) == 1 && current.Owners[0].UserID == target {
@@ -192,6 +195,9 @@ func (s *Service) TransferOrganizationOwnerAuthorized(ctx context.Context, user,
 		{SQL: "DELETE FROM role_bindings WHERE subject_type='user' AND subject_id=? AND subject_organization_id=? AND role_id IN('role-system-bootstrap-owner','role-system-management-owner')", Args: []any{target, org}},
 	}
 	if err = s.store.Transaction(ctx, statements); err != nil {
+		if s.store.referenceOutcomeUnknown(err) {
+			return OrganizationOwnerTransferSnapshot{}, err
+		}
 		current, readErr := s.organizationOwnerSnapshot(ctx, org)
 		if readErr == nil && current.ETag != before.ETag {
 			return OrganizationOwnerTransferSnapshot{}, serviceError(412, "organization owner changed; read the current ETag")

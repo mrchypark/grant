@@ -34,6 +34,174 @@ type referenceQueryHookEngine struct {
 	after func(rhiza.QueryRequest)
 }
 
+type referenceLostWriteEngine struct {
+	sqlEngine
+	executes, queriesAfter int
+	lost                   bool
+	lostIssued             bool
+	loseWhen               func(rhiza.ExecuteRequest) bool
+	targetExecutes         int
+}
+
+func (e *referenceLostWriteEngine) QueryBatch(ctx context.Context, q []rhiza.QueryRequest) ([]rhiza.QueryResponse, error) {
+	return e.sqlEngine.(referenceQueryBatch).QueryBatch(ctx, q)
+}
+
+func (e *referenceLostWriteEngine) Query(ctx context.Context, q rhiza.QueryRequest) (rhiza.QueryResponse, error) {
+	if e.lostIssued {
+		e.queriesAfter++
+	}
+	return e.sqlEngine.Query(ctx, q)
+}
+func (e *referenceLostWriteEngine) Execute(ctx context.Context, q rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error) {
+	e.executes++
+	target := e.loseWhen == nil || e.loseWhen(q)
+	if target {
+		e.targetExecutes++
+	}
+	r, err := e.sqlEngine.Execute(ctx, q)
+	if err == nil && r.Status == rhiza.MutationCommitted && e.lost && target {
+		e.lostIssued = true
+		return rhiza.ExecuteResponse{}, client.ErrOutcomeUnknown
+	}
+	return r, err
+}
+func TestReferenceCreateUnknownIsNotRewrittenByCommittedExistence(t *testing.T) {
+	for _, kind := range []string{"provider", "organization"} {
+		t.Run(kind, func(t *testing.T) {
+			f, s := referenceRuntimeFixture(t)
+			base := f.store.db
+			lost := &referenceLostWriteEngine{sqlEngine: base, lost: true}
+			f.store.db = lost
+			var err error
+			if kind == "provider" {
+				_, err = s.CreateServiceProviderAdmin(context.Background(), ServiceProvider{ID: "uncertain-provider", Name: "Synthetic", Active: true})
+			} else {
+				_, err = s.CreateOrganizationAdmin(context.Background(), CreateOrganizationInput{ID: "uncertain-org", Name: "Synthetic", OwnerUserID: "conalog-grant"})
+			}
+			if !errors.Is(err, client.ErrOutcomeUnknown) || ErrorStatus(err) != 503 || lost.executes != 1 || lost.queriesAfter != 0 {
+				t.Fatalf("original unknown rewritten or diagnosed/retried: exec=%d postqueries=%d err=%v", lost.executes, lost.queriesAfter, err)
+			}
+			query := "SELECT id FROM service_providers WHERE id='uncertain-provider'"
+			if kind == "organization" {
+				query = "SELECT id FROM organizations WHERE id='uncertain-org'"
+			}
+			r, e := base.Query(context.Background(), rhiza.QueryRequest{SQL: query, Consistency: rhiza.ConsistencyLinearizable})
+			if e != nil || len(r.Rows) != 1 {
+				t.Fatal("lost response fixture did not actually commit")
+			}
+			lost.lost = false
+			if kind == "provider" {
+				_, err = s.CreateServiceProviderAdmin(context.Background(), ServiceProvider{ID: "uncertain-provider", Name: "Synthetic", Active: true})
+			} else {
+				_, err = s.CreateOrganizationAdmin(context.Background(), CreateOrganizationInput{ID: "uncertain-org", Name: "Synthetic", OwnerUserID: "conalog-grant"})
+			}
+			if ErrorStatus(err) != 409 {
+				t.Fatalf("confirmed duplicate changed: %v", err)
+			}
+		})
+	}
+}
+func TestReferenceEmptyRawBatchStillUsesOneOfficialGuard(t *testing.T) {
+	f, s := referenceRuntimeFixture(t)
+	r, e := s.CheckAuthorizations(context.Background(), nil, ReadStrong)
+	if e != nil || r == nil || len(r) != 0 || f.calls.Load() != 1 {
+		t.Fatalf("empty raw batch did not finalize guarded empty result: %v", e)
+	}
+	if _, e := referenceAuthorizationRead(context.Background(), s, func(context.Context) (bool, error) { return true, nil }); e == nil {
+		t.Fatal("arbitrary unrecorded allow callback bypassed metadata")
+	}
+	base := f.store.db.(referenceFixtureEngine)
+	calls := 0
+	base.batch = referenceBatchFunc(func(context.Context, []rhiza.QueryRequest) ([]rhiza.QueryResponse, error) {
+		calls++
+		return nil, client.ErrReadUnavailable
+	})
+	f.store.db = base
+	r, e = s.CheckAuthorizations(context.Background(), nil, ReadStrong)
+	if !errors.Is(e, client.ErrReadUnavailable) || ErrorStatus(e) != 503 || r != nil || calls != 1 {
+		t.Fatal("empty raw batch hid backend failure or retried")
+	}
+}
+
+func TestReferenceOwnershipUnknownIsNotRewrittenByChangedETag(t *testing.T) {
+	for _, kind := range []string{"change", "transfer"} {
+		t.Run(kind, func(t *testing.T) {
+			f, s := referenceRuntimeFixture(t)
+			before, e := s.organizationOwnerSnapshot(context.Background(), "conalog-grant")
+			if e != nil {
+				t.Fatal(e)
+			}
+			base := f.store.db
+			lost := &referenceLostWriteEngine{sqlEngine: base, lost: true}
+			f.store.db = lost
+			var err error
+			if kind == "change" {
+				_, err = s.ChangeOrganizationOwnerAuthorized(context.Background(), "conalog-grant", "conalog-grant", f.hints.UserID, before.ETag, true)
+			} else {
+				_, err = s.TransferOrganizationOwnerAuthorized(context.Background(), "conalog-grant", "conalog-grant", f.hints.UserID, before.ETag)
+			}
+			if !errors.Is(err, client.ErrOutcomeUnknown) || lost.executes != 1 || lost.queriesAfter != 0 {
+				t.Fatalf("ownership unknown lost: exec%d postqueries%d err%v", lost.executes, lost.queriesAfter, err)
+			}
+			r, e := base.Query(context.Background(), rhiza.QueryRequest{SQL: "SELECT membership_role FROM organization_memberships WHERE organization_id='conalog-grant' AND user_id=?", Args: []any{f.hints.UserID}, Consistency: rhiza.ConsistencyLinearizable})
+			if e != nil || len(r.Rows) != 1 || r.Rows[0][0] != "owner" {
+				t.Fatal("ownership lost response did not actually commit")
+			}
+			lost.lost = false
+			// A different, definitively stale reverse intent still returns412.
+			if kind == "change" {
+				_, err = s.ChangeOrganizationOwnerAuthorized(context.Background(), "conalog-grant", "conalog-grant", f.hints.UserID, before.ETag, false)
+			} else {
+				_, err = s.TransferOrganizationOwnerAuthorized(context.Background(), f.hints.UserID, "conalog-grant", "conalog-grant", before.ETag)
+			}
+			if ErrorStatus(err) != 412 {
+				t.Fatalf("confirmed stale owner precondition changed: %v", err)
+			}
+		})
+	}
+}
+func TestReferenceActionUnknownIsNotRewrittenByChangedState(t *testing.T) {
+	f, s := referenceRuntimeFixture(t)
+	snapshot, e := s.ProviderActionsSnapshot(context.Background(), "batch-provider")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, e := checkedActionContext(context.Background(), snapshot, snapshot.ETag, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	base := f.store.db
+	lost := &referenceLostWriteEngine{sqlEngine: base, lost: true, loseWhen: func(q rhiza.ExecuteRequest) bool {
+		for _, st := range q.Statements {
+			if strings.Contains(st.SQL, "UPDATE actions SET name") {
+				return true
+			}
+		}
+		return false
+	}}
+	f.store.db = lost
+	err := f.store.actionTransaction(ctx, []Statement{{SQL: "UPDATE actions SET name='Changed' WHERE id='batch-provider.read'"}})
+	if !errors.Is(err, client.ErrOutcomeUnknown) || lost.targetExecutes != 1 || lost.queriesAfter != 0 {
+		t.Fatalf("staged action unknown lost: targetexec%d postqueries%d err%v", lost.targetExecutes, lost.queriesAfter, err)
+	}
+	// Staging and deferred cleanup are independent writes; only the original
+	// guarded mutation executes once. We do NOT claim one total Execute.
+	if lost.executes < 2 {
+		t.Fatal("fixture did not exercise staging/cleanup")
+	}
+	r, e := base.Query(context.Background(), rhiza.QueryRequest{SQL: "SELECT name FROM actions WHERE id='batch-provider.read'", Consistency: rhiza.ConsistencyLinearizable})
+	if e != nil || len(r.Rows) != 1 || r.Rows[0][0] != "Changed" {
+		t.Fatal("action lost response did not actually commit")
+	}
+	lost.lost = false
+	// A different mutation with a confirmed stale snapshot remains412.
+	err = f.store.actionTransaction(ctx, []Statement{{SQL: "UPDATE actions SET description='Different intent' WHERE id='batch-provider.read'"}})
+	if ErrorStatus(err) != 412 {
+		t.Fatalf("confirmed stale action precondition changed: %v", err)
+	}
+}
+
 func (e *referenceQueryHookEngine) Query(ctx context.Context, q rhiza.QueryRequest) (rhiza.QueryResponse, error) {
 	r, err := e.referenceEngine.Query(ctx, q)
 	if err == nil {

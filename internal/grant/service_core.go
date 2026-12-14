@@ -91,6 +91,9 @@ func (s *Service) CheckAuthorization(ctx context.Context, subject AuthorizationS
 	return decisions[0], nil
 }
 func (s *Service) CheckAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency) ([]AuthorizationDecision, error) {
+	if s.cfg.Database.ReferenceSQL != nil && len(checks) == 0 {
+		ctx = context.WithValue(ctx, referenceEmptyRawKey{}, true)
+	}
 	return localReplicaRead(ctx, s, func(readCtx context.Context) (out []AuthorizationDecision, err error) {
 		if s.cfg.Database.LocalNodeRole == "learner" {
 			defer func() {

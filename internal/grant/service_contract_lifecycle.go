@@ -57,6 +57,9 @@ func (s *Service) CreateServiceProviderAdmin(ctx context.Context, p ServiceProvi
 	// A conditional insert, rather than an upsert, also handles concurrent creates.
 	err = s.store.Transaction(ctx, []Statement{{SQL: "INSERT INTO service_providers(id,name,description,active,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING", Args: []any{p.ID, p.Name, p.Description, p.Active, nowString(), nowString()}, ExpectedRowsAffected: requireOne()}})
 	if err != nil {
+		if s.store.referenceOutcomeUnknown(err) {
+			return p, err
+		}
 		if rows, e := s.store.Query(ctx, ReadStrong, "SELECT id FROM service_providers WHERE id=?", p.ID); e == nil && len(rows) > 0 {
 			return p, serviceError(409, "service provider already exists")
 		}
@@ -188,6 +191,9 @@ func (s *Service) createOrganization(ctx context.Context, in CreateOrganizationI
 	}
 	err = s.store.Transaction(ctx, append(statements, extra...))
 	if err != nil {
+		if s.store.referenceOutcomeUnknown(err) {
+			return Organization{}, err
+		}
 		if rows, e := s.store.Query(ctx, ReadStrong, "SELECT id FROM organizations WHERE id=?", in.ID); e == nil && len(rows) > 0 {
 			return Organization{}, serviceError(409, "organization already exists")
 		}

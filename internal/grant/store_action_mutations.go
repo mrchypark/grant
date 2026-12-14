@@ -101,6 +101,9 @@ func (s *Store) actionTransaction(ctx context.Context, stmts []Statement) error 
 		stmts = append([]Statement{snapshot.guard(stageID)}, stmts...)
 	}
 	err := s.Transaction(ctx, stmts)
+	if s.referenceOutcomeUnknown(err) {
+		return err
+	}
 	if err != nil && checked {
 		current, readErr := s.actionSnapshot(ctx, snapshot.query, snapshot.args...)
 		if readErr == nil && current.state != snapshot.state {

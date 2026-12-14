@@ -17,6 +17,10 @@ type referenceEngine interface {
 	referenceQueryBatch
 }
 type referenceReadKey struct{}
+
+// Only the audited static-master raw empty check/filter callsite sets this.
+// An arbitrary callback with missing dynamic reads must still fail closed.
+type referenceEmptyRawKey struct{}
 type referenceReadPlan struct {
 	queries        []rhiza.QueryRequest
 	results        []rhiza.QueryResponse
@@ -106,7 +110,11 @@ func referenceAuthorizationRead[T any](ctx context.Context, s *Service, read fun
 		return zero, err
 	}
 	if len(p.queries) == 0 {
-		return zero, serviceError(503, "reference authorization has no final guarded SQL")
+		if permitted, _ := ctx.Value(referenceEmptyRawKey{}).(bool); !permitted {
+			return zero, serviceError(503, "reference authorization has no final guarded SQL")
+		}
+		p.queries = []rhiza.QueryRequest{{SQL: "SELECT 1 AS valid", Consistency: rhiza.ConsistencyLinearizable}}
+		p.results = []rhiza.QueryResponse{{Columns: []string{"valid"}, Rows: [][]any{{int64(1)}}}}
 	}
 	engine, ok := s.store.db.(referenceQueryBatch)
 	if !ok {
