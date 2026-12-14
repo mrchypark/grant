@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,12 +18,21 @@ import (
 )
 
 type Statement = rhiza.SQLStatement
+
+// Every SQL path, including quorum fences and the private runtime transport,
+// uses this interface. A managed store must never unwrap Host to a raw DB.
+type sqlEngine interface {
+	Query(context.Context, rhiza.QueryRequest) (rhiza.QueryResponse, error)
+	Execute(context.Context, rhiza.ExecuteRequest) (rhiza.ExecuteResponse, error)
+	Migrate(context.Context, []rhiza.Migration) error
+	Close() error
+}
 type replicaSyncCall struct {
 	done chan struct{}
 	err  error
 }
 type Store struct {
-	db            *rhiza.DB
+	db            sqlEngine
 	replica       *rhiza.ReadReplica
 	cfg           Config
 	fenceOnce     sync.Once
@@ -119,6 +129,22 @@ func localStoragePreflight(cfg Config, restoring bool) error {
 }
 
 func openStore(ctx context.Context, cfg Config, restoring bool, startOperator func(http.Handler) error) (*Store, error) {
+	if cfg.Database.Managed {
+		if restoring || cfg.Database.ClusterRestoreSnapshot != "" || cfg.Database.OperatorBindAddr != "" {
+			return nil, fmt.Errorf("managed runtime cannot use direct restore or operator listener")
+		}
+		app, err := managedruntime.OpenAppFromEnvironment(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("open managed Rhiza: %w", err)
+		}
+		s := &Store{cfg: cfg, db: app}
+		// Managed Migrate owns initial catch-up, learner admission and uncertain
+		// outcomes; do not impose the direct-voter 60s startup budget or retry it.
+		if err := s.Migrate(ctx); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		return s, nil
+	}
 	if err := localStoragePreflight(cfg, restoring); err != nil {
 		return nil, err
 	}
@@ -234,7 +260,11 @@ func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 			break
 		}
 		if e == nil {
-			status, statusErr := s.db.MembershipStatus()
+			direct, ok := s.db.(*rhiza.DB)
+			if !ok {
+				return fmt.Errorf("promotion requires a direct Rhiza voter")
+			}
+			status, statusErr := direct.MembershipStatus()
 			if statusErr == nil && status.Voting {
 				break
 			}
@@ -422,7 +452,13 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 	}
 	var r rhiza.ExecuteResponse
 	request := rhiza.ExecuteRequest{RequestID: id, Statements: copied}
-	err := retryNativeOutcome(ctx, func(attempt context.Context) error { var e error; r, e = s.db.Execute(attempt, request); return e })
+	call := func(attempt context.Context) error { var e error; r, e = s.db.Execute(attempt, request); return e }
+	var err error
+	if s.cfg.Database.Managed {
+		err = call(ctx)
+	} else {
+		err = retryNativeOutcome(ctx, call)
+	}
 	if err != nil {
 		return r, err
 	}

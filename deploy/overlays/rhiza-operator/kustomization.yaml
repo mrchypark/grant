@@ -1,17 +1,12 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-
-# Opt-in embedded Rhiza recovery controller for the existing grant namespace.
+# Fresh, dedicated namespace only. This does not adopt an existing Grant store.
 namespace: grant
 resources:
-  - ../../k8s
+  - namespace.yaml
   - crds.yaml
   - rbac.yaml
   - deployment.yaml
-  - native-config.yaml
-  - observe.yaml
-  - cluster-observe.yaml
+  - cluster.yaml
+  - service.yaml
   - network-policy.yaml
-patches:
-  - path: grant-config.yaml
-  - path: grant-voter.yaml

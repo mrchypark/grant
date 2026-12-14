@@ -1,7 +1,7 @@
 # Native Rhiza runtime modes
 
-Current source selects Rhiza v0.27.6 in both runtime and member helper and requires
-Go 1.27.4. The following qualification is historical and does not qualify v0.27.6.
+Current source selects Rhiza v0.37.0 in both runtime and member helper and requires
+Go 1.27.5. The following qualification is historical and does not qualify v0.37.0.
 Rhiza v0.27.4 added an optional HTTP service client; Grant continues to use its
 embedded API and does not adopt that client or its failover behavior. This source
 change does not qualify an image or establish automatic writer fencing.
@@ -42,16 +42,21 @@ and consistent local schema reads; it reports `writeReady: false` because replic
 
 ## Configuration
 
-Current source selects Rhiza v0.27.6 and requires Go 1.27.4 or later.
+Current source selects Rhiza v0.37.0 and requires Go 1.27.5 or later.
 The supplier confirms a self-contained CGO-disabled Go SDK. Dependency verification
 does not establish old-state or archive compatibility: upgrade and rollback remain
 unqualified beyond the narrow historical synthetic Local result above. The v0.9.1
 CI and retained-directory probe do not prove production non-Local migration or
 qualify the current runtime.
-The embedded Operator listener is integrated behind `RHIZA_BIND_ADDR`; the public
+The direct-mode native Operator listener is integrated behind `RHIZA_BIND_ADDR`; the public
 HTTP API never exposes raw SQL. `GRANT_RUNTIME_MODE` selects embedded, remote, or
 split behavior; unsupported combinations fail startup rather than silently changing
 consistency or topology. The following v0.21 sections describe historical contracts.
+
+The v0.37 [managed overlay](rhiza-operator.md) is a separate experimental startup
+path using `managedruntime.OpenAppFromEnvironment`. It does not replace the direct
+main/passive-learner topology below. Embedded guarded DR and permanent managed
+passive learners are unsupported; OFF disables DR and supplies no generation guard.
 
 ### Rhiza v0.21 compatibility
 
@@ -95,7 +100,7 @@ process state. Grant's default configuration does not enable `Local` or supervis
 fencing. Existing lost-WAL voter safeguards still
 apply; upgrading the module does not authorize deleting or reusing a voter directory.
 
-The ordinary embedded configuration accepts Grant aliases for v0.9.1. The optional Operator deployment instead uses only native `RHIZA_*` values for generation-owned topology: `RHIZA_NODE_ID`, `RHIZA_DATA_DIR`, `RHIZA_CLUSTER_ID`, `RHIZA_CLUSTER_MEMBERS`, `RHIZA_PEER_TOKENS`, `RHIZA_ADMIN_TOKEN`, `RHIZA_PEER_ADDR`, `RHIZA_BIND_ADDR`, and `RHIZA_ENABLE_RECONFIGURATION`. In that mode, Grant rejects nonempty `GRANT_DATA_DIR`, `GRANT_NODE_ID`, `GRANT_CLUSTER_ID`, `GRANT_PEER_ADDR`, `GRANT_CLUSTER_MEMBERS`, `GRANT_RHIZA_CONFIG_JSON`, `GRANT_RHIZA_REPLICA_CONFIG_JSON`, `GRANT_REMOTE_NODES`, and `GRANT_CLUSTER_RESTORE_SNAPSHOT`. `GRANT_RUNTIME_MODE=embedded`, `GRANT_LOCAL_NODE_ROLE=voter`, `GRANT_RUNTIME_BIND_ADDR`, `GRANT_REMOTE_API_SECRET`, and `GRANT_READ_FENCE_KEY` remain allowed with their existing validation; the runtime secret and fence key must remain distinct from native Rhiza admin and peer credentials. Native `RHIZA_LEARNER` controls learner admission. Three native members start concurrently; the old Grant Hiqlite ordinal-zero lifecycle gate is not used. Rauthy's separate lifecycle remains unchanged.
+The ordinary embedded configuration accepts Grant aliases for v0.9.1. The historical direct native-listener configuration instead uses only native `RHIZA_*` values for generation-owned topology: `RHIZA_NODE_ID`, `RHIZA_DATA_DIR`, `RHIZA_CLUSTER_ID`, `RHIZA_CLUSTER_MEMBERS`, `RHIZA_PEER_TOKENS`, `RHIZA_ADMIN_TOKEN`, `RHIZA_PEER_ADDR`, `RHIZA_BIND_ADDR`, and `RHIZA_ENABLE_RECONFIGURATION`. In that mode, Grant rejects nonempty `GRANT_DATA_DIR`, `GRANT_NODE_ID`, `GRANT_CLUSTER_ID`, `GRANT_PEER_ADDR`, `GRANT_CLUSTER_MEMBERS`, `GRANT_RHIZA_CONFIG_JSON`, `GRANT_RHIZA_REPLICA_CONFIG_JSON`, `GRANT_REMOTE_NODES`, and `GRANT_CLUSTER_RESTORE_SNAPSHOT`. `GRANT_RUNTIME_MODE=embedded`, `GRANT_LOCAL_NODE_ROLE=voter`, `GRANT_RUNTIME_BIND_ADDR`, `GRANT_REMOTE_API_SECRET`, and `GRANT_READ_FENCE_KEY` remain allowed with their existing validation; the runtime secret and fence key must remain distinct from native Rhiza admin and peer credentials. Native `RHIZA_LEARNER` controls learner admission. Three native members start concurrently; the old Grant Hiqlite ordinal-zero lifecycle gate is not used. Rauthy's separate lifecycle remains unchanged.
 
 Single-voter local development can use a filesystem object store. Multiple voters require the shared object-store configuration: `RHIZA_OBJSTORE_PROVIDER`, `ENDPOINT`, `BUCKET`, `PREFIX`, `REGION`, `ACCESS_KEY`, `SECRET_KEY`, and optionally `SESSION_TOKEN` (all prefixed `RHIZA_OBJSTORE_`). The full native configuration can be supplied through `GRANT_RHIZA_CONFIG_JSON`. Use `RHIZA_OBJSTORE_DURABILITY=before-ack` for the provided three-voter deployment. A fresh Rhiza prefix must not overlap a legacy Hiqlite backup prefix.
 
@@ -111,7 +116,7 @@ The historical native three-voter fixture passes writes, follower strong reads a
 same-directory recovery with the original WAL intact. For that registered topology, cold startup into an empty
 directory under the same voter identity intentionally fails with `ErrVoterStateLost`.
 The base `emptyDir` deployment cannot recover a replacement under that identity.
-The optional Operator integration instead starts a fresh learner; the local fixture
+The historical direct native-listener workflow instead starts a fresh learner; the local fixture
 verifies promotion, preserved data and new writes. This does not qualify production
 fencing or Kubernetes whole-generation recovery.
 
@@ -141,7 +146,13 @@ must be rehearsed before traffic cutover.
 
 ## Optional embedded Rhiza Operator
 
-[`deploy/overlays/rhiza-operator`](../deploy/overlays/rhiza-operator) is an opt-in, no-PVC recovery controller overlay. It preserves the base `emptyDir` three-voter `StatefulSet`, sets `OnDelete`, and mounts a separate native configuration and credential contract. It does not change the default, IED, production, or private-runtime overlays. The rendered default namespace is `grant`; an IED composition must transform every namespaced resource together and provide namespace-local copies of the three required secrets. See [rhiza-operator.md](rhiza-operator.md) for the provisioning and recovery contract.
+[`deploy/overlays/rhiza-operator`](../deploy/overlays/rhiza-operator) is a fresh,
+opt-in v1alpha2 managed **experimental** overlay. It no longer adopts or preserves
+the old StatefulSet: the current controller creates its own three-voter managed
+Deployment with init/identity/profile handoffs and `automaticRecovery: OFF`.
+The default, IED, production and private-runtime direct overlays are unchanged.
+Use a dedicated namespace and private immutable runtime/business Secrets. See
+[rhiza-operator.md](rhiza-operator.md) for exact supported startup and limitations.
 
 ### Local authority PDP
 
@@ -151,7 +162,7 @@ Each catalog or decision request first obtains a quorum-backed applied slot from
 
 For generic application-authorization reads, external identity verification occurs once before the learner's three-second fence/catch-up/retry budget. The complete local identity mapping, active user, configured active/ready application and organization context, and every membership, RBAC, application-admission and consent evaluation use one accepted Grant applied slot across the entire request. A slot change retries the whole local operation, without repeating external verification or returning partial decisions. This detects snapshot movement; it does not lock the database. IdP verification is not part of a distributed snapshot. Voters retain their legacy individual strong reads for application-authorization routes; provider-bound USER reads instead require the fenced snapshot on both voters and learners.
 
-The generic wire format and 1,000-item/2 MiB limits are unchanged. Application-authorization learners apply closed nested validation; provider-bound USER routes apply closed DTOs and duplicate-header rejection on both voters and learners. Filter accepts caller-supplied candidates and returns allowed IDs in input order; it provides no inventory, continuation token, authorized total, expiry lease or effect fence. Recheck protected operations after listing. See [the application HTTP contract](porting-go-http-contract.md#unreleased-learner-application-authorization) and [USER contract](provider-user-authorization.md) for headers, JSON and validation details. The current source selects Rhiza v0.27.6.
+The generic wire format and 1,000-item/2 MiB limits are unchanged. Application-authorization learners apply closed nested validation; provider-bound USER routes apply closed DTOs and duplicate-header rejection on both voters and learners. Filter accepts caller-supplied candidates and returns allowed IDs in input order; it provides no inventory, continuation token, authorized total, expiry lease or effect fence. Recheck protected operations after listing. See [the application HTTP contract](porting-go-http-contract.md#unreleased-learner-application-authorization) and [USER contract](provider-user-authorization.md) for headers, JSON and validation details. The current source selects Rhiza v0.37.0.
 
 Configured issuer, client, audience and scope checks remain trust boundaries. A different deployment issuer denotes a different qualified identity; Grant does not automatically alias subjects or merge accounts by email. This release adds no issuer-registration feature, OAuth-client provisioning or missing-account allow fallback. Existing local identity mapping is required; application readiness applies to application mode, not explicit provider-bound USER mode.
 
@@ -162,7 +173,7 @@ Configure voters with a private `GRANT_RUNTIME_BIND_ADDR`, a distinct write-capa
 Use `scripts/replica-members` with private stdin JSON containing `ClusterID` and native `Members` to derive the public member array. Its output omits voter tokens. Set that array and the sync credential in `GRANT_RHIZA_REPLICA_CONFIG_JSON`; use `GRANT_LOCAL_NODE_ROLE=learner`, unique local data directories/replica IDs, and the same fixed cluster and object-store configuration. Keep `GRANT_CLUSTER_MEMBERS` containing voter tokens only on voters. The helper is a local setup tool, not a network provisioning service.
 
 The image build includes `/usr/local/bin/replica-members`, built from its separate
-`scripts/replica-members-src` module pinned to Rhiza v0.27.6 like the runtime.
+`scripts/replica-members-src` module pinned to Rhiza v0.37.0 like the runtime.
 The supplier's [v0.19.0](https://github.com/mrchypark/rhiza/tree/v0.19.0) to
 [v0.23.0](https://github.com/mrchypark/rhiza/tree/v0.23.0) source comparison confirms
 unchanged key derivation without trimming, member conversion/URL fallback and

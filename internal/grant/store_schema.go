@@ -88,8 +88,10 @@ DROP TABLE IF EXISTS patch_data_authority_import_entities;
 DROP TABLE IF EXISTS patch_data_authority_imports;`
 
 func (s *Store) Migrate(ctx context.Context) error {
-	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
-		return e
+	if !s.cfg.Database.Managed {
+		if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
+			return e
+		}
 	}
 	var migrations []rhiza.Migration
 	for _, group := range []struct{ name, sql string }{{"grant canonical tables", schemaSQL}, {"grant canonical indexes", indexesSQL}, {"grant restore activation", "CREATE TABLE IF NOT EXISTS grant_restore_activation (id TEXT PRIMARY KEY, snapshot_digest TEXT NOT NULL, cluster_id TEXT NOT NULL, activated_at TEXT NOT NULL)"}, {"grant qualified Goauthy identities", goauthySchemaV4SQL}, {"grant independent PEP identities", pepIdentityMigrationSQL}, {"grant PEP authorization policy", pepPolicySchemaV6SQL}, {"grant authz lookup indexes", authzLookupIndexesSQL}, {"drop retired patch_data_authority tables", dropRetiredPatchDataTablesSQL}} {
@@ -109,7 +111,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant gRPC capability catalogs", Statements: grpcStatements})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
-	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) }); err != nil {
+	var err error
+	if s.cfg.Database.Managed {
+		err = s.db.Migrate(ctx, migrations)
+	} else {
+		err = retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) })
+	}
+	if err != nil {
 		return fmt.Errorf("migrate Grant schema: %w", err)
 	}
 	return s.VerifySchema(ctx)

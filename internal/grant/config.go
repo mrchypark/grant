@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
 	"net/url"
 	"os"
 	"strconv"
@@ -45,6 +46,7 @@ type AuthConfig struct {
 	Goauthy       *GoauthyConfig
 }
 type DatabaseConfig struct {
+	Managed                                                                                                            bool
 	ClusterRestoreSnapshot                                                                                             string
 	DataDir, NodeID, ClusterID, PeerAddr, RuntimeMode, LocalNodeRole, DefaultReadConsistency, LegacyDataDir, BackupDir string
 	Members                                                                                                            []rhiza.Member
@@ -215,6 +217,27 @@ func ConfigFromEnv() (Config, error) {
 }
 
 func loadDatabaseConfig(c *Config) error {
+	if mode := os.Getenv("RHIZA_APP_MODE"); mode != "" || managedIdentityPresent() {
+		if mode != "direct" {
+			return loadManagedDatabaseConfig(c)
+		}
+		// Apply upstream's strict mode/identity/PVC-file validation. An invalid
+		// managed identity must never fall back to a direct Grant writer.
+		r, err := managedruntime.AppConfigFromEnvironment()
+		if err != nil {
+			return err
+		}
+		if err := rejectManagedAliases(); err != nil {
+			return err
+		}
+		c.Database.Rhiza = *r
+		c.Database.DataDir, c.Database.NodeID, c.Database.ClusterID, c.Database.PeerAddr = r.DataDir, r.NodeID, r.ClusterID, r.PeerAddr
+		c.Database.OperatorBindAddr = r.BindAddr
+		c.Database.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
+		c.Database.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
+		c.Database.ReadFenceKey = os.Getenv("GRANT_READ_FENCE_KEY")
+		return validateRuntimeConfig(c.Database, c.Security)
+	}
 	if os.Getenv("RHIZA_BIND_ADDR") != "" {
 		return loadOperatorDatabaseConfig(c)
 	}
@@ -354,6 +377,56 @@ func loadDatabaseConfig(c *Config) error {
 		}
 	}
 	return nil
+}
+
+func managedIdentityPresent() bool {
+	for _, key := range []string{"RHIZA_CLUSTER_NAME", "RHIZA_CLUSTER_UID", "POD_UID", "RHIZA_PVC_CONFIG"} {
+		if _, set := os.LookupEnv(key); set {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectManagedAliases() error {
+	for _, key := range []string{"GRANT_DATA_DIR", "GRANT_NODE_ID", "GRANT_CLUSTER_ID", "GRANT_PEER_ADDR", "GRANT_CLUSTER_MEMBERS", "GRANT_RHIZA_CONFIG_JSON", "GRANT_RHIZA_REPLICA_CONFIG_JSON", "GRANT_REMOTE_NODES", "GRANT_CLUSTER_RESTORE_SNAPSHOT", "HQL_DATA_DIR"} {
+		if os.Getenv(key) != "" {
+			return fmt.Errorf("%s conflicts with Rhiza app environment", key)
+		}
+	}
+	if mode := os.Getenv("GRANT_RUNTIME_MODE"); mode != "" && mode != "embedded" {
+		return fmt.Errorf("Rhiza app environment requires embedded runtime")
+	}
+	if role := os.Getenv("GRANT_LOCAL_NODE_ROLE"); role != "" && role != "voter" {
+		return fmt.Errorf("Rhiza app environment owns membership")
+	}
+	return nil
+}
+
+func loadManagedDatabaseConfig(c *Config) error {
+	if err := rejectManagedAliases(); err != nil {
+		return err
+	}
+	r, err := managedruntime.AppConfigFromEnvironment()
+	if err != nil {
+		return err
+	}
+	if r != nil {
+		return fmt.Errorf("managed Rhiza required")
+	}
+	if os.Getenv("RHIZA_BIND_ADDR") != "" {
+		return fmt.Errorf("managed Host owns its private listener")
+	}
+	for _, key := range []string{"RHIZA_CLUSTER_NAME", "RHIZA_CLUSTER_UID", "POD_NAME", "POD_UID", "POD_NAMESPACE"} {
+		if os.Getenv(key) == "" {
+			return fmt.Errorf("managed Rhiza identity is incomplete: %s", key)
+		}
+	}
+	// These are Grant's authenticated private transport, not engine topology.
+	// RuntimeHandler must use the very same managed SQL engine as public work.
+	c.Database = DatabaseConfig{Managed: true, RuntimeMode: "embedded", LocalNodeRole: "voter", DefaultReadConsistency: ReadStrong, BackupDir: c.Database.BackupDir,
+		RuntimeBindAddr: os.Getenv("GRANT_RUNTIME_BIND_ADDR"), RemoteAPISecret: os.Getenv("GRANT_REMOTE_API_SECRET"), ReadFenceKey: os.Getenv("GRANT_READ_FENCE_KEY")}
+	return validateRuntimeConfig(c.Database, c.Security)
 }
 
 func validateRuntimeConfig(d DatabaseConfig, security SecurityConfig) error {

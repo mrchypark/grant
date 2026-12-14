@@ -18,15 +18,22 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: operator
-          image: ghcr.io/mrchypark/rhiza-operator:v0.19.0@sha256:00b5e7a4c33c84ddbc2b7272b7d06bd3dd8315e31acb29507ad627d522a19d67
+          image: ghcr.io/mrchypark/rhiza-operator:v0.37.0@sha256:3f24f866052fb7301ac399cae826cc51d518a02bbdbc398a533c6814b5c1a5a6
           imagePullPolicy: IfNotPresent
-          args: [--namespace=$(POD_NAMESPACE)]
+          args: [--namespace=$(POD_NAMESPACE), --watch-namespaces=$(POD_NAMESPACE), --identity=$(POD_NAME)]
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-          envFrom:
-            - configMapRef: {name: grant-rhiza-config}
-            - secretRef: {name: grant-rhiza-operator-object-store}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          ports:
+            - {name: health, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
@@ -38,4 +45,4 @@ spec:
             limits: {memory: 256Mi}
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir: {sizeLimit: 64Mi}

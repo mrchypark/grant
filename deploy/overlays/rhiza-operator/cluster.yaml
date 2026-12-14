@@ -1,0 +1,49 @@
+apiVersion: rhiza.mrchypark.dev/v1alpha2
+kind: RhizaCluster
+metadata:
+  name: grant
+spec:
+  logicalID: grant
+  genesisIntent: Create
+  applicationProtocol: rhiza-managed-request-append-only/v1
+  runtimeProfileRef: {name: grant-runtime, key: runtime.json}
+  replicas: 3
+  # Embedded-runtime generation-switch DR is unsupported in Rhiza v0.37.0.
+  automaticRecovery: "OFF"
+  deletionPolicy: Orphan
+  workload:
+    podTemplate:
+      metadata:
+        labels: {app: grant, role: voter}
+      spec:
+        terminationGracePeriodSeconds: 45
+        containers:
+          - name: grant
+            # Replace with the exact tested Grant image/digest before use.
+            image: grant:local
+            env:
+              - {name: RHIZA_APP_MODE, value: managed}
+              # Clear the direct-only default from older Grant image ENV.
+              - {name: GRANT_DATA_DIR, value: ""}
+              - {name: GRANT_BACKUP_DIR, value: /tmp/grant-backups}
+              - {name: GRANT_READ_CONSISTENCY, value: strong}
+              - name: GRANT_MASTER_KEY
+                valueFrom: {secretKeyRef: {name: grant-business, key: master}}
+              - name: GRANT_APP_AUTH_KEY
+                valueFrom: {secretKeyRef: {name: grant-business, key: app}}
+              # Supply the chosen human auth provider via a private overlay.
+              - name: GRANT_OIDC_CLIENT_ID
+                valueFrom: {secretKeyRef: {name: grant-business, key: oidc-client-id}}
+              - name: GRANT_OIDC_CLIENT_SECRET
+                valueFrom: {secretKeyRef: {name: grant-business, key: oidc-client-secret}}
+            ports:
+              - {name: http, containerPort: 8080, protocol: TCP}
+              - {name: peer-quic, containerPort: 8100, protocol: UDP}
+            readinessProbe:
+              httpGet: {path: /readyz, port: 8080}
+              timeoutSeconds: 3
+              periodSeconds: 5
+              failureThreshold: 12
+            resources:
+              requests: {cpu: 100m, memory: 256Mi}
+              limits: {memory: 768Mi}

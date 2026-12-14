@@ -1,0 +1,21 @@
+{
+  "ApplicationProtocol": "rhiza-managed-request-append-only/v1",
+  "EvidenceFormat": "rhiza-managed-request-append-only/v1",
+  "EmbeddedRuntime": true,
+  "InitImage": "ghcr.io/mrchypark/rhiza-operator:v0.37.0@sha256:3f24f866052fb7301ac399cae826cc51d518a02bbdbc398a533c6814b5c1a5a6",
+  "PeerPort": 8100,
+  "ProfileSecretName": "grant-runtime",
+  "Storage": {
+    "enable_reconfiguration": true,
+    "admin_token": "REPLACE_PRIVATELY_WITH_RANDOM_ADMIN_TOKEN",
+    "objstore_provider": "s3",
+    "objstore_endpoint": "REPLACE_WITH_ENDPOINT",
+    "objstore_bucket": "REPLACE_WITH_FRESH_BUCKET",
+    "objstore_prefix": "REPLACE_WITH_FRESH_PREFIX",
+    "objstore_region": "us-east-1",
+    "objstore_insecure": false,
+    "objstore_access_key": "REPLACE_PRIVATELY",
+    "objstore_secret_key": "REPLACE_PRIVATELY",
+    "objstore_durability": "before-ack"
+  }
+}

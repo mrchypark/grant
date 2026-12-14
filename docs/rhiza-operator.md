@@ -1,76 +1,169 @@
-# Embedded Rhiza Operator
+# Rhiza v0.37.0 managed Operator (experimental Grant topology)
 
-`deploy/overlays/rhiza-operator` is an optional fresh-cluster deployment contract, not a live deployment command or an in-place upgrade for an existing v0.12 store. Current Grant source selects Rhiza v0.27.6; this legacy overlay remains unqualified with that runtime.
+This is a **fresh-cluster**, opt-in overlay, not an in-place upgrade, production
+qualification, or replacement for the existing direct-main/passive-learner
+manifests. No existing data, archives, identities or client settings are migrated.
 
-One Grant instance in native `Local` mode cannot use this recovery Operator.
-Upstream v0.21.2 enforces `voterCount >= 3` in both the
-[CRD](https://github.com/mrchypark/rhiza/blob/v0.21.2/deploy/operator/cluster-crd.yaml)
-and the controller's adoption and bootstrap validation in
-[`automatic.go`](https://github.com/mrchypark/rhiza/blob/v0.21.2/pkg/operator/automatic.go).
-The [supervised fencing startup gate](https://github.com/mrchypark/rhiza/blob/v0.21.2/pkg/node/fencing_session.go)
-also rejects `Local` mode and membership counts below two; a supervisor is not a
-single-node Operator alternative. Three voter Pods on one Kubernetes host are
-still three Grant instances. For the supported one-instance archive recovery path,
-see [the Local recovery verification](backup-restore.md#single-instance-local-archive-recovery).
+## Exact dependencies and changed contracts
 
-The optional controller image remains pinned to v0.19.0. Its compatibility with
-the v0.27.6 embedded runtime is **unverified**; this module upgrade does not qualify
-that controller/runtime combination or upgrade the deployed controller.
+- Runtime and `scripts/replica-members-src`: Rhiza **v0.37.0**, source
+  `c03e553dedb6b6449f1383c91fa756ee9ba75a14`; Go **1.27.5** minimum.
+  Grant consumes pure-Go SQL, not Rust or `librhiza_ffi` archives. No native FFI
+  release download is needed for Grant's CGO-disabled build.
+- Operator **and** profile `InitImage`:
+  `ghcr.io/mrchypark/rhiza-operator:v0.37.0@sha256:3f24f866052fb7301ac399cae826cc51d518a02bbdbc398a533c6814b5c1a5a6`.
+  Live GHCR manifest verification found linux/arm64
+  `sha256:a6d87c0124ff158701823fb2a8c16cea5c3ccba4b903f58d5910d99e8306547d`
+  and linux/amd64
+  `sha256:26f66fb433388e19b17ee64d32bcbfd28582e255ca38d8d6fc145638134cb0a4`.
+  These are published image references, not proof that Grant ran on both platforms.
+- The vendored `crds.yaml` is the exact v0.37.0
+  [cluster CRD](https://github.com/mrchypark/rhiza/blob/v0.37.0/deploy/operator/cluster-crd.yaml)
+  followed by the [recovery CRD](https://github.com/mrchypark/rhiza/blob/v0.37.0/deploy/operator/crd.yaml).
+  v1alpha2 only; `.31` replaced `voterCount` with required `replicas` (3–64).
+  No v1alpha1 adoption, old RhizaFence, or schema conversion is included.
+- `.28` changed Graph storage (LatticeDB Go .17); `.29` added namespace/profile
+  selection; `.30` added explicit managed Async and workload controls; `.31`
+  added PVC modes and the replicas contract; `.32–.33` added **offline** mode
+  transitions; `.34–.35` added reference-host-only guarded DR; `.36` added managed
+  KV/Graph; `.37` unified managed/direct startup. Grant's canonical SQL tables,
+  keys, relationships and migrations are unchanged by this upgrade.
 
-The rendered default namespace is `grant`. For an IED composition, transform the whole overlay to the target namespace and provision the same secrets there; do not combine it with a broad recovery-port policy. The shared `grant-lifecycle-state` ConfigMap remains Rauthy-only lifecycle input and is not read by this controller.
+See the [v0.37 release](https://github.com/mrchypark/rhiza/releases/tag/v0.37.0)
+and [operator guide](https://github.com/mrchypark/rhiza/blob/v0.37.0/docs/operator-guide-ko.md).
 
-The three vendored CRDs in the overlay are cluster-scoped platform prerequisites even though the controller RBAC and its custom resources are namespace-scoped. A platform administrator must review and install those CRDs before a namespace owner uses the rendered controller resources. This task does not apply either scope to a cluster.
+## Supported startup and SQL boundary
 
-## Prerequisites
+`deploy/overlays/rhiza-operator` creates a new managed `RhizaCluster/grant`,
+three voter Pods through the controller, namespace-local operator/Host RBAC,
+and a business-only `grant:80 → 8080` Service. It does not create the managed
+Deployment itself. Render/install in a dedicated namespace; CRDs are global
+platform resources and must not be overwritten or deleted without ownership review.
 
-Build the Grant image with the Go integration that opens Rhiza from its native environment and starts `Database.OperatorBindAddr` on `RHIZA_BIND_ADDR`. The handler must expose only Rhiza's recovery and membership endpoints before the strong-read wait; do not route it through the public Grant Service or Ingress.
+The immutable namespace-local `grant-runtime` Secret must have `runtime.json`,
+based on [runtime.example.json](../deploy/overlays/rhiza-operator/runtime.example.json).
+Keep `EmbeddedRuntime: true`, matching protocol/evidence
+`rhiza-managed-request-append-only/v1`, pinned `InitImage`, `PeerPort: 8100`,
+and **BeforeAck from genesis**. Replace all storage placeholders privately;
+use a fresh bucket/prefix and conditional-update-capable object store.
+Do not apply the example JSON as credentials. No Secret values belong in Git.
 
-A native learner is deliberately not a passive Grant replica. Before its quorum-certified promotion, it returns HTTP 200 only for `/healthz`; business routes return 503. Promotion requires a certified quorum and strong read, then runs `Migrate` and `Bootstrap` before the normal voter handler is installed. This prevents a learner from serving Grant business traffic from an unpromoted or locally stale state.
+`grant-business` supplies `master`, `app`, `oidc-client-id`, `oidc-client-secret`.
+Select the actual human authentication provider through a private CR environment
+override; the defaults do not deploy an IdP. Replace `grant:local` in the CR with
+the built and tested immutable Grant image. The operator injects managed Pod/CR
+identity, init handoffs, runtime profile and writable `/var/lib/rhiza` and `/tmp`.
+Its workload API has no `envFrom`; use explicit supported `env/valueFrom` entries.
+It reserves `/tmp`; do not add a second mount there. The Grant image supports the
+operator's UID/GID 65532 because its managed files live on those provided volumes.
 
-Provision these namespace-local secrets outside Git before rendering for use. Object-store keys use the full `RHIZA_OBJSTORE_*` prefix. Their exact names are part of the Operator rewrite contract:
+Grant calls `managedruntime.OpenAppFromEnvironment` and managed `Migrate` before
+serving business traffic. Query, Execute, Migrate, authorization snapshot fences,
+batch/record-scope reads and optional private SQL transport use **one managed
+SQL interface**. It never unwraps the Host into a raw database. Managed migration
+and mutations do not receive Grant's outer direct-mode retry: uncertain outcomes
+are not resubmitted. The Host owns startup admission and replacement handling.
 
-The object-store key list below describes S3. Other providers use their native `RHIZA_OBJSTORE_*` settings and credentials; the S3 access-key fields are not universal requirements.
+`RHIZA_APP_MODE=managed` requires complete injected identity. Direct topology
+aliases, remote fallback, direct restore and native Operator listener settings
+are rejected. Explicit `RHIZA_APP_MODE=direct` uses upstream's strict environment
+or fixed PVC JSON parser; a PVC file rejects learners and dynamic membership.
+Managed identity can never fall back to a direct writer. Existing Grant direct
+configuration remains separate and unchanged; it does not implicitly opt into
+managed startup just because the SDK was updated.
 
-| Secret | Required keys | Notes |
-| --- | --- | --- |
-| `grant-rhiza-operator-business` | selected Grant business/authentication `GRANT_*` keys | Copy only required business keys from `grant-secrets`; omit every rejected native-mode alias. |
-| `grant-rhiza-operator-object-store` | `RHIZA_OBJSTORE_PROVIDER`, `RHIZA_OBJSTORE_ENDPOINT`, `RHIZA_OBJSTORE_BUCKET`, `RHIZA_OBJSTORE_PREFIX`, `RHIZA_OBJSTORE_REGION`, `RHIZA_OBJSTORE_ACCESS_KEY`, `RHIZA_OBJSTORE_SECRET_KEY` | Use a versioned shared object store and a fresh, unused prefix. It replaces `grant-rhiza-storage`, which contains the rejected `GRANT_CLUSTER_MEMBERS` alias. |
-| `grant-rhiza-operator-credentials` | `members`, `peer_tokens`, `admin` | Create as immutable. `members` is the three-member native JSON array, `peer_tokens` is the keyed node-token JSON map, and `admin` is a distinct token. All tokens must be at least 32 bytes and distinct from peer and business secrets. |
+## Private transport and additional passive learner: distinct contracts
 
-`grant-rhiza-config` supplies the initial `RHIZA_CLUSTER_ID=grant-rhiza-v019`. Replace that value, the observation resources' `sourceClusterID` and `adoptClusterID`, the native members, and the object-store prefix together before first use. The value must name a new logical Rhiza cluster; it must not reuse the legacy v0.12 cluster ID or storage prefix.
+Managed main may explicitly set `GRANT_RUNTIME_BIND_ADDR`, a distinct >=32-byte
+`GRANT_REMOTE_API_SECRET`, and a separate >=32-byte `GRANT_READ_FENCE_KEY`.
+These are Grant private transport/security settings, not engine topology aliases.
+The existing authenticated `RuntimeHandler` and `/read-fence` route through the
+same managed SQL engine; the fence credential does not authorize SQL writes.
+The overlay does not expose this transport by default. If used, add a private
+Service and narrow NetworkPolicy; never expose it through the public Service.
 
-The initial credential Secret remains immutable. During a reviewed recovery, the controller creates a different immutable generation Secret, then rewrites the `StatefulSet`'s explicit `RHIZA_CLUSTER_MEMBERS`, `RHIZA_PEER_TOKENS`, and `RHIZA_ADMIN_TOKEN` references to it. Do not rename those environment variables or replace them with shell expansion.
+**This does not make the current passive learner compatible with managed main.**
+Rhiza v0.37 `OpenLearner` uses legacy materializer policy 7 and default peer ALPN,
+whereas managed append-only SQL uses policy 9 and generation/bootstrap-bound ALPN.
+`ReplicaConfig` exposes no managed profile. The lower-level
+`network.NewLearnerTransportForManagedProfile` alone does not configure the
+certified history, materializer and archive identity. Managed repair learners
+wait for promotion and are not a permanent non-voting reader mode.
+No unsafe protocol downgrade or copied profile is introduced here.
+Thus **managed-main + additional passive Grant learner is unsupported** in this
+candidate. Existing **direct 3-HA-main + passive learner** remains the intended
+separate topology and needs its own current-version execution evidence. Historical
+single-voter/learner results must not be relabelled as managed or 3-voter results.
+The missing profile-aware permanent managed reader API is tracked by
+[Rhiza #454](https://github.com/mrchypark/rhiza/issues/454). An open issue is not
+an available feature or a passing test.
 
-The overlay leaves the existing private runtime transport disabled. If an embedded voter needs TCP 8200, add the `private-runtime` transport patch, private Service and `grant-runtime-client: "true"` policy rule to this composition; do not include the same base twice. Configure `GRANT_RUNTIME_BIND_ADDR` on that private port and keep `GRANT_REMOTE_API_SECRET` and `GRANT_READ_FENCE_KEY` distinct from Rhiza admin and peer credentials. A native learner returns 503 from that transport until quorum-certified promotion; Patch Data's passive learner behavior is separate.
+## Durability is not generation fencing
 
-## Observation and manual recovery
+`automaticRecovery: "OFF"`, **no GuardOnly profile**, is deliberate.
+[Upstream guard validation](https://github.com/mrchypark/rhiza/blob/v0.37.0/pkg/operator/guard_profile.go)
+rejects `EmbeddedRuntime` outright and also requires a single exact reference
+writer image with no custom command/args/environment. The
+[guarded recovery guide](https://github.com/mrchypark/rhiza/blob/v0.37.0/docs/guarded-before-ack-recovery.md)
+explicitly excludes embedded runtimes. Therefore this Grant overlay supports
+plain managed bootstrap/healthy-quorum repair only, **not** guarded generation
+switch, stale-writer generation fencing or lossless disaster recovery. Manual
+recovery annotations do not bypass those gates. Pod deletion or Service switching
+alone is not proof of fencing, data recovery or propagation.
 
-The included `RhizaRecovery/grant-rhiza-observe` has an empty `recoveryID` and can only observe peers. `RhizaCluster/grant-rhiza` sets `automatic: false`; the Deployment does not set automatic recovery or a Kubernetes fencer.
+BeforeAck means publication before acknowledgement; it is not an old-writer
+fence. Async guarded recovery requires explicit `allowDataLoss` and may lose an
+unbounded unpublished acknowledged suffix. This candidate does not select Async,
+map old Async installations to BeforeAck, or enable guarded DR on existing data.
+Do not test irreversible sealing on unsupported Grant profiles. Quorum loss
+must remain unavailable/fail-closed, not silently start a new writer generation.
+Embedded custom-host generation recovery is tracked by
+[Rhiza #453](https://github.com/mrchypark/rhiza/issues/453); it is not implemented
+or released as part of this Grant work.
 
-For a manual recovery, a trusted incident authority creates a separate request only after it has fenced every old voter, client, archive writer, and storage writer outside Kubernetes. The reviewed shape is:
+## Reproducible local checks and Kiri handoff
 
-```yaml
-apiVersion: rhiza.mrchypark.dev/v1alpha1
-kind: RhizaRecovery
-metadata:
-  name: grant-rhiza-manual-REPLACE
-spec:
-  statefulSet: grant-voter
-  container: grant
-  sourceClusterID: REPLACE_FRESH_SOURCE_CLUSTER_ID
-  durability: before-ack
-  recoveryID: REPLACE_UNIQUE_RECOVERY_ID
-  allowDataLoss: false
-  fence:
-    recoveryID: REPLACE_UNIQUE_RECOVERY_ID
-    clusterID: REPLACE_FRESH_SOURCE_CLUSTER_ID
-    statefulSetUID: REPLACE_ACTUAL_STATEFULSET_UID
-    confirmed: false
-    evidence: REPLACE_EXTERNAL_FENCING_EVIDENCE
+```sh
+CGO_ENABLED=0 go build -mod=readonly ./cmd/grant
+go test -mod=readonly ./...
+go test -mod=readonly -race ./...
+go vet -mod=readonly ./...
+(cd scripts/replica-members-src && go test -mod=readonly ./... && go vet -mod=readonly ./...)
+sh scripts/verify-rhiza-deployment.sh
+sh scripts/verify-docs.sh
+kubectl kustomize deploy/overlays/rhiza-operator
 ```
 
-This intentionally remains blocked until a separately authorized fence authority supplies a truthful confirmation and evidence. Pod disappearance, a Kubernetes Ready condition, or a NetworkPolicy is not fencing. Enable automatic recovery only after a trusted external fencer, a runtime/storage executor, and a reviewed recovery exercise exist; do not enable the Kubernetes fencer for this deployment. Recovery Anchor is also disabled: Grant does not implement the required `CheckBinding` and `UpdateApplication` write guards.
+`TestManagedOverlayMatchesPinnedOperatorAPI` decodes the CR/profile and builds the
+Pod using **the exact upstream public API**, including rejection of embedded
+GuardOnly. `TestManagedSQLRoutingAndUncertainOutcome` uses a gated real **Local**
+SQL engine to verify routing, private authentication and no outer retry; it is
+**not** a real managed Host/Kubernetes or generation-fencing integration test.
 
-The NetworkPolicy preserves the base public TCP 8080 Service/Ingress behavior, grants TCP 8101 only to the operator, and grants UDP 8100 between voters and upstream-created automatic learners (`rhiza.mrchypark.dev/automatic-learner`). That learner label is the exact upstream Pod label; it is not `app=grant,role=voter`. A manually provisioned learner needs an equivalent reviewed policy before it joins. The policy is additive with `private-runtime`; that overlay does not expose TCP 8101.
+The separate Kiri worker must use `kubectl --context=kiri`, an owned disposable
+namespace and private credentials/config outside the repository. Record source
+and image hashes, CR UID/owner UID, actual certified voter roster, bootstrap,
+strong write/readback, allow/deny/revoke, healthy-quorum replacement, quorum-loss
+failure and exact cleanup. Use local VersityGW only; no production or live cloud.
+Keep direct 3-voter+passive-learner results separate from managed results.
+Cluster-scoped prerequisites may already be shared: inspect ownership first;
+never delete pre-existing CRDs or another session's resources. Retain sanitized
+failure evidence and report every skipped/unavailable test. A cluster run must
+be documented with its actual commands/artifact pin before being called complete.
+No cluster execution is implied by these render/unit checks.
 
-Render-only verification is available with `sh scripts/verify-rhiza-deployment.sh`. It does not contact a cluster or read secrets.
+The separate direct topology fixture is explicitly opt-in:
+
+```sh
+# Only an owned loopback Floci S3 endpoint, never a production/cloud endpoint.
+GRANT_DIRECT_HA_S3_ENDPOINT=http://127.0.0.1:REPLACE_PORT \
+  go test -mod=readonly ./internal/grant -run '^TestDirectThreeVoterPassiveLearner$' -count=1 -v
+```
+
+It creates three in-process QUIC voters and a real passive learner with a new
+random SDK-provisioned bucket; it verifies allow, read-only enforcement,
+cross-voter policy propagation, revoke and fence-loss fail-closed. It closes
+owned engines/listeners and verifies bucket deletion. It never owns/stops an
+externally supplied port-forward. Without the variable it skips explicitly;
+default-suite success alone is not direct HA coverage. Sample ACK-to-observation
+timing includes setup/strong-read work and is not a latency benchmark or SLO.
