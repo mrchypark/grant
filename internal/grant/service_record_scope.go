@@ -17,8 +17,11 @@ func (s *Service) recordScopeDecision(ctx context.Context, provider string, cap 
 		}
 		return s.authorizedRecordScope(ctx, provider, cap, principal)
 	}
-	if readScope(ctx) != nil {
+	if referenceScope(ctx) != nil || readScope(ctx) != nil {
 		return read(ctx)
+	}
+	if s.cfg.Database.ReferenceSQL != nil {
+		return referenceAuthorizationRead(ctx, s, read)
 	}
 	if s.store.db == nil {
 		return nil, serviceError(503, "record scope requires a local fenced authority store")

@@ -49,17 +49,24 @@ func (s *Store) LookupResources(ctx context.Context, in LookupResourcesInput) (L
 	if limit > 1000 {
 		return LookupResourcesResult{}, serviceError(400, "limit must be between 1 and 1000")
 	}
+	query, at := lookupResourcesSQL, time.Now().UTC().Format(agreementTimeLayout)
+	if s.cfg.Database.ReferenceSQL != nil {
+		query = referenceLookupMarker + strings.Replace(query, "SELECT DISTINCT c.resource_id", "SELECT DISTINCT c.resource_id, (SELECT "+referenceAgreementDeadline("req", "c.resource_id")+" FROM req) AS reference_valid_until", 1)
+		if scope := referenceScope(ctx); scope != nil {
+			at = scope.at
+		}
+	}
 	rows, err := s.Query(
 		ctx,
 		in.Consistency,
-		lookupResourcesSQL,
+		query,
 		in.UserID,
 		in.OrganizationID,
 		in.ProviderID,
 		in.ResourceType,
 		in.ActionID,
 		in.ApplicationID,
-		time.Now().UTC().Format(agreementTimeLayout),
+		at,
 		in.Cursor,
 		int64(limit+1),
 		int64(limit+1),
@@ -95,6 +102,9 @@ func (s *Store) evaluateUserActions(ctx context.Context, checks []UserActionChec
 	}
 	out := make([]UserActionDecision, 0, len(checks))
 	now := time.Now().UTC().Format(agreementTimeLayout)
+	if scope := referenceScope(ctx); scope != nil {
+		now = scope.at
+	}
 	for start := 0; start < len(checks); {
 		consistency := checks[start].Consistency
 		end := start + 1
@@ -103,6 +113,13 @@ func (s *Store) evaluateUserActions(ctx context.Context, checks []UserActionChec
 		}
 		chunk := checks[start:end]
 		q, args := userActionQuery(chunk, inactive, now)
+		if s.cfg.Database.ReferenceSQL != nil {
+			var err error
+			q, args, err = referenceUserActionQuery(chunk, inactive, now)
+			if err != nil {
+				return nil, err
+			}
+		}
 		rows, err := s.Query(ctx, consistency, q, args...)
 		if err != nil {
 			return nil, err

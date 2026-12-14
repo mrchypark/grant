@@ -46,6 +46,7 @@ type AuthConfig struct {
 	Goauthy       *GoauthyConfig
 }
 type DatabaseConfig struct {
+	ReferenceSQL                                                                                                       *referenceSQLConfig
 	Managed                                                                                                            bool
 	ClusterRestoreSnapshot                                                                                             string
 	DataDir, NodeID, ClusterID, PeerAddr, RuntimeMode, LocalNodeRole, DefaultReadConsistency, LegacyDataDir, BackupDir string
@@ -217,6 +218,19 @@ func ConfigFromEnv() (Config, error) {
 }
 
 func loadDatabaseConfig(c *Config) error {
+	if c.Database.RuntimeMode == "reference-sql" {
+		if managedIdentityPresent() || os.Getenv("RHIZA_APP_MODE") != "" || os.Getenv("GRANT_RUNTIME_BIND_ADDR") != "" || os.Getenv("GRANT_OPERATOR_BIND_ADDR") != "" || os.Getenv("GRANT_READ_FENCE_KEY") != "" || os.Getenv("GRANT_REMOTE_API_SECRET") != "" || c.Database.ClusterRestoreSnapshot != "" {
+			return fmt.Errorf("reference SQL client cannot carry runtime identity, private transport or restore configuration")
+		}
+		r, err := referenceSQLConfigFromEnv()
+		if err != nil {
+			return err
+		}
+		c.Database.ReferenceSQL = &r
+		c.Database.DefaultReadConsistency = ReadStrong
+		c.Database.LocalNodeRole = "client"
+		return nil
+	}
 	if mode := os.Getenv("RHIZA_APP_MODE"); mode != "" || managedIdentityPresent() {
 		if mode != "direct" {
 			return loadManagedDatabaseConfig(c)

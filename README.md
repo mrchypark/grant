@@ -1,6 +1,8 @@
 # grant
 
-`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 1.27.5 서비스다. 저장소는 Rhiza v0.37.0의 native Go API를 사용하며 cgo를 사용하지 않는다. 로그인과 외부 identity 확인은 Goauthy / 표준 OIDC(JWKS·Introspection) / 범용 `external-check` 또는 Trusted Gateway가 담당한다.
+`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 1.27.5 서비스다. 현재 분기는 로컬 검증용 Rhiza candidate pseudoversion `v0.37.1-0.20261214190634-3d9c1d205c12`를 사용한다. 정식 v0.37.1 릴리스가 아니며 cgo를 사용하지 않는다. 로그인과 외부 identity 확인은 Goauthy / 표준 OIDC(JWKS·Introspection) / 범용 `external-check` 또는 Trusted Gateway가 담당한다.
+
+기존 direct + passive learner는 유지한다. 새 main용 `reference-sql` 시험 모드는 [별도 후보 overlay](deploy/overlays/rhiza-reference-candidate/README.md)를 사용하며, Data의 로컬 learner + Exposure를 중앙 SQL client로 대체하지 않는다. 기존 [정식 v0.37 baseline 검증](docs/reviews/rhiza-v0.37.0-local-validation.md)과 후보 검증은 별도다.
 
 For one retained-PVC Local instance with application-owned Open/Close init, see
 [the standalone guide](docs/single-node.md). The overlay targets the forthcoming

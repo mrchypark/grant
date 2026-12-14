@@ -88,7 +88,7 @@ DROP TABLE IF EXISTS patch_data_authority_import_entities;
 DROP TABLE IF EXISTS patch_data_authority_imports;`
 
 func (s *Store) Migrate(ctx context.Context) error {
-	if !s.cfg.Database.Managed {
+	if !s.cfg.Database.Managed && s.cfg.Database.ReferenceSQL == nil {
 		if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
 			return e
 		}
@@ -112,7 +112,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	var err error
-	if s.cfg.Database.Managed {
+	if s.cfg.Database.Managed || s.cfg.Database.ReferenceSQL != nil {
 		err = s.db.Migrate(ctx, migrations)
 	} else {
 		err = retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) })

@@ -1,5 +1,10 @@
 # Reference SQL preparation — disabled, not runtime-qualified
 
+Historical preparation at `c45164e`. The subsequent explicit local Stage A
+candidate is described in the
+[reference-service overlay](../../deploy/overlays/rhiza-reference-candidate/README.md).
+That work does not retroactively qualify this preparation commit or stable .37.
+
 ## Status
 
 This preparation is **not a supported or enabled runtime mode**. Neither

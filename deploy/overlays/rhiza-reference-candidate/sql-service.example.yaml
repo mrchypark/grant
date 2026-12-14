@@ -1,0 +1,11 @@
+# Create AFTER source CR exists, with its actual metadata.uid (not logical ID).
+# Keep this Service and UID: only the official Rhiza controller switches it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: grant-rhiza-sql
+spec:
+  selector:
+    rhiza.mrchypark.dev/cluster-uid: "<actual-source-cr-uid>"
+    rhiza.mrchypark.dev/generation: "0"
+  ports: [{name: sql, port: 8080, targetPort: 8080}]

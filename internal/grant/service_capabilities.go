@@ -49,6 +49,10 @@ func (s *Service) configuredPEP(ctx context.Context, provider string) (ProviderP
 	if err = requireActivePEP(pep, time.Now()); err != nil {
 		return ProviderPepClient{}, err
 	}
+	if scope := referenceScope(ctx); scope != nil && pep.ValidUntil != nil {
+		expires, _ := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
+		scope.expires = append(scope.expires, expires)
+	}
 	if s.store.db == nil && s.cfg.Database.LocalNodeRole != "learner" && pep.AuthorizationMode != "application" {
 		return ProviderPepClient{}, serviceError(503, "unavailable: PEP policy requires local fenced authority")
 	}

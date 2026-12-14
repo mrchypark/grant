@@ -1,0 +1,27 @@
+{
+  "InitImage": "<same-verified-reference-image>@sha256:<actual-manifest-digest>",
+  "ProfileSecretName": "grant-reference-runtime",
+  "PeerPort": 8100,
+  "ApplicationProtocol": "rhiza-managed-request-append-only/v1",
+  "EvidenceFormat": "rhiza-managed-request-append-only/v1",
+  "GuardOnly": {
+    "Version": "before-ack-guard-v1",
+    "WriterImage": "<same-verified-reference-image>@sha256:<actual-manifest-digest>",
+    "Service": "grant-rhiza-sql",
+    "Policy": {"failureGraceSeconds": 60, "cooldownSeconds": 600, "maxRecoveriesPerDay": 1},
+    "SQLSecret": {"name": "grant-reference-sql", "key": "token", "uid": "<actual-immutable-secret-uid>", "sha256": "<sha256-of-exact-token-bytes>"}
+  },
+  "Storage": {
+    "enable_reconfiguration": true,
+    "admin_token": "<private-distinct-runtime-admin-token>",
+    "objstore_provider": "s3",
+    "objstore_endpoint": "<owned-emulator-service>:4566",
+    "objstore_bucket": "<fresh-disposable-bucket>",
+    "objstore_prefix": "<exclusive-owned-prefix>",
+    "objstore_region": "us-east-1",
+    "objstore_insecure": true,
+    "objstore_access_key": "<synthetic-access>",
+    "objstore_secret_key": "<synthetic-secret>",
+    "objstore_durability": "before-ack"
+  }
+}

@@ -180,7 +180,10 @@ func buildReferenceAuthorizationPlan(checks []UserActionCheck, principal *refere
 				return nil, serviceError(400, "incomplete reference authorization tuple")
 			}
 		}
-		q, args := userActionQuery(chunk, false, at)
+		q, args, err := referenceUserActionQuery(chunk, false, at)
+		if err != nil {
+			return nil, err
+		}
 		index, err := p.add(q, args)
 		if err != nil {
 			return nil, err
@@ -322,9 +325,7 @@ func (p *referenceAuthorizationPlan) execute(ctx context.Context, engine referen
 	}
 	at := time.Now().UTC().Format(agreementTimeLayout)
 	for _, chunk := range p.chunks {
-		for i := 0; i < chunk.count; i++ {
-			queries[chunk.index].Args[i*10+8] = at
-		}
+		queries[chunk.index].Args[0] = at
 	}
 	// No loop of independent Query calls, local fallback, slot/generation equality
 	// proof, or automatic retry. Snapshot/admission belong to the official engine.
@@ -337,6 +338,11 @@ func (p *referenceAuthorizationPlan) execute(ctx context.Context, engine referen
 	}
 	if len(results) != len(p.queries) {
 		return nil, serviceError(503, "incomplete reference authorization batch")
+	}
+	for _, result := range results {
+		if err := referenceCheckDeadlines(result, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	for _, guard := range p.guards {
 		rows, err := referenceRows(results[guard.index])
@@ -395,6 +401,11 @@ func (p *referenceAuthorizationPlan) execute(ctx context.Context, engine referen
 	}
 	if p.pep != nil {
 		if err := requireActivePEP(*p.pep, time.Now()); err != nil {
+			return nil, err
+		}
+	}
+	for _, result := range results {
+		if err := referenceCheckDeadlines(result, time.Now()); err != nil {
 			return nil, err
 		}
 	}

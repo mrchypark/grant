@@ -129,6 +129,23 @@ func localStoragePreflight(cfg Config, restoring bool) error {
 }
 
 func openStore(ctx context.Context, cfg Config, restoring bool, startOperator func(http.Handler) error) (*Store, error) {
+	if cfg.Database.ReferenceSQL != nil {
+		if restoring || cfg.Database.Managed || cfg.Database.RuntimeBindAddr != "" || cfg.Database.OperatorBindAddr != "" || cfg.Database.ClusterRestoreSnapshot != "" {
+			return nil, fmt.Errorf("reference SQL client cannot own storage or runtime listeners")
+		}
+		engine, err := openReferenceEngine(*cfg.Database.ReferenceSQL, cfg.Security)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Database.RuntimeMode = "reference-sql"
+		cfg.Database.LocalNodeRole = "client"
+		cfg.Database.DefaultReadConsistency = ReadStrong
+		s := &Store{cfg: cfg, db: engine}
+		if err := s.Migrate(ctx); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		return s, nil
+	}
 	if cfg.Database.Managed {
 		if restoring || cfg.Database.ClusterRestoreSnapshot != "" || cfg.Database.OperatorBindAddr != "" {
 			return nil, fmt.Errorf("managed runtime cannot use direct restore or operator listener")
@@ -326,6 +343,26 @@ func (s *Store) Query(ctx context.Context, consistency, sql string, args ...any)
 	return rows, nil
 }
 func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...any) (rhiza.QueryResponse, error) {
+	if s.cfg.Database.ReferenceSQL != nil {
+		converted, err := referenceArguments(args)
+		if err != nil {
+			if scope := referenceScope(ctx); scope != nil {
+				scope.err = err
+			}
+			return rhiza.QueryResponse{}, err
+		}
+		q := rhiza.QueryRequest{SQL: sql, Args: converted, Consistency: rhiza.ConsistencyLinearizable}
+		r, err := s.db.Query(ctx, q)
+		if scope := referenceScope(ctx); scope != nil {
+			if err == nil {
+				err = scope.observe(q, r)
+			}
+			if err != nil {
+				scope.err = err
+			}
+		}
+		return r, err
+	}
 	if scope := readScope(ctx); scope != nil {
 		var result rhiza.QueryResponse
 		var e error
@@ -426,15 +463,27 @@ func sqlArgs(args []any) []any {
 	return out
 }
 func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhiza.ExecuteResponse, error) {
-	if readScope(ctx) != nil {
-		return rhiza.ExecuteResponse{}, serviceError(503, "unavailable: read-only decision cannot mutate authority")
+	if readScope(ctx) != nil || referenceScope(ctx) != nil {
+		err := serviceError(503, "unavailable: read-only decision cannot mutate authority")
+		if scope := referenceScope(ctx); scope != nil {
+			scope.err = err
+		}
+		return rhiza.ExecuteResponse{}, err
 	}
 	if s.cfg.Database.LocalNodeRole == "learner" {
 		return rhiza.ExecuteResponse{}, fmt.Errorf("mutation requires voter")
 	}
 	copied := append([]Statement(nil), stmts...)
 	for i := range copied {
-		copied[i].Args = sqlArgs(copied[i].Args)
+		if s.cfg.Database.ReferenceSQL != nil {
+			var err error
+			copied[i].Args, err = referenceArguments(copied[i].Args)
+			if err != nil {
+				return rhiza.ExecuteResponse{}, err
+			}
+		} else {
+			copied[i].Args = sqlArgs(copied[i].Args)
+		}
 	}
 	for _, statement := range copied {
 		if strings.Contains(statement.SQL, "INSERT INTO application_consent_assertions") {
@@ -454,7 +503,7 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 	request := rhiza.ExecuteRequest{RequestID: id, Statements: copied}
 	call := func(attempt context.Context) error { var e error; r, e = s.db.Execute(attempt, request); return e }
 	var err error
-	if s.cfg.Database.Managed {
+	if s.cfg.Database.Managed || s.cfg.Database.ReferenceSQL != nil {
 		err = call(ctx)
 	} else {
 		err = retryNativeOutcome(ctx, call)

@@ -9,7 +9,7 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.2
 	github.com/minio/minio-go/v7 v7.3.0
 	github.com/mrchypark/elysdui v0.3.0
-	github.com/mrchypark/rhiza v0.37.0
+	github.com/mrchypark/rhiza v0.37.1-0.20261214190634-3d9c1d205c12
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/nlnwa/whatwg-url v0.6.2
 	google.golang.org/api v0.301.0

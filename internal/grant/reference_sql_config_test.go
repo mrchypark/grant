@@ -84,3 +84,35 @@ func TestReferenceSQLConfigRejectsSecretLeakageAndInvalidInput(t *testing.T) {
 		})
 	}
 }
+
+func TestReferenceExplicitModeConfigAndNoManagedFallback(t *testing.T) {
+	cleanAppEnvironment(t)
+	clearReferenceSQLConfig(t)
+	t.Setenv("GRANT_MASTER_KEY", strings.Repeat("m", 40))
+	t.Setenv("GRANT_APP_AUTH_KEY", strings.Repeat("a", 40))
+	t.Setenv("GRANT_AUTH_PROVIDER", "pocketbase")
+	t.Setenv("GRANT_POCKETBASE_BASE_URL", "http://127.0.0.1:1")
+	t.Setenv("GRANT_POCKETBASE_APPLICATION_ID", "synthetic-app")
+	t.Setenv("GRANT_RUNTIME_MODE", "reference-sql")
+	t.Setenv("GRANT_REFERENCE_SQL_URL", "http://127.0.0.1:2")
+	t.Setenv("GRANT_REFERENCE_SQL_CREDENTIAL_FILE", referenceCredentialFixture(t, strings.Repeat("s", 40)))
+	c, err := ConfigFromEnv()
+	if err != nil || c.Database.ReferenceSQL == nil || c.Database.Managed || c.Database.LocalNodeRole != "client" || c.Database.DefaultReadConsistency != ReadStrong {
+		t.Fatalf("explicit reference mode did not select stateless strong-only client: %v", err)
+	}
+	for _, key := range []string{"RHIZA_APP_MODE", "GRANT_RUNTIME_BIND_ADDR", "GRANT_OPERATOR_BIND_ADDR", "GRANT_READ_FENCE_KEY", "RHIZA_ADMIN_TOKEN"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "not-allowed")
+			if _, err := ConfigFromEnv(); err == nil {
+				t.Fatal("mixed engine/client configuration accepted")
+			}
+		})
+	}
+	if err := os.Unsetenv("GRANT_RUNTIME_MODE"); err != nil {
+		t.Fatal(err)
+	}
+	c, err = ConfigFromEnv()
+	if err != nil || c.Database.ReferenceSQL != nil || c.Database.RuntimeMode != "embedded" || c.Database.LocalNodeRole != "voter" {
+		t.Fatalf("explicit client mode became a global default: %v", err)
+	}
+}

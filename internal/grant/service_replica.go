@@ -55,6 +55,9 @@ func capabilityPolicyRead[T any](ctx context.Context, s *Service, provider strin
 // The caller validates external identity once before entering this local budget
 // and retains it in replicaIdentityKey for all local retries.
 func capabilityAuthorizationRead[T any](ctx context.Context, s *Service, read func(context.Context) (T, error)) (T, error) {
+	if s.cfg.Database.ReferenceSQL != nil {
+		return referenceAuthorizationRead(ctx, s, read)
+	}
 	var zero T
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -77,6 +80,9 @@ func capabilityAuthorizationRead[T any](ctx context.Context, s *Service, read fu
 // Every successful response is read from one applied snapshot at or beyond a
 // quorum fence obtained after this request started. A local-ready bit is not a fence.
 func localReplicaRead[T any](ctx context.Context, s *Service, read func(context.Context) (T, error)) (T, error) {
+	if s.cfg.Database.ReferenceSQL != nil {
+		return referenceAuthorizationRead(ctx, s, read)
+	}
 	var zero T
 	if s.cfg.Database.LocalNodeRole != "learner" || readScope(ctx) != nil {
 		return read(ctx)

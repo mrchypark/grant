@@ -1,0 +1,24 @@
+# LOCAL TEST ONLY. Replace image with the actual qualified candidate manifest
+# digest; the all-zero placeholder deliberately cannot pass guard admission.
+apiVersion: rhiza.mrchypark.dev/v1alpha2
+kind: RhizaCluster
+metadata:
+  name: grant-reference
+spec:
+  logicalID: grant-reference
+  genesisIntent: Create
+  applicationProtocol: rhiza-managed-request-append-only/v1
+  runtimeProfileRef: {name: grant-reference-runtime, key: runtime.json}
+  replicas: 3
+  automaticRecovery: "A"
+  deletionPolicy: Orphan
+  workload:
+    podTemplate:
+      metadata:
+        labels: {app: grant-rhiza-host, role: voter}
+      spec:
+        containers:
+          - name: sql
+            image: rhiza-candidate.invalid/reference@sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The candidate CRD does NOT accept imagePullPolicy on this container schema.
+# Verify the generated official Pod's IfNotPresent policy in the local test.

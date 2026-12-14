@@ -168,8 +168,10 @@ func (s *Service) responseDecision(ctx context.Context, token, org string, input
 	}
 	var allowed bool
 	var err error
-	if readScope(ctx) != nil {
+	if referenceScope(ctx) != nil || readScope(ctx) != nil {
 		allowed, err = read(ctx)
+	} else if s.cfg.Database.ReferenceSQL != nil {
+		allowed, err = referenceAuthorizationRead(ctx, s, read)
 	} else {
 		if s.store.db == nil {
 			return false, "", serviceError(503, "response authorization needs local fenced store")

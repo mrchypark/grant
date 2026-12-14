@@ -1,12 +1,18 @@
 # Rhiza v0.37.0 managed Operator (experimental Grant topology)
 
+This document pins the earlier published .37 overlay/baseline, not the new
+GuardOnly reference-service candidate. Current root/helper modules use candidate
+`v0.37.1-0.20261214190634-3d9c1d205c12`; see the
+[separate local candidate overlay](../deploy/overlays/rhiza-reference-candidate/README.md).
+Do not mix its SQL credential/SDK contract with the published .37 reference host.
+
 This is a **fresh-cluster**, opt-in overlay, not an in-place upgrade, production
 qualification, or replacement for the existing direct-main/passive-learner
 manifests. No existing data, archives, identities or client settings are migrated.
 
 ## Exact dependencies and changed contracts
 
-- Runtime and `scripts/replica-members-src`: Rhiza **v0.37.0**, source
+- Baseline runtime and `scripts/replica-members-src`: Rhiza **v0.37.0**, source
   `c03e553dedb6b6449f1383c91fa756ee9ba75a14`; Go **1.27.5** minimum.
   Grant consumes pure-Go SQL, not Rust or `librhiza_ffi` archives. No native FFI
   release download is needed for Grant's CGO-disabled build.

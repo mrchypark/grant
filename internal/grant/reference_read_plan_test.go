@@ -36,7 +36,12 @@ func newReferenceBatchFixture(t *testing.T, kind string) *referenceBatchFixture 
 			t.Error("fixture close failed")
 		}
 	})
-	if err = s.EnsureBootstrapData(ctx); err != nil {
+	return prepareReferenceBatchFixture(t, s, kind)
+}
+func prepareReferenceBatchFixture(t *testing.T, s *Store, kind string) *referenceBatchFixture {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.EnsureBootstrapData(ctx); err != nil {
 		t.Fatal(err)
 	}
 	identity := ExternalIdentityMaterialization{Provider: "batch-fixture", ExternalUserID: "synthetic-reader"}

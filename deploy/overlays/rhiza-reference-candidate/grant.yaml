@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grant-reference-client
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grant-reference-client
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: grant-reference-client}
+  template:
+    metadata:
+      labels: {app: grant-reference-client, role: sql-client}
+    spec:
+      serviceAccountName: grant-reference-client
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      containers:
+        - name: grant
+          image: grant-reference-candidate:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: GRANT_RUNTIME_MODE, value: reference-sql}
+            - {name: GRANT_READ_CONSISTENCY, value: strong}
+            - {name: GRANT_REFERENCE_SQL_URL, value: "http://grant-rhiza-sql:8080"}
+            - {name: GRANT_REFERENCE_SQL_CREDENTIAL_FILE, value: /etc/grant/sql/token}
+            - {name: GRANT_REFERENCE_SQL_TIMEOUT, value: 30s}
+            - {name: GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID, value: batch-pep}
+            - name: GRANT_MASTER_KEY
+              valueFrom: {secretKeyRef: {name: grant-business, key: master}}
+            - name: GRANT_APP_AUTH_KEY
+              valueFrom: {secretKeyRef: {name: grant-business, key: app}}
+            - name: GRANT_TRUSTED_GATEWAY_KEY
+              valueFrom: {secretKeyRef: {name: grant-business, key: gateway}}
+            # Synthetic trusted-gateway test input ONLY: no real Goauthy E2E.
+            - {name: GRANT_AUTH_PROVIDER, value: goauthy}
+            - {name: GRANT_GOAUTHY_ISSUER, value: "https://synthetic-identity.invalid"}
+            - {name: GRANT_GOAUTHY_INTROSPECTION_CLIENT_ID, value: synthetic-local}
+            - name: GRANT_GOAUTHY_INTROSPECTION_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: grant-business, key: synthetic-goauthy-secret}}
+            - {name: GRANT_GOAUTHY_EXPECTED_CLIENT_ID, value: synthetic-local}
+            - {name: GRANT_GOAUTHY_RESOURCE, value: "https://grant.local.test/"}
+            - {name: GRANT_GOAUTHY_APPLICATION_ID, value: synthetic-app}
+            - {name: GRANT_GOAUTHY_REQUIRED_SCOPES, value: openid}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 3
+            periodSeconds: 5
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: sql-credential, mountPath: /etc/grant/sql, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+      volumes:
+        - name: sql-credential
+          secret:
+            secretName: grant-reference-sql
+            defaultMode: 0440
+            items: [{key: token, path: token}]
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grant-reference-client
+spec:
+  selector: {app: grant-reference-client}
+  ports: [{name: http, port: 8080, targetPort: http}]

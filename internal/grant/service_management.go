@@ -1,6 +1,9 @@
 package grant
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type managementActorKey struct{}
 
@@ -20,6 +23,20 @@ func ManagementActorFromContext(ctx context.Context) string {
 // not request data or an editable role. The server PEP policy selects user or
 // application authorization; requests cannot select the mode.
 func (s *Service) AuthorizePlatformManagement(ctx context.Context, token, org, actionCode string) (string, error) {
+	if s.cfg.Database.ReferenceSQL != nil && referenceScope(ctx) == nil {
+		identity, ok := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
+		if !ok {
+			var err error
+			identity, err = s.externalIdentity(ctx, token)
+			if err != nil {
+				return "", err
+			}
+		}
+		ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
+		return referenceAuthorizationRead(ctx, s, func(ctx context.Context) (string, error) {
+			return s.AuthorizePlatformManagement(ctx, token, org, actionCode)
+		})
+	}
 	if s.cfg.Security.ManagementOrganizationID == "" {
 		return "", serviceError(503, "management bearer auth is not configured")
 	}
@@ -36,6 +53,15 @@ func (s *Service) AuthorizePlatformManagement(ctx context.Context, token, org, a
 		}
 		return "", err
 	}
+	if scope := referenceScope(ctx); scope != nil {
+		if err := requireActivePEP(policy, time.Now()); err != nil {
+			return "", err
+		}
+		if policy.ValidUntil != nil {
+			expiry, _ := time.Parse(time.RFC3339Nano, *policy.ValidUntil)
+			scope.expires = append(scope.expires, expiry)
+		}
+	}
 	switch policy.AuthorizationMode {
 	case "", "application":
 		return s.authorizePlatformManagementApplication(ctx, token, org, actionCode)
@@ -44,9 +70,12 @@ func (s *Service) AuthorizePlatformManagement(ctx context.Context, token, org, a
 	default:
 		return "", serviceError(503, "unavailable: unsupported PEP policy")
 	}
-	identity, err := s.externalIdentity(ctx, token)
-	if err != nil {
-		return "", err
+	identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+	if !ok {
+		identity, err = s.externalIdentity(ctx, token)
+		if err != nil {
+			return "", err
+		}
 	}
 	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
 	return capabilityPolicyRead(ctx, s, "grant-management", 0, func(ctx context.Context) (string, error) {

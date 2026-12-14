@@ -97,7 +97,7 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 			return UserBatchCheckResult{}, err
 		}
 		scope := readScope(ctx)
-		if ctx.Err() != nil || scope == nil || !scope.pinned || scope.changed || scope.slot < scope.fence {
+		if ctx.Err() != nil || (referenceScope(ctx) == nil && (scope == nil || !scope.pinned || scope.changed || scope.slot < scope.fence)) {
 			return UserBatchCheckResult{}, serviceError(503, "unavailable: user authorization read proof expired")
 		}
 		if err := requireActivePEP(pep, time.Now()); err != nil {
