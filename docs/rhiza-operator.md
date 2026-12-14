@@ -17,6 +17,9 @@ manifests. No existing data, archives, identities or client settings are migrate
   and linux/amd64
   `sha256:26f66fb433388e19b17ee64d32bcbfd28582e255ca38d8d6fc145638134cb0a4`.
   These are published image references, not proof that Grant ran on both platforms.
+  The arm64 image configuration reports entrypoint `rhiza-operator`, UID/GID
+  `65532:65532`, version `0.37.0` and OCI revision
+  `c03e553dedb6b6449f1383c91fa756ee9ba75a14`, matching the release source pin.
 - The vendored `crds.yaml` is the exact v0.37.0
   [cluster CRD](https://github.com/mrchypark/rhiza/blob/v0.37.0/deploy/operator/cluster-crd.yaml)
   followed by the [recovery CRD](https://github.com/mrchypark/rhiza/blob/v0.37.0/deploy/operator/crd.yaml).

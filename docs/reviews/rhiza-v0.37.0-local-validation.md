@@ -108,9 +108,10 @@ was corrected as described above. Review is not execution evidence.
   Mesh recovery, guarded lossless DR, production deployment and old-state
   compatibility are not established by these local checks. S3 fixture success
   alone does not establish GCS/Azure or cloud parity.
-- Kiri image/Pod/HTTP/healthy-quorum replacement/quorum-loss results belong to
-  the separate Euler run, which must retain its final image/source pin, actual
-  commands, support boundaries and cleanup. Do not infer them from this report.
+- Kiri image/Pod/HTTP/healthy-quorum replacement results belong to the separate
+  [Euler execution report](../verification/rhiza-v0.37.0-kiri.md), which records
+  its final image/source pin, commands, support boundaries and cleanup.
+  No Kiri Chaos Mesh or quorum-loss fault-injection/recovery pass is claimed.
 
 Nonsecret raw implementation evidence is retained outside Git under the owning
 worktree's sibling `evidence/` directory; no private runtime/profile/credential
@@ -128,7 +129,7 @@ files are committed. Preserve failed-run evidence separately from passing logs.
 | Deployment render, doc/schema inventory, ephemeral static checks | PASS; no cluster mutation |
 | Shell syntax and shellcheck for changed verification script | PASS |
 | Explicit direct 3-voter + passive learner against Kiri Floci | PASS on corrected final fixture; host processes, not voter Pods |
-| Full all-package race suite | FAIL on the initial direct-HA filesystem fixture (`multi-node clusters require explicit shared object storage`); no data-race warning. Fixture subsequently fixed and actual S3 run + final targeted race passed. Full race was not rerun on final fixture; not final qualification |
+| Full all-package race suite | Final default rerun PASS; `internal/grant` 282.980s; environment opt-ins skipped. The earlier full race failed on the initial filesystem HA fixture (`multi-node clusters require explicit shared object storage`), which was fixed; failed and passing logs remain separate |
 
 Final source changes do not include a canonical SQL schema change. No existing
 user data or live deployment was changed. The implementation worker started no
