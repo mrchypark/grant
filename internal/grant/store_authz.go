@@ -102,13 +102,7 @@ func (s *Store) evaluateUserActions(ctx context.Context, checks []UserActionChec
 			end++
 		}
 		chunk := checks[start:end]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, len(chunk)*10)
-		for i, c := range chunk {
-			placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-			args = append(args, int64(i), c.UserID, c.OrganizationID, c.ProviderID, c.ResourceType, c.ResourceID, c.ActionID, c.ApplicationID, now, inactive)
-		}
-		q := strings.Replace(authorizationSQL, "{values}", strings.Join(placeholders, ", "), 1)
+		q, args := userActionQuery(chunk, inactive, now)
 		rows, err := s.Query(ctx, consistency, q, args...)
 		if err != nil {
 			return nil, err
@@ -127,6 +121,18 @@ func (s *Store) evaluateUserActions(ctx context.Context, checks []UserActionChec
 		start = end
 	}
 	return out, nil
+}
+
+// Shared by the existing direct evaluator and the bounded final reference plan.
+// It builds domain SQL only; snapshot/admission are supplied by Rhiza.
+func userActionQuery(checks []UserActionCheck, inactive bool, at string) (string, []any) {
+	placeholders := make([]string, len(checks))
+	args := make([]any, 0, len(checks)*10)
+	for i, c := range checks {
+		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+		args = append(args, int64(i), c.UserID, c.OrganizationID, c.ProviderID, c.ResourceType, c.ResourceID, c.ActionID, c.ApplicationID, at, inactive)
+	}
+	return strings.Replace(authorizationSQL, "{values}", strings.Join(placeholders, ", "), 1), args
 }
 func decodeRow[T any](row map[string]any) (T, error) {
 	var out T
