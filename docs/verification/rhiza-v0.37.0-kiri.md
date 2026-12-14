@@ -4,6 +4,11 @@ This is Euler's sanitized execution report, integrated by the Grant implementati
 worker. Independent code review is not execution proof. Nonsecret commands,
 templates, helper sources and machine-readable receipts are retained outside Git
 in `/Users/cypark/.codex/worktrees/rhiza-v0370-kiri/evidence/kiri`.
+The finalized bundle includes `README.md`, `EXECUTED-COMMANDS.md` (actual command
+audit) and `CLEANUP.md` (ownership and verified removal). These are distinct from
+the reproduction recipe below. Euler's credential-byte scan of the retained
+bundle passed; generated private credentials, databases and build artifacts were
+removed rather than committed.
 Commands below run from a **fresh copy of that reviewed artifact bundle**, not
 from this Markdown directory or over retained results; private generated files
 are not committed. The final implementation-worker default full suite and full
@@ -30,8 +35,8 @@ race suite both passed; see [local verification](../reviews/rhiza-v0.37.0-local-
 
 ## Not qualified / unsupported
 
-- Managed append-only→permanent passive `OpenLearner`: profile/ALPN/materializer API missing in v0.37.0; no valid supported public configuration to test, no fabricated latency. Upstream owner follow-up #454; no workaround/upstream source edits made.
-- Embedded GuardOnly BeforeAck generation-switch DR: upstream rejects EmbeddedRuntime and custom environment; follow-up #453. `automaticRecovery=OFF`, no GuardOnly, no recovery request/annotation bypass. RhizaRecovery admission is not DR execution.
+- Managed append-only→permanent passive `OpenLearner`: profile/ALPN/materializer API missing in v0.37.0; no valid supported public configuration to test, no fabricated latency. Upstream owner follow-up [Rhiza #454](https://github.com/mrchypark/rhiza/issues/454); no workaround/upstream source edits made.
+- Embedded GuardOnly BeforeAck generation-switch DR: upstream rejects EmbeddedRuntime and custom environment; follow-up [Rhiza #453](https://github.com/mrchypark/rhiza/issues/453). `automaticRecovery=OFF`, no GuardOnly, no recovery request/annotation bypass. RhizaRecovery admission is not DR execution. See the [pinned startup and recovery contract](../rhiza-operator.md) for source references and the exact support boundary.
 - Chaos Mesh: CRDs present but no running controller or daemon. No Chaos Mesh experiment, no Kiri quorum-loss fault injection/recovery PASS; no manual kill/deletion substituted. Normal voluntary eviction is explicitly separate.
 - No real Goauthy/PocketBase/Exposure/KrakenD E2E, real credentials, migration, live cloud/provider parity, or multi-node physical failover.
 
