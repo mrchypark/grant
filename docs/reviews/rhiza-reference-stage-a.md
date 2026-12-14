@@ -136,10 +136,25 @@ first omitted QueryBatch forwarding and failed before its target write; only
 that test wrapper was fixed. The retained failure excerpt explicitly records
 that the first full fixture log was overwritten, rather than claiming it exists.
 V6 full default suite PASS (`internal/grant`137.052s, `internal/api`35.094s),
-CGO-disabled build and affected-package vet PASS. The prior broad focused V4
-race covers its unchanged nonempty readset paths; no full all-package V6 race
-or remote candidate CI PASS is claimed. Source-only independent review found
+CGO-disabled build and final root/helper vet PASS. The final full-root race
+suite also PASS (`internal/grant`336.062s, `internal/api`74.007s,
+`cmd/grant`11.514s). Each full-root suite ran once for this stable V6 source;
+there was no new failure or code change requiring repetition. Final helper
+tests, root/helper module verification, documentation/deployment/ephemeral
+static checks and candidate kustomize render PASS. Opt-in remote fixtures skip
+by default. These remain candidate3d9 **local** checks, not a remote candidate
+CI PASS. Source-only independent review found
 no outstanding P1/P2 within the requested uncertainty/empty-raw scope.
+The helper's own race suite separately PASS2.026s. Final nonsecret results are
+`full-v6-test.log`, `full-v6-race.log`, `helper-v6-test.log`,
+`helper-v6-race.log`, `helper-v6-vet.log`, `helper-v6-modules.log`,
+`vet-v6-final.log`, `modules-v6-final.log`, `docs-v6-final.log`,
+`deployment-v6-final.log`, `ephemeral-v6-final.log` and `overlay-v6-final.yaml`
+in the sibling evidence directory. Product commit
+`3f18293414dcebe1f955227e21b678476fe10ff6` is the V6 freeze; subsequent edits
+are documentation only. `production-v6.sha256` binds all125 Docker build-input
+files (`api/`, `internal/`, `cmd/`, go.mod/go.sum/Dockerfile, tests excluded),
+and its HEAD check passes. Build uses Go1.27.5, CGO0 and no local replace/tag.
 
 ## Implementation-worker verification
 
@@ -150,6 +165,7 @@ go test -mod=readonly -race ./internal/grant \
   -run '^TestReference|^TestUserAuthorizationScopeAndPolicy$|^TestLookupResourcesAndLearnerAuthz$' \
   -count=1 -v
 go test -mod=readonly ./...
+go test -mod=readonly -race ./...
 go vet -mod=readonly ./...
 go mod verify
 (cd scripts/replica-members-src && go test -mod=readonly ./... && go vet -mod=readonly ./...)
@@ -264,6 +280,24 @@ changes. The new source requires its own pre-change witness and provenance;
 an old Floci admission snapshot cannot substitute for it. No Grant application
 receives S3 credentials.
 
+Floci Stage A ended with actual V6 image config ID
+`a29df9e9dc9d2d1dc42b9d09fb2a5e95b9aa3888d4f0fe760a619edb256d8921`,
+all125 source hashes matching V6, both Grant clients passing allow/deny,
+PATCH revoke/restore and empty raw batch200 with results[]. Euler verified both
+owned Floci namespaces absent, its seven global RBAC objects removed, Chaos
+recovered/empty before deletion, shared26 CRDs byte-identical in UID/RV/spec/
+storedVersions, and old witness/watch stopped. No Floci seal/DR was qualified.
+
+The fresh Versity namespace `grant-ref-versity-a23fccbb` uses official v1.12.0
+ARM64 manifest `64d410b6b0926a2ed38d4a8ab370ef2b66fb0563f9fa6ef06402b8708a302f49`
+with emptyDir POSIX storage/internal IAM. Euler reports official native ProbeCAS
+PASS and a separate USER reader's real SDK HEAD/GET/LIST success plus
+PUT/DELETE403 AccessDenied, with canonical policy readback. These initial IAM
+checks cover the CAS diagnostic prefix only. The actual source-prefix policy
+must be scoped using the official binding and validated before Verify; fresh
+source genesis and later seal/fencing/Service/ACK-retention evidence remain
+separate. A PASS here is not yet generation DR, cloud parity or other providers.
+
 The [published .37 baseline](rhiza-v0.37.0-local-validation.md) remains historical
 evidence; its full suite/CI does not qualify this candidate. Parent-owned baseline
 CI49351579968 and contract49351580233 were green at5d03284, not this new feature.
@@ -273,7 +307,11 @@ or schema migration for existing user data is introduced.
 Nonsecret local evidence is retained outside Git in sibling
 `evidence/reference-stage-a-3d9c1d20/` (module origin, validated archive inventory,
 V1..V4 build/core manifests, normal/race/failure logs and validation results).
-The owner export is copied only into this Grant-owned location. Temporary test
-credentials/stores/peer processes are testing-owned and cleaned. Extracted source
-and local build artifacts remain until Stage A consumers finish; later cleanup
-must preserve retained logs and the original owner artifact.
+The owner export was copied only into this Grant-owned location. Temporary test
+credentials/stores/peer processes are testing-owned and cleaned. After review
+and public-module verification, the unused extracted source and temporary Darwin
+binary were removed and absence verified; exact inventories/hashes and all
+retained logs remain. The original owner archive was not removed and its SHA256
+still matches2c99f077…6252. Shared Go cache, worktrees and Euler's independent
+runtime/images/helpers were not pruned. See external analysis-artifact-cleanup.txt
+and original-archive-after-cleanup.sha256; full test execution sessions exited.
