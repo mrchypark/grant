@@ -128,7 +128,7 @@ files are committed. Preserve failed-run evidence separately from passing logs.
 | Deployment render, doc/schema inventory, ephemeral static checks | PASS; no cluster mutation |
 | Shell syntax and shellcheck for changed verification script | PASS |
 | Explicit direct 3-voter + passive learner against Kiri Floci | PASS on corrected final fixture; host processes, not voter Pods |
-| Full all-package race suite | Earlier run predates final fixture corrections; do not treat as final qualification |
+| Full all-package race suite | FAIL on the initial direct-HA filesystem fixture (`multi-node clusters require explicit shared object storage`); no data-race warning. Fixture subsequently fixed and actual S3 run + final targeted race passed. Full race was not rerun on final fixture; not final qualification |
 
 Final source changes do not include a canonical SQL schema change. No existing
 user data or live deployment was changed. The implementation worker started no
