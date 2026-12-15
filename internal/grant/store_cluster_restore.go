@@ -337,7 +337,7 @@ func (s *Store) restoreCanonicalAtomic(ctx context.Context, snap StoreSnapshot, 
 	return nil
 }
 func schemaTableOrder() []string {
-	return append(schemaTables(schemaSQL), schemaTables(grpcSchemaV7SQL)...)
+	return append(schemaTables(schemaSQL), schemaTables(grpcSchemaV7SQL+"\n"+delegationDDL)...)
 }
 func reserveRestoreDirectory(cfg Config, raw []byte) error {
 	dir := cfg.Database.DataDir

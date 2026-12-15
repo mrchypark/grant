@@ -40,7 +40,7 @@ type StoreSnapshot struct {
 }
 
 func applicationTables() []string {
-	names := append(legacyApplicationTables(), schemaTables(grpcSchemaV7SQL)...)
+	names := append(legacyApplicationTables(), schemaTables(grpcSchemaV7SQL+"\n"+delegationDDL)...)
 	sort.Strings(names)
 	return names
 }
@@ -203,17 +203,21 @@ func ReadStoreSnapshot(path string) (StoreSnapshot, error) {
 	return s, ValidateStoreSnapshot(s)
 }
 func snapshotHasPEPPolicy(digest string) bool {
-	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV6()
+	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV7() || digest == legacySchemaDigestV6()
 }
 
 func ValidateStoreSnapshot(s StoreSnapshot) error {
 	current := s.SchemaDigest == canonicalSchemaDigest()
-	if s.Version != 1 || (!current && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
+	v7 := s.SchemaDigest == legacySchemaDigestV7()
+	if s.Version != 1 || (!current && !v7 && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
 		return fmt.Errorf("snapshot schema mismatch")
 	}
 	expected := legacyApplicationTables()
 	if current {
 		expected = applicationTables()
+	} else if v7 {
+		expected = append(expected, schemaTables(grpcSchemaV7SQL)...)
+		sort.Strings(expected)
 	}
 	hasPEPPolicy := snapshotHasPEPPolicy(s.SchemaDigest)
 	if len(s.Tables) != len(expected) {
@@ -258,7 +262,7 @@ func ValidateStoreSnapshot(s StoreSnapshot) error {
 	if e != nil || d != s.Digest {
 		return fmt.Errorf("snapshot digest mismatch")
 	}
-	if current {
+	if current || v7 {
 		return validateGRPCSnapshot(s.Tables)
 	}
 	if s.SchemaDigest == legacySchemaDigestV3() {
@@ -302,7 +306,7 @@ func verifyRestoredSnapshotTables(source, restored StoreSnapshot) error {
 		}
 		original, ok := byName[t.Name]
 		if !ok {
-			if columns := grpcSnapshotColumns(t.Name); source.SchemaDigest == canonicalSchemaDigest() ||
+			if columns := postLegacyColumns(t.Name); source.SchemaDigest == canonicalSchemaDigest() ||
 				columns == nil || !slices.Equal(t.Columns, columns) || t.Count != 0 || len(t.Rows) != 0 {
 				return fmt.Errorf("unexpected restored table: %s", t.Name)
 			}
@@ -323,8 +327,12 @@ func verifyRestoredSnapshotTables(source, restored StoreSnapshot) error {
 	return nil
 }
 
-func grpcSnapshotColumns(table string) []string {
+func postLegacyColumns(table string) []string {
 	switch table {
+	case "delegation_clients":
+		return strings.Fields("id issuer client_id organization_id application_id provider_id audience revoked")
+	case "task_delegations":
+		return strings.Fields("id registration_id user_id organization_id grant_id permissions expires_at revoked")
 	case "provider_grpc_capability_sets":
 		return []string{"provider_id", "generation", "catalog_digest", "canonical_json", "created_at"}
 	case "provider_grpc_capability_active":
@@ -338,7 +346,7 @@ func validateGRPCSnapshot(tables []SnapshotTable) error {
 	byName := make(map[string]SnapshotTable, len(tables))
 	for _, t := range tables {
 		byName[t.Name] = t
-		if columns := grpcSnapshotColumns(t.Name); columns != nil && !slices.Equal(t.Columns, columns) {
+		if columns := postLegacyColumns(t.Name); columns != nil && !slices.Equal(t.Columns, columns) {
 			return fmt.Errorf("snapshot gRPC columns mismatch: %s", t.Name)
 		}
 	}
