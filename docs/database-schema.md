@@ -539,3 +539,6 @@ eligibility behavior. No physical schema migration or rewrite of existing IDs is
 - `delegation_clients`: master가 신뢰한 issuer의 전용 client_id를 조직·앱·provider·audience에 고정한다. id는 서버 생성 불변 등록 식별자다. (issuer,client_id,provider_id) unique 및 철회 tombstone으로 삭제한 ID 재사용을 막는다. 앱 삭제 시 등록도 철회한다.
 - `task_delegations`: id는 임의 참조이며 bearer가 아니다. registration_id → delegation_clients.id, grant_id → application_grants.id, user_id와 organization_id는 원사용자와 조직을 결합한다. permissions는 정확한 action/resource 객체 배열(JSON), expires_at은 Unix 초다. revoked=1은 비가역이다. 동의 철회 또는 동의 action 행 삭제 시 해당 동의의 작업 전체를 무효화한다. 전체교체로 같은 action을 다시 넣어도 과거 위임을 복구하지 않는다.
 - 기존 앱 허용 목록·명시적 동의·RBAC를 실행 시 다시 조회한다. 참조만으로 권한이 생기지 않도록 독립 권한 복사본 대신 현재 관계와 교집합을 사용한다. 과거 백업 복원은 이후 철회를 되돌릴 수 있으므로 위임을 끄고 등록·철회를 재검토한다.
+
+Grant v0.13.3의 V7 백업은 기존 gRPC 카탈로그와 PEP 정책을 그대로 검증하고 복원한다.
+V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어야 한다.

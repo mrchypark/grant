@@ -74,14 +74,14 @@ func TestPEPIdentitySnapshotCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	if snapshot.SchemaDigest != canonicalSchemaDigest() || snapshot.SchemaDigest == legacySchemaDigestV4() {
-		t.Fatal("export does not identify the v7 schema")
+		t.Fatal("export does not identify the v8 schema")
 	}
 	for _, table := range snapshot.Tables {
 		if table.Name == "applications" && table.Count != 0 {
 			t.Fatal("PEP snapshot unexpectedly requires an application")
 		}
 	}
-	for _, version := range []struct{ name, digest string }{{"v7", canonicalSchemaDigest()}, {"v6", legacySchemaDigestV6()}, {"v5", legacySchemaDigestV5()}, {"v4", legacySchemaDigestV4()}} {
+	for _, version := range []struct{ name, digest string }{{"v8", canonicalSchemaDigest()}, {"v7", legacySchemaDigestV7()}, {"v6", legacySchemaDigestV6()}, {"v5", legacySchemaDigestV5()}, {"v4", legacySchemaDigestV4()}} {
 		t.Run(version.name, func(t *testing.T) {
 			compatible := pepSnapshotFixtureVersion(t, snapshot, version.digest)
 			cfg := Config{Database: DatabaseConfig{DataDir: filepath.Join(root, version.name)}}
@@ -110,7 +110,7 @@ func TestPEPIdentitySnapshotCompatibility(t *testing.T) {
 			}
 		})
 	}
-	for _, digest := range []string{canonicalSchemaDigest(), legacySchemaDigestV6(), legacySchemaDigestV5(), legacySchemaDigestV4(), legacySchemaDigestV3()} {
+	for _, digest := range []string{canonicalSchemaDigest(), legacySchemaDigestV7(), legacySchemaDigestV6(), legacySchemaDigestV5(), legacySchemaDigestV4(), legacySchemaDigestV3()} {
 		for _, name := range []string{"provider_pep_clients", "provider_pep_client_receipts"} {
 			malformed := pepSnapshotFixtureVersion(t, snapshot, digest)
 			for i := range malformed.Tables {

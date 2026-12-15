@@ -14,9 +14,10 @@ func pepSnapshotFixtureVersion(t *testing.T, source StoreSnapshot, digest string
 	out.SchemaDigest = digest
 	out.Tables = make([]SnapshotTable, 0, len(source.Tables))
 	for _, original := range source.Tables {
-		if digest != canonicalSchemaDigest() && postLegacyColumns(original.Name) != nil {
+		if digest != canonicalSchemaDigest() && postLegacyColumns(original.Name) != nil &&
+			(digest != legacySchemaDigestV7() || original.Name == "delegation_clients" || original.Name == "task_delegations") {
 			if original.Count != 0 || len(original.Rows) != 0 {
-				t.Fatal("legacy fixture would drop gRPC authority")
+				t.Fatal("legacy fixture would drop authority data")
 			}
 			continue
 		}

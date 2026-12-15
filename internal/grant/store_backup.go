@@ -203,17 +203,21 @@ func ReadStoreSnapshot(path string) (StoreSnapshot, error) {
 	return s, ValidateStoreSnapshot(s)
 }
 func snapshotHasPEPPolicy(digest string) bool {
-	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV6()
+	return digest == canonicalSchemaDigest() || digest == legacySchemaDigestV7() || digest == legacySchemaDigestV6()
 }
 
 func ValidateStoreSnapshot(s StoreSnapshot) error {
 	current := s.SchemaDigest == canonicalSchemaDigest()
-	if s.Version != 1 || (!current && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
+	v7 := s.SchemaDigest == legacySchemaDigestV7()
+	if s.Version != 1 || (!current && !v7 && s.SchemaDigest != legacySchemaDigestV6() && s.SchemaDigest != legacySchemaDigestV5() && s.SchemaDigest != legacySchemaDigestV4() && s.SchemaDigest != legacySchemaDigestV3()) {
 		return fmt.Errorf("snapshot schema mismatch")
 	}
 	expected := legacyApplicationTables()
 	if current {
 		expected = applicationTables()
+	} else if v7 {
+		expected = append(expected, schemaTables(grpcSchemaV7SQL)...)
+		sort.Strings(expected)
 	}
 	hasPEPPolicy := snapshotHasPEPPolicy(s.SchemaDigest)
 	if len(s.Tables) != len(expected) {
@@ -258,7 +262,7 @@ func ValidateStoreSnapshot(s StoreSnapshot) error {
 	if e != nil || d != s.Digest {
 		return fmt.Errorf("snapshot digest mismatch")
 	}
-	if current {
+	if current || v7 {
 		return validateGRPCSnapshot(s.Tables)
 	}
 	if s.SchemaDigest == legacySchemaDigestV3() {
