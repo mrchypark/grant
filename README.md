@@ -2,7 +2,9 @@
 
 [Task delegation v0.14.0](docs/task-delegation.md) — optional RFC 7662 service authorization.
 
-`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 1.27.4 서비스다. 저장소는 Rhiza v0.27.6의 native Go API를 사용하며 cgo를 사용하지 않는다. 로그인과 외부 identity 확인은 Goauthy / 표준 OIDC(JWKS·Introspection) / 범용 `external-check` 또는 Trusted Gateway가 담당한다.
+`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 1.27.5 서비스다. 저장소는 Rhiza v0.39.1의 native Go API를 사용하며 cgo를 사용하지 않는다. 로그인과 외부 identity 확인은 Goauthy / 표준 OIDC(JWKS·Introspection) / 범용 `external-check` 또는 Trusted Gateway가 담당한다.
+
+> **Grant v0.15.0은 새 클러스터 전용:** 기존 데이터는 보존하고 새 클러스터·피어 신원, 빈 데이터 디렉터리, 미사용 아카이브 경로로 시작한다. 기존 물리 저장소·WAL·아카이브 재사용, 버전이 다른 피어 혼용, 롤링 업그레이드는 지원하지 않는다. 버전 간 마이그레이션은 검증하지 않았다.
 
 For one retained-PVC Local instance with application-owned Open/Close init, see
 [the standalone guide](docs/single-node.md). The overlay targets the forthcoming

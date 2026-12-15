@@ -2,12 +2,23 @@
 
 Grant's Rhiza database is not file-compatible with Hiqlite. Rauthy remains a separate identity system with its existing backup/lifecycle controls. The old Grant/Rauthy encrypted backup-pair procedures are retained in [history/hiqlite/backup-restore.md](history/hiqlite/backup-restore.md) for recovering a legacy source; do not run the Hiqlite restore wrapper around the Go executable.
 
-Current source selects Rhiza v0.27.6. The v0.9.1 / v0.23.0 qualification
+Current source selects Rhiza v0.39.1. The v0.9.1 / v0.23.0 qualification
 below is historical and does not by itself qualify the current runtime.
 The current deployment is greenfield: start with a new, empty data directory and
 an independent archive or object-store namespace. Migration and reuse of data or
 archives from earlier installations are not supported or qualified. Recovery of
 the current deployment requires a complete archive compatible with its runtime.
+
+## Grant recovery acceptance
+
+Before routing traffic, verify restored business data with strong reads. Write a
+test grant, read it back, confirm allow, then revoke it and confirm a new check
+denies the same subject, action and resource. If the required quorum or read
+fence is unavailable, authorization must fail closed. Without write quorum,
+writes must not report success. A failed response does not prove non-application.
+
+Rhiza owns generation seal verification. Grant checks business behavior without
+a seal helper or seal verification token. Neither check proves the other.
 
 ## Grant v0.9.1 / Rhiza v0.23.0 qualification
 
