@@ -27,6 +27,7 @@ func appResponse(v grant.ApplicationRead, e error) (any, error) {
 	return applicationResponse{v.Application, v.RedirectURI}, e
 }
 func (s *Server) routes() {
+ s.delegationRoutes()
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

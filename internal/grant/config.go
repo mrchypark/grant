@@ -54,10 +54,11 @@ type DatabaseConfig struct {
 	RemoteAPISecret, RuntimeBindAddr, OperatorBindAddr, ReadFenceKey                                                   string
 }
 type Config struct {
-	Server   ServerConfig
-	Security SecurityConfig
-	Auth     AuthConfig
-	Database DatabaseConfig
+	Delegation *DelegationConfig
+	Server     ServerConfig
+	Security   SecurityConfig
+	Auth       AuthConfig
+	Database   DatabaseConfig
 }
 
 type configuredMember struct {
@@ -207,6 +208,9 @@ func ConfigFromEnv() (Config, error) {
 	case ReadLocal, ReadStrong, ReadPreferStrong:
 	default:
 		return c, fmt.Errorf("invalid read consistency")
+	}
+	if err := loadDelegationConfig(&c); err != nil {
+		return c, err
 	}
 	if err := loadDatabaseConfig(&c); err != nil {
 		return c, err

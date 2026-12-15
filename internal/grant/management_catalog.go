@@ -127,6 +127,8 @@ var managementRoutes = []ManagementRoute{
 	{Method: "POST", Path: "/api/v1/orgs/{organizationId}/providers/{providerId}/actions", ActionCode: "custom.actions.create"},
 	{Method: "PATCH", Path: "/api/v1/orgs/{organizationId}/providers/{providerId}/actions/{actionId}", ActionCode: "custom.actions.update"},
 	{Method: "DELETE", Path: "/api/v1/orgs/{organizationId}/providers/{providerId}/actions/{actionId}", ActionCode: "custom.actions.delete"},
+	{Method: "POST", Path: "/api/v1/orgs/{organizationId}/delegations", ActionCode: "applications.delegations.create"},
+	{Method: "DELETE", Path: "/api/v1/orgs/{organizationId}/delegations/{delegationId}", ActionCode: "applications.delegations.revoke"},
 }
 
 // ManagementRoutes returns a copy of the complete sorted registry of

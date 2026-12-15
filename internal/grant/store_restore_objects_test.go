@@ -191,8 +191,8 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("archive cold recovery source snapshot: %v", safeRestoreError("verify_export", err))
 			}
-			if len(beforeClose.Tables) != 31 {
-				t.Fatalf("archive cold recovery source has %d canonical tables, want 31", len(beforeClose.Tables))
+			if len(beforeClose.Tables) != 33 {
+				t.Fatalf("archive cold recovery source has %d canonical tables, want 33", len(beforeClose.Tables))
 			}
 			// Clean Close publishes the archive. This does not qualify crash
 			// recovery or preservation of unflushed async acknowledgements.
@@ -224,7 +224,7 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 				t.Fatal("archive cold recovery schema verification failed")
 			}
 			afterOpen, err := cold.ExportSnapshot(ctx)
-			if err != nil || len(afterOpen.Tables) != 31 || afterOpen.SchemaDigest != beforeClose.SchemaDigest {
+			if err != nil || len(afterOpen.Tables) != 33 || afterOpen.SchemaDigest != beforeClose.SchemaDigest {
 				t.Fatal("archive cold recovery canonical inventory changed")
 			}
 			for i, want := range beforeClose.Tables {
@@ -239,7 +239,7 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 				t.Fatalf("close recovered archive voter: %v", safeRestoreError("close", closeErr))
 			}
 			if evidence := os.Getenv("GRANT_SINGLE_VOTER_RESTORE_EVIDENCE"); evidence != "" {
-				if err := os.WriteFile(filepath.Join(evidence, image.name+"-archive-cold-dr.txt"), []byte("PASS: clean-close archive cold recovery through ordinary OpenStore; 31 canonical tables/counts/columns/digests preserved; async unchanged; no crash/unflushed-ACK guarantee\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(evidence, image.name+"-archive-cold-dr.txt"), []byte("PASS: clean-close archive cold recovery through ordinary OpenStore; 33 canonical tables/counts/columns/digests preserved; async unchanged; no crash/unflushed-ACK guarantee\n"), 0600); err != nil {
 					t.Fatal("cannot preserve archive cold recovery evidence")
 				}
 			}

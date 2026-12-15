@@ -25,6 +25,9 @@ var pepPolicySchemaV6SQL string
 //go:embed store_schema_grpc_v7.sql
 var grpcSchemaV7SQL string
 
+//go:embed store_schema_delegation.sql
+var delegationDDL string
+
 const pepIdentityMigrationSQL = `ALTER TABLE provider_pep_clients RENAME TO provider_pep_clients_application_v1;
 ALTER TABLE provider_pep_client_receipts RENAME TO provider_pep_client_receipts_application_v1;
 CREATE TABLE provider_pep_clients (
@@ -54,7 +57,7 @@ DROP TABLE provider_pep_client_receipts_application_v1;
 CREATE INDEX idx_provider_pep_clients_provider_lifecycle ON provider_pep_clients (provider_id, lifecycle, valid_until);`
 
 func canonicalSchemaDigest() string {
-	return digestBytes([]byte(schemaSQL + indexesSQL + goauthySchemaV4SQL + pepIdentityMigrationSQL + pepPolicySchemaV6SQL + grpcSchemaV7SQL))
+	return digestBytes([]byte(schemaSQL + indexesSQL + goauthySchemaV4SQL + pepIdentityMigrationSQL + pepPolicySchemaV6SQL + grpcSchemaV7SQL + delegationDDL))
 }
 
 func legacySchemaDigestV6() string {
@@ -107,6 +110,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 		grpcStatements = append(grpcStatements, Statement{SQL: q})
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant gRPC capability catalogs", Statements: grpcStatements})
+	var tasks []Statement
+	for _, q := range strings.Split(strings.TrimSpace(delegationDDL), "\n\n") {
+		tasks = append(tasks, Statement{SQL: q})
+	}
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant task delegations", Statements: tasks})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) }); err != nil {

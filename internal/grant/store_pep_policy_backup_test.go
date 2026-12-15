@@ -14,7 +14,7 @@ func pepSnapshotFixtureVersion(t *testing.T, source StoreSnapshot, digest string
 	out.SchemaDigest = digest
 	out.Tables = make([]SnapshotTable, 0, len(source.Tables))
 	for _, original := range source.Tables {
-		if digest != canonicalSchemaDigest() && grpcSnapshotColumns(original.Name) != nil {
+		if digest != canonicalSchemaDigest() && postLegacyColumns(original.Name) != nil {
 			if original.Count != 0 || len(original.Rows) != 0 {
 				t.Fatal("legacy fixture would drop gRPC authority")
 			}

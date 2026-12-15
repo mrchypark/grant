@@ -1,9 +1,11 @@
+DELETE /api/v1/admin/delegation-clients/{registrationId}
 DELETE /api/v1/admin/providers/{providerId}/actions/{actionId}
 DELETE /api/v1/orgs/{organizationId}/app-grants/{grantId}
 DELETE /api/v1/orgs/{organizationId}/apps/{applicationId}
 DELETE /api/v1/orgs/{organizationId}/apps/{applicationId}/actions/{actionId}
 DELETE /api/v1/orgs/{organizationId}/apps/{applicationId}/consent
 DELETE /api/v1/orgs/{organizationId}/bindings/{bindingId}
+DELETE /api/v1/orgs/{organizationId}/delegations/{delegationId}
 DELETE /api/v1/orgs/{organizationId}/groups/{groupId}
 DELETE /api/v1/orgs/{organizationId}/groups/{groupId}/members/{userId}
 DELETE /api/v1/orgs/{organizationId}/members/{userId}
@@ -51,6 +53,7 @@ PATCH /api/v1/orgs/{organizationId}/groups/{groupId}
 PATCH /api/v1/orgs/{organizationId}/providers/{providerId}/actions/{actionId}
 PATCH /api/v1/orgs/{organizationId}/roles/{roleId}
 POST /api/v1/admin/bootstrap/owner
+POST /api/v1/admin/delegation-clients
 POST /api/v1/admin/identity-links/goauthy
 POST /api/v1/admin/orgs
 POST /api/v1/admin/providers
@@ -71,13 +74,15 @@ POST /api/v1/orgs/{organizationId}/agreements
 POST /api/v1/orgs/{organizationId}/apps
 POST /api/v1/orgs/{organizationId}/bindings
 POST /api/v1/orgs/{organizationId}/deactivate
+POST /api/v1/orgs/{organizationId}/delegations
 POST /api/v1/orgs/{organizationId}/groups
+POST /api/v1/orgs/{organizationId}/providers/{providerId}/actions
 POST /api/v1/orgs/{organizationId}/reactivate
 POST /api/v1/orgs/{organizationId}/roles
-POST /api/v1/orgs/{organizationId}/providers/{providerId}/actions
 POST /api/v2/grpc-capabilities/decide
 POST /api/v2/http-capabilities/decide
 POST /api/v2/providers/{providerId}/authz/batch-check
+POST /api/v2/providers/{providerId}/authz/delegated-check
 POST /api/v2/providers/{providerId}/authz/filter
 POST /ops/backups
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/actions/{actionId}
