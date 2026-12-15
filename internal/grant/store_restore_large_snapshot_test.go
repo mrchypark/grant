@@ -60,8 +60,8 @@ func largeRestoreCurrentSource(t *testing.T, ctx context.Context) StoreSnapshot 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stage.Capabilities) != 77 {
-		t.Fatalf("release fixture requires official 77 capabilities, got %d", len(stage.Capabilities))
+	if len(stage.Capabilities) != 79 {
+		t.Fatalf("release fixture requires official 79 capabilities, got %d", len(stage.Capabilities))
 	}
 	actionTable := table("actions")
 	addAction := func(id, code, name string, description any, grantable int64) {
@@ -153,14 +153,14 @@ func largeRestoreCurrentSource(t *testing.T, ctx context.Context) StoreSnapshot 
 		t.Fatal(err)
 	}
 	secondJSON := addCatalog(second)
-	if len(second.Capabilities) < 77 || len(catalogTable.Rows) != 2 ||
+	if len(second.Capabilities) < 79 || len(catalogTable.Rows) != 2 ||
 		len(secondJSON) < 50000 || max(len(first), len(secondJSON)) < 66099 ||
 		len(jsonBytes(catalogTable.Rows)) < 116201 || len(jsonBytes(actionTable.Rows)) < 31651 {
 		t.Fatalf("synthetic size/count requirements unmet: secondCapabilities=%d catalogs=%d firstBytes=%d secondBytes=%d catalogsRowsBytes=%d actionsRowsBytes=%d",
 			len(second.Capabilities), len(catalogTable.Rows), len(first), len(secondJSON), len(jsonBytes(catalogTable.Rows)), len(jsonBytes(actionTable.Rows)))
 	}
-	if snap.SchemaDigest != canonicalSchemaDigest() || len(snap.Tables) != 31 {
-		t.Fatalf("expected current schema with 31 canonical tables, got %d", len(snap.Tables))
+	if snap.SchemaDigest != canonicalSchemaDigest() || len(snap.Tables) != 33 {
+		t.Fatalf("expected current schema with 33 canonical tables, got %d", len(snap.Tables))
 	}
 	for i := range snap.Tables {
 		snap.Tables[i].Count = int64(len(snap.Tables[i].Rows))

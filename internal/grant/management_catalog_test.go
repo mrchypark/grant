@@ -371,11 +371,11 @@ func TestManagementLifecycleContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stage.Capabilities) != 77 {
-		t.Fatalf("management capabilities = %d, want 77", len(stage.Capabilities))
+	if len(stage.Capabilities) != 79 {
+		t.Fatalf("management capabilities = %d, want 79", len(stage.Capabilities))
 	}
-	if len(actions) != 77 {
-		t.Fatalf("actions = %d, want 77", len(actions))
+	if len(actions) != 79 {
+		t.Fatalf("actions = %d, want 79", len(actions))
 	}
 	seen := map[string]bool{}
 	for _, a := range actions {

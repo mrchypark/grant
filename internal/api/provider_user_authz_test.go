@@ -99,6 +99,9 @@ func TestProviderUserAuthorizationHTTPBoundary(t *testing.T) {
 }
 
 func TestProviderUserAuthorizationHTTPRealReplica(t *testing.T) {
+	runProviderReplica(t, nil)
+}
+func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *grant.Store, grant.Config, *grant.Store)) {
 	ctx := context.Background()
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -191,6 +194,10 @@ func TestProviderUserAuthorizationHTTPRealReplica(t *testing.T) {
 		}
 	})
 	learner := grant.NewService(lc, replica)
+	if exercise != nil {
+		exercise(t, cfg, voter, lc, replica)
+		return
+	}
 	server := httptest.NewServer(New(learner, true))
 	t.Cleanup(server.Close)
 	request := func(path, payload, key, token, org string, want int) map[string]json.RawMessage {
