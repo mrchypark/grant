@@ -48,6 +48,8 @@ func TestServiceLocalArchiveTotalLoss(t *testing.T) {
 	}
 	s := open()
 	ownershipMember(t, ctx, s, "next")
+	ownershipMember(t, ctx, s, "revoked")
+	ownershipMember(t, ctx, s, "fresh")
 	if _, err := s.CreateRoleAuthorized(ctx, "owner", "owner", CreateRoleInput{ID: "reader", Code: "reader", Name: "Reader"}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +59,29 @@ func TestServiceLocalArchiveTotalLoss(t *testing.T) {
 	if _, err := s.CreateRoleBindingAuthorized(ctx, "owner", "owner", CreateRoleBindingInput{ID: "recovery-reader", SubjectType: "user", SubjectID: "owner", SubjectOrganizationID: "owner", ProviderID: "grant", ResourceType: "organization", ResourceID: "owner", RoleID: "reader", State: "active"}); err != nil {
 		t.Fatal(err)
 	}
+	bindReader := func(actor, user string) {
+		t.Helper()
+		if _, err := s.CreateRoleBindingAuthorized(ctx, actor, "owner", CreateRoleBindingInput{
+			ID: "reader-" + user, SubjectType: "user", SubjectID: user, SubjectOrganizationID: "owner",
+			ProviderID: "grant", ResourceType: "organization", ResourceID: "owner", RoleID: "reader", State: "active",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkReader := func(user string, allowed bool) {
+		t.Helper()
+		decision, err := s.CheckAuthorization(ctx, AuthorizationSubject{SubjectType: "user", ID: user, OrganizationID: "owner"}, "organization.profile.read", AuthorizationResource{ProviderID: "grant", ResourceType: "organization", ID: "owner"}, ReadStrong)
+		if err != nil || decision.Allowed != allowed {
+			t.Fatalf("profile read for %s: want allowed=%t, got %+v, %v", user, allowed, decision, err)
+		}
+	}
+	bindReader("owner", "revoked")
+	checkReader("revoked", true)
+	if err := s.DeleteRoleBindingAuthorized(ctx, "owner", "owner", "reader-revoked"); err != nil {
+		t.Fatal(err)
+	}
+	checkReader("revoked", false)
+	checkReader("fresh", false)
 	before, err := s.GetOrganizationOwnerAuthorized(ctx, "owner", "owner")
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +92,7 @@ func TestServiceLocalArchiveTotalLoss(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
+		checkReader("revoked", false)
 		owner, err := s.GetOrganizationOwnerAuthorized(ctx, "next", "owner")
 		if err != nil || owner.OwnerUserID != "next" || owner.ETag != transferred.ETag {
 			t.Fatalf("ownership/revision changed: %+v, %v", owner, err)
@@ -98,6 +124,11 @@ func TestServiceLocalArchiveTotalLoss(t *testing.T) {
 		}
 		s = open()
 		check()
+		if id == "after-first-loss" {
+			checkReader("fresh", false)
+			bindReader("next", "fresh")
+		}
+		checkReader("fresh", true)
 		if id == "after-second-loss" {
 			if _, err := s.GetGroupAuthorized(ctx, "next", "owner", "after-first-loss", ReadStrong); err != nil {
 				t.Fatalf("post-recovery write lost: %v", err)
