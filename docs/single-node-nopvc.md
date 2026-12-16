@@ -1,7 +1,7 @@
 # Experimental single-node Local DR without PVC
 
-Current source selects Rhiza v0.39.1. The image and recovery evidence below are
-version-specific historical evidence, not qualification of a v0.39.1 Grant image.
+[go.mod](../go.mod) pins the current Rhiza version. The image and recovery evidence below are
+version-specific historical evidence, not qualification of the current Grant image.
 For a new release, run the independent S3, GCS and Azure recovery fixture against
 the release source and verify the published image separately before deployment.
 

@@ -1,6 +1,6 @@
 # Standalone Local Kubernetes
 
-Current source selects Rhiza v0.39.1 Local storage. The standalone overlay runs
+Standalone mode uses Rhiza Local storage (see [go.mod](../go.mod) for the version). The standalone overlay runs
 one Grant process and targets the v0.4.1 release candidate.
 It contains no Operator or HA membership. Do not combine it with the
 HA base or Operator overlay. Grant's `voter` role selects its writable API;

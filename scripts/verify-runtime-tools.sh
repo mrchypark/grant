@@ -4,6 +4,18 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 dockerfile=${1:-"$root/Dockerfile"}
 
+rhiza_module() (
+  cd "$1" || exit 1
+  GOWORK=off go list -mod=readonly -m github.com/mrchypark/rhiza
+)
+
+server_rhiza=$(rhiza_module "$root")
+tool_rhiza=$(rhiza_module "$root/scripts/replica-members-src")
+if [ "$server_rhiza" != "$tool_rhiza" ]; then
+  printf 'Rhiza module mismatch: grant=%s; replica-members=%s\n' "$server_rhiza" "$tool_rhiza" >&2
+  exit 1
+fi
+
 verify() {
   file=$1
   grep -F -- './cmd/grant' "$file" >/dev/null &&

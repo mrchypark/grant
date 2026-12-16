@@ -19,7 +19,7 @@ go run ./cmd/grant
 
 The command does not convert an existing Hiqlite store. Follow [backup-restore.md](backup-restore.md) before reusing existing authority data.
 
-This single-voter command is not the embedded Rhiza Operator configuration. The optional Operator overlay is a fresh, native three-voter logical cluster and rejects these `GRANT_*` storage aliases; see [rhiza-operator.md](rhiza-operator.md).
+This single-voter command is not the embedded Rhiza Operator configuration. The historical Operator overlay (excluded from default checks and not qualified for current Grant) is a fresh, native three-voter logical cluster and rejects these `GRANT_*` storage aliases; see [rhiza-operator.md](rhiza-operator.md).
 
 `sh scripts/verify-go-three-voter.sh` creates an isolated local Docker Versity Gateway container with its POSIX backend and three local Grant processes. It verifies S3 authentication, replicated writes, strong reads, quorum survival and restart with the original WAL. It then checks private Operator authentication, rejection of a same-ID empty-WAL replacement, a fresh learner's health/readiness and business gates, graceful restart during admission, certified promotion, and writes from the promoted voter. A separate fresh three-voter logical restore verifies admission readiness, occupied-target rejection and recovery. This fixture calls the native management API directly; it does not qualify Kubernetes Operator disaster recovery or production fencing. It never invokes kubectl. `KEEP_GRANT_FIXTURE=1` retains its own temporary logs for diagnosis; it never cleans unrelated containers or files.
 

@@ -1,6 +1,8 @@
-# Embedded Rhiza Operator
+# Embedded Rhiza Operator (historical reference only)
 
-`deploy/overlays/rhiza-operator` is an optional fresh-cluster deployment contract, not a live deployment command or an in-place upgrade for an existing v0.12 store. Current Grant source selects Rhiza v0.39.1; this legacy overlay remains unqualified with that runtime.
+`deploy/overlays/rhiza-operator` is retained at its original path for existing consumers, not a live deployment command or an in-place upgrade for an existing v0.12 store. Current Grant source selects Rhiza v0.39.2; this legacy overlay remains unqualified with that runtime.
+
+Default checks exclude this overlay. Keep existing installations pinned to their tested Grant and controller versions. Do not apply these CRDs or manifests to a current cluster. Preserve the old installation and use [logical backup and restore](backup-restore.md) into fresh storage, not a rolling upgrade. The instructions below describe the historical setup only.
 
 One Grant instance in native `Local` mode cannot use this recovery Operator.
 Upstream v0.21.2 enforces `voterCount >= 3` in both the
@@ -14,10 +16,10 @@ still three Grant instances. For the supported one-instance archive recovery pat
 see [the Local recovery verification](backup-restore.md#single-instance-local-archive-recovery).
 
 The optional controller image remains pinned to v0.19.0. Its compatibility with
-the v0.39.1 embedded runtime is **unverified**; this module upgrade does not qualify
+the v0.39.2 embedded runtime is **unverified**; this module upgrade does not qualify
 that controller/runtime combination or upgrade the deployed controller.
 
-The procedures below describe the historical overlay, not a qualified v0.39.1
+The procedures below describe the historical overlay, not a qualified v0.39.2
 recovery path. Rhiza verifies generation seals. Run the separate
 [Grant recovery checks](backup-restore.md#grant-recovery-acceptance) through
 normal application interfaces; do not provision seal credentials for them.
@@ -78,4 +80,4 @@ This intentionally remains blocked until a separately authorized fence authority
 
 The NetworkPolicy preserves the base public TCP 8080 Service/Ingress behavior, grants TCP 8101 only to the operator, and grants UDP 8100 between voters and upstream-created automatic learners (`rhiza.mrchypark.dev/automatic-learner`). That learner label is the exact upstream Pod label; it is not `app=grant,role=voter`. A manually provisioned learner needs an equivalent reviewed policy before it joins. The policy is additive with `private-runtime`; that overlay does not expose TCP 8101.
 
-Render-only verification is available with `sh scripts/verify-rhiza-deployment.sh`. It does not contact a cluster or read secrets.
+Render-only verification is available with `sh scripts/verify-rhiza-deployment.sh --legacy-operator`. It does not contact a cluster or read secrets.

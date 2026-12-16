@@ -19,7 +19,7 @@ on:
         default: ''
         type: string
       exposure_artifact_asset_id:
-        description: Optional Grant release asset ID for Exposure interop
+        description: Optional Grant asset ID for Linux amd64 Exposure Process + Native PDP
         required: false
         default: ''
         type: string
@@ -195,6 +195,18 @@ jobs:
       - name: Compile Grant and API tests
         run: go test -run '^$' ./internal/grant ./internal/api
 
+      - name: Verify direct three-voter passive learner
+        env:
+          GRANT_DIRECT_HA_CONTRACT: "1"
+          DOCKER_HOST: unix:///var/run/docker.sock
+        run: |
+          set -eu
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          go test -count=1 -v -run "^TestDirectThreeVoterPassiveLearner$" ./internal/grant >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q "^--- PASS: TestDirectThreeVoterPassiveLearner (" "$log"
+
       - name: Build Go executables
         run: CGO_ENABLED=0 go build ./cmd/...
 
@@ -240,20 +252,26 @@ jobs:
             | sha256sum --check | tee "$exposure_dir/evidence/binary-check.log"
           chmod +x "$exposure_dir/exposure"
 
-      - name: Verify optional Exposure process interop
+      - name: Verify optional Exposure Process and Native PDP interop
         if: ${{ inputs.exposure_artifact_asset_id != '' }}
         shell: bash
         env:
           GRANT_EXPOSURE_BINARY: ${{ steps.exposure-artifact.outputs.directory }}/exposure
           GRANT_EXPOSURE_BINARY_SHA256: ${{ inputs.exposure_binary_sha256 }}
           GRANT_EXPOSURE_INTEROP: '1'
+          GRANT_EXPOSURE_NATIVE_PDP_INTEROP: "1"
           TMPDIR: ${{ steps.exposure-artifact.outputs.directory }}/evidence/process-logs
           GRANT_EXPOSURE_EVIDENCE: ${{ steps.exposure-artifact.outputs.directory }}/evidence
         run: |
           set -euo pipefail
-          go test -run '^TestPrincipalExposureProcess$' -count=1 -v -timeout 2m ./internal/api \
-            2>&1 | tee "$GRANT_EXPOSURE_EVIDENCE/interop.log"
-          grep -Eq '^--- PASS: TestPrincipalExposureProcess \(' "$GRANT_EXPOSURE_EVIDENCE/interop.log"
+          for fixture in Process NativePDP; do
+            name="TestPrincipalExposure$fixture"
+            log="$GRANT_EXPOSURE_EVIDENCE/$fixture.log"
+            GRANT_EXPOSURE_EVIDENCE="$GRANT_EXPOSURE_EVIDENCE/$fixture" \
+              go test -mod=readonly -run "^${name}$" -count=1 -v -timeout 2m ./internal/api \
+              2>&1 | tee "$log"
+            grep -q "^--- PASS: $name (" "$log"
+          done
 
       - name: Preserve optional Exposure interop evidence
         if: ${{ always() && inputs.exposure_artifact_asset_id != '' }}
