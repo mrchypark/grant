@@ -77,3 +77,11 @@ GRANT_EXPOSURE_BINARY_SHA256=0be83b3fb1407a51657b2dc5f0356ed1471f3fdf642f2068628
 ```
 
 The test skips by default. It uses only loopback fixtures and covers USER and application authorization, role revocation, fence loss, upstream credential isolation, and zero requests to a configured HTTP fallback trap. It does not exercise the unary gRPC business capability RPCs or qualify a deployment.
+
+The optional `e2e-local` workflow requires a Linux amd64 ZIP with an executable named
+`exposure` at its root supporting both HTTP and native gRPC PDP. Supply the Grant
+release asset ID, archive and binary SHA-256 values and Exposure source commit.
+The Darwin artifact above is for local use only. With the asset selected, CI requires
+both fixtures to pass (not skip) against the same verified executable. The
+`exposure-interop-evidence` artifact separates Go output (`Process.log`,
+`NativePDP.log`) and retained child process failure logs (`Process/`, `NativePDP/`).

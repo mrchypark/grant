@@ -1,6 +1,6 @@
 # `internal/grant/` — Core Domain, Authorization, and Rhiza Store
 
-`internal/grant` implements Grant's authorization engine, external identity verification, lifecycle management, and replicated SQLite storage on top of `rhiza v0.39.1`.
+`internal/grant` implements Grant's authorization engine, external identity verification, lifecycle management, and replicated SQLite storage on top of Rhiza (version pinned in [go.mod](../../go.mod)).
 
 ## Key Areas
 

@@ -25,7 +25,8 @@
 | `verify-independent-environment.sh` | Disposable independent unit + S3/GCS/Azure process DR entry point: `sh scripts/verify-independent-environment.sh [all\|unit\|dr]`, default `all`. | POSIX sh, Git, Go; DR also needs local Docker. See [verification environment](../docs/verification-environment.md). No cluster access. |
 | `verify-independent-object-dr.sh` | All-three-provider clean-close process recovery and authority continuity. | Owned local Docker emulators, fake credentials, disposable data; retained evidence and verified cleanup. Called by the independent entry point. |
 | `verify-runtime-tools.sh` | Dockerfile의 런타임 도구와 서버 entrypoint 계약을 확인한다. `sh scripts/verify-runtime-tools.sh [DOCKERFILE]` | 임시 디렉터리, POSIX sh |
-| `verify-rhiza-deployment.sh` | 세 overlay의 Rhiza 배포 형태를 렌더링해 확인한다. `sh scripts/verify-rhiza-deployment.sh` | POSIX sh, kubectl |
+| `verify-rhiza-deployment.sh` | ephemeral, production, ied의 Rhiza 배포 형태를 렌더링해 확인한다. `sh scripts/verify-rhiza-deployment.sh` | POSIX sh, kubectl |
+| `verify-rhiza-deployment.sh --legacy-operator` | 기존 사용자 전용. v0.19.0 Operator만 별도 렌더링한다. 현재 SDK 호환성 검증은 아니다. | POSIX sh, kubectl |
 | `verify-go-cli-contract.sh` | cgo 없이 두 Go 실행 파일을 빌드하고 stdout 계약을 확인한다. `sh scripts/verify-go-cli-contract.sh` | POSIX sh, Go |
 | `verify-go-three-voter.sh` | 로컬 S3 호환 스토리지와 세 Grant 프로세스로 quorum, 복구, snapshot restore를 검증한다. `sh scripts/verify-go-three-voter.sh` | POSIX sh, 로컬 Unix Docker context, Go, curl, jq; 사용 중인 storage image는 스크립트에서 확인하고 `KEEP_GRANT_FIXTURE=1`을 선택할 수 있음 |
 | `verify-go-container.sh` | 빌드된 AMD64 이미지의 보안 설정과 HTTP smoke를 확인한다. `IMAGE_NAME=... sh scripts/verify-go-container.sh` | POSIX sh, 로컬 Docker, curl, jq |

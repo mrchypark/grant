@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"debug/elf"
 	"debug/macho"
 	"encoding/json"
 	"net"
@@ -25,14 +26,34 @@ func TestPrincipalExposureNativePDP(t *testing.T) {
 	if os.Getenv("GRANT_EXPOSURE_NATIVE_PDP_INTEROP") != "1" {
 		t.Skip("set GRANT_EXPOSURE_NATIVE_PDP_INTEROP=1 with the pinned native Exposure CI artifact")
 	}
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Fatal("native Exposure fixture requires darwin/arm64")
-	}
 	binary := os.Getenv("GRANT_EXPOSURE_BINARY")
 	if binary == "" {
 		t.Fatal("GRANT_EXPOSURE_BINARY is required when native interop is enabled")
 	}
 	binary = verifyPrincipalExposureBinary(t, binary)
+	verifyNativeExposurePlatform(t, binary)
+	runNativeExposureModes(t, binary)
+}
+
+func verifyNativeExposurePlatform(t *testing.T, binary string) {
+	t.Helper()
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		artifact, err := elf.Open(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := artifact.FileHeader
+		if err := artifact.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if header.Machine != elf.EM_X86_64 || header.Class != elf.ELFCLASS64 || header.Data != elf.ELFDATA2LSB {
+			t.Fatalf("expected Linux amd64 ELF, got %v/%v/%v", header.Machine, header.Class, header.Data)
+		}
+		return
+	}
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Fatal("native Exposure fixture requires linux/amd64 or darwin/arm64")
+	}
 	artifact, err := macho.Open(binary)
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +65,10 @@ func TestPrincipalExposureNativePDP(t *testing.T) {
 	if cpu != macho.CpuArm64 {
 		t.Fatalf("Exposure artifact architecture is %v, want arm64", cpu)
 	}
+}
+
+func runNativeExposureModes(t *testing.T, binary string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	t.Cleanup(cancel)
 	for _, mode := range []string{"user", "application"} {
