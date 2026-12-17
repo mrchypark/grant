@@ -1,6 +1,6 @@
 # Embedded Rhiza Operator (historical reference only)
 
-`deploy/overlays/rhiza-operator` is retained at its original path for existing consumers, not a live deployment command or an in-place upgrade for an existing v0.12 store. Current Grant source selects Rhiza v0.39.2; this legacy overlay remains unqualified with that runtime.
+`deploy/overlays/rhiza-operator` is retained at its original path for existing consumers, not a live deployment command or an in-place upgrade for an existing v0.12 store. Current Grant source selects Rhiza v0.42.0; this legacy overlay remains unqualified with that runtime.
 
 Default checks exclude this overlay. Keep existing installations pinned to their tested Grant and controller versions. Do not apply these CRDs or manifests to a current cluster. Preserve the old installation and use [logical backup and restore](backup-restore.md) into fresh storage, not a rolling upgrade. The instructions below describe the historical setup only.
 
@@ -16,10 +16,10 @@ still three Grant instances. For the supported one-instance archive recovery pat
 see [the Local recovery verification](backup-restore.md#single-instance-local-archive-recovery).
 
 The optional controller image remains pinned to v0.19.0. Its compatibility with
-the v0.39.2 embedded runtime is **unverified**; this module upgrade does not qualify
+the v0.42.0 embedded runtime is **unverified**; this module upgrade does not qualify
 that controller/runtime combination or upgrade the deployed controller.
 
-The procedures below describe the historical overlay, not a qualified v0.39.2
+The procedures below describe the historical overlay, not a qualified v0.42.0
 recovery path. Rhiza verifies generation seals. Run the separate
 [Grant recovery checks](backup-restore.md#grant-recovery-acceptance) through
 normal application interfaces; do not provision seal credentials for them.
