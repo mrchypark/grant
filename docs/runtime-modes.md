@@ -1,12 +1,12 @@
 # Native Rhiza runtime modes
 
-Current source selects Rhiza v0.39.2 in both runtime and member helper and requires
-Go 1.27.5. The following qualification is historical and does not qualify v0.39.2.
+Current source selects Rhiza v0.42.0 in both runtime and member helper and requires
+Go 1.27.5. The following qualification is historical and does not qualify v0.42.0.
 Rhiza v0.27.4 added an optional HTTP service client; Grant continues to use its
 embedded API and does not adopt that client or its failover behavior. This source
 change does not qualify an image or establish automatic writer fencing.
 
-> **Grant v0.15.1 requires a fresh cluster.** Preserve old data.
+> **Grant v0.15.2 requires a fresh cluster.** Preserve old data.
 > Use new cluster and peer identities, empty data directories and an unused archive
 > prefix. Do not reuse physical storage, WAL or archives, mix peer versions or roll
 > out an upgrade in place. Cross-version migration is not qualified.
@@ -45,7 +45,7 @@ and consistent local schema reads; it reports `writeReady: false` because replic
 
 ## Configuration
 
-Current source selects Rhiza v0.39.2 and requires Go 1.27.5 or later.
+Current source selects Rhiza v0.42.0 and requires Go 1.27.5 or later.
 The supplier confirms a self-contained CGO-disabled Go SDK. Dependency verification
 does not establish old-state or archive compatibility: upgrade and rollback remain
 unqualified beyond the narrow historical synthetic Local result above. The v0.9.1
@@ -144,7 +144,7 @@ must be rehearsed before traffic cutover.
 
 ## Optional embedded Rhiza Operator
 
-The historical v0.19.0 controller is not qualified with Rhiza v0.39.2.
+The historical v0.19.0 controller is not qualified with Rhiza v0.42.0.
 Rhiza verifies generation seals; [Grant recovery acceptance](backup-restore.md#grant-recovery-acceptance)
 requires no seal helper or seal verification token.
 
@@ -152,7 +152,7 @@ requires no seal helper or seal verification token.
 
 ### Local authority PDP
 
-Grant still replicates the full database. The [Rhiza v0.39.2 managed partition learner](https://github.com/mrchypark/rhiza/blob/v0.39.2/examples/partition-learner/README.md) is a separate API, not a provider filter on this replica. Grant does not publish a partition projection. The new fixed-membership linearizable replica read does not by itself bind several authorization queries to one snapshot. Keep the Grant fence and per-result snapshot checks enabled.
+Grant still replicates the full database. The [Rhiza v0.42.0 managed partition learner](https://github.com/mrchypark/rhiza/blob/v0.42.0/examples/partition-learner/README.md) is a separate API, not a provider filter on this replica. Grant does not publish a partition projection. The new fixed-membership linearizable replica read does not by itself bind several authorization queries to one snapshot. Keep the Grant fence and per-result snapshot checks enabled.
 
 A learner can serve the HTTP capability catalog and decision APIs as a colocated PDP. In the Exposure/PocketBase arrangement, Exposure calls that local PDP and protects an unchanged backend. Grant v0.9.1 also serves the existing learner application-authorization check/batch/filter routes and the two provider-bound USER batch/filter routes introduced in v0.9.0; see [provider-user authorization](provider-user-authorization.md). `/healthz` and `/readyz` remain available. Master `/api/v1/authz/*` and administration remain blocked on learners; there is no central runtime control-plane exception. Management writes, bootstrap, identity creation, auth cache persistence, and the Rauthy proxy remain voter-only.
 
@@ -160,7 +160,7 @@ Each catalog or decision request first obtains a quorum-backed applied slot from
 
 For generic application-authorization reads, external identity verification occurs once before the learner's three-second fence/catch-up/retry budget. The complete local identity mapping, active user, configured active/ready application and organization context, and every membership, RBAC, application-admission and consent evaluation use one accepted Grant applied slot across the entire request. A slot change retries the whole local operation, without repeating external verification or returning partial decisions. This detects snapshot movement; it does not lock the database. IdP verification is not part of a distributed snapshot. Voters retain their legacy individual strong reads for application-authorization routes; provider-bound USER reads instead require the fenced snapshot on both voters and learners.
 
-The generic wire format and 1,000-item/2 MiB limits are unchanged. Application-authorization learners apply closed nested validation; provider-bound USER routes apply closed DTOs and duplicate-header rejection on both voters and learners. Filter accepts caller-supplied candidates and returns allowed IDs in input order; it provides no inventory, continuation token, authorized total, expiry lease or effect fence. Recheck protected operations after listing. See [the application HTTP contract](porting-go-http-contract.md#unreleased-learner-application-authorization) and [USER contract](provider-user-authorization.md) for headers, JSON and validation details. The current source selects Rhiza v0.39.2.
+The generic wire format and 1,000-item/2 MiB limits are unchanged. Application-authorization learners apply closed nested validation; provider-bound USER routes apply closed DTOs and duplicate-header rejection on both voters and learners. Filter accepts caller-supplied candidates and returns allowed IDs in input order; it provides no inventory, continuation token, authorized total, expiry lease or effect fence. Recheck protected operations after listing. See [the application HTTP contract](porting-go-http-contract.md#unreleased-learner-application-authorization) and [USER contract](provider-user-authorization.md) for headers, JSON and validation details. The current source selects Rhiza v0.42.0.
 
 Configured issuer, client, audience and scope checks remain trust boundaries. A different deployment issuer denotes a different qualified identity; Grant does not automatically alias subjects or merge accounts by email. This release adds no issuer-registration feature, OAuth-client provisioning or missing-account allow fallback. Existing local identity mapping is required; application readiness applies to application mode, not explicit provider-bound USER mode.
 
@@ -171,7 +171,7 @@ Configure voters with a private `GRANT_RUNTIME_BIND_ADDR`, a distinct write-capa
 Use `scripts/replica-members` with private stdin JSON containing `ClusterID` and native `Members` to derive the public member array. Its output omits voter tokens. Set that array and the sync credential in `GRANT_RHIZA_REPLICA_CONFIG_JSON`; use `GRANT_LOCAL_NODE_ROLE=learner`, unique local data directories/replica IDs, and the same fixed cluster and object-store configuration. Keep `GRANT_CLUSTER_MEMBERS` containing voter tokens only on voters. The helper is a local setup tool, not a network provisioning service.
 
 The image build includes `/usr/local/bin/replica-members`, built from its separate
-`scripts/replica-members-src` module pinned to Rhiza v0.39.2 like the runtime.
+`scripts/replica-members-src` module pinned to Rhiza v0.42.0 like the runtime.
 The supplier's [v0.19.0](https://github.com/mrchypark/rhiza/tree/v0.19.0) to
 [v0.23.0](https://github.com/mrchypark/rhiza/tree/v0.23.0) source comparison confirms
 unchanged key derivation without trimming, member conversion/URL fallback and
