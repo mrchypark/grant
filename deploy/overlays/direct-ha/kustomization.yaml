@@ -1,0 +1,49 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: grant-direct-ha
+resources:
+  - ../../k8s
+configMapGenerator:
+  - name: grant-direct-archive
+    envs: [archive.env.example]
+patches:
+  - patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: grant
+      $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: grant-config
+      data:
+        GRANT_CLUSTER_ID: null
+        GRANT_PEER_ADDR: null
+        GRANT_DATA_DIR: null
+        RHIZA_CLUSTER_ID: grant-direct-ha-v1
+        RHIZA_DATA_DIR: /var/lib/grant/rhiza
+        RHIZA_PEER_ADDR: 0.0.0.0:8100
+        RHIZA_BIND_ADDR: 127.0.0.1:8101
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: grant-voter
+      spec:
+        updateStrategy:
+          type: OnDelete
+        template:
+          spec:
+            containers:
+              - name: grant
+                env:
+                  - name: RHIZA_NODE_ID
+                    valueFrom: {fieldRef: {fieldPath: metadata.name}}
+                  - name: RHIZA_OBJSTORE_ARCHIVE_COMPRESSION
+                    valueFrom:
+                      configMapKeyRef: {name: grant-direct-archive, key: RHIZA_OBJSTORE_ARCHIVE_COMPRESSION}
+                  - name: RHIZA_OBJSTORE_ARCHIVE_INLINE
+                    valueFrom:
+                      configMapKeyRef: {name: grant-direct-archive, key: RHIZA_OBJSTORE_ARCHIVE_INLINE}

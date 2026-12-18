@@ -6,7 +6,7 @@ Rhiza v0.27.4 added an optional HTTP service client; Grant continues to use its
 embedded API and does not adopt that client or its failover behavior. This source
 change does not qualify an image or establish automatic writer fencing.
 
-> **Grant v0.15.2 requires a fresh cluster.** Preserve old data.
+> **Grant v0.15.3 requires a fresh cluster.** Preserve old data.
 > Use new cluster and peer identities, empty data directories and an unused archive
 > prefix. Do not reuse physical storage, WAL or archives, mix peer versions or roll
 > out an upgrade in place. Cross-version migration is not qualified.

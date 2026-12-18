@@ -30,8 +30,16 @@ case "$#:${1-}" in
     exit 0 ;;
   *) echo "usage: $0 [--legacy-operator]" >&2; exit 2 ;;
 esac
-for overlay in ephemeral production ied; do
+for overlay in direct-ha ephemeral production ied; do
   rendered=$(kubectl kustomize "$root/deploy/overlays/$overlay")
+  if [ "$overlay" = direct-ha ]; then
+    for key in RHIZA_OBJSTORE_ARCHIVE_COMPRESSION RHIZA_OBJSTORE_ARCHIVE_INLINE; do
+      printf "%s\n" "$rendered" | grep -q "^  $key: \"true\"$"
+      printf "%s\n" "$rendered" | grep -q "key: $key$"
+    done
+  elif printf "%s\n" "$rendered" | grep -q RHIZA_OBJSTORE_ARCHIVE_; then
+    echo "Unexpected archive opt-in: $overlay" >&2; exit 1
+  fi
   printf '%s\n' "$rendered" | grep -q 'protocol: UDP'
   printf '%s\n' "$rendered" | grep -q 'name: grant-rhiza-storage'
   printf '%s\n' "$rendered" | grep -q 'replicas: 3'

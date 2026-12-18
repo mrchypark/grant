@@ -322,6 +322,24 @@ func loadDatabaseConfig(c *Config) error {
 		return err
 	}
 	r := &d.Rhiza
+	// Use Rhiza's codec parser without importing server topology or defaults.
+	compression := os.Getenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION")
+	inline := os.Getenv("RHIZA_OBJSTORE_ARCHIVE_INLINE")
+	if compression != "" || inline != "" {
+		archive, err := rhiza.ConfigFromEnv()
+		if err != nil {
+			return fmt.Errorf("Rhiza archive environment: %w", err)
+		}
+		if compression != "" {
+			r.ObjStoreArchiveCompression = archive.ObjStoreArchiveCompression
+		}
+		if inline != "" {
+			r.ObjStoreArchiveInline = archive.ObjStoreArchiveInline
+		}
+	}
+	if r.ObjStoreArchiveInline && !r.ObjStoreArchiveCompression {
+		return fmt.Errorf("Rhiza inline archive requires archive compression")
+	}
 	for _, v := range []struct {
 		k string
 		p *string

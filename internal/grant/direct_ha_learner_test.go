@@ -40,6 +40,11 @@ func TestDirectThreeVoterPassiveLearner(t *testing.T) {
 }
 
 func runDirectThreeVoterPassiveLearner(t *testing.T, endpoint string) {
+	t.Run("default", func(t *testing.T) { runDirectLearnerArchive(t, endpoint, false) })
+	t.Run("inline-s2-v1", func(t *testing.T) { runDirectLearnerArchive(t, endpoint, true) })
+}
+
+func runDirectLearnerArchive(t *testing.T, endpoint string, inlineS2 bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	const cluster = "direct-three-learner"
@@ -59,6 +64,10 @@ func runDirectThreeVoterPassiveLearner(t *testing.T, endpoint string) {
 		members[i].PublicKey = rhiza.PeerPublicKey(cluster, string(members[i].ID), tokens[i])
 	}
 	storage := rhiza.Config{ObjStoreProvider: "s3", ObjStoreBucket: "direct-ha-" + independentToken(), ObjStorePrefix: "fresh", ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}
+	// The passive OpenLearner reader has no codec flags in ReplicaConfig.
+	// Select the archive format at creation on all three voters.
+	storage.ObjStoreArchiveCompression = inlineS2
+	storage.ObjStoreArchiveInline = inlineS2
 	// The helper provisions only a new random disposable bucket via the real
 	// S3 SDK, and registers verified bucket deletion after all owned DBs close.
 	restoreObjectFixture(t, ctx, &storage, endpoint)

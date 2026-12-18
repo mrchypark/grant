@@ -219,19 +219,60 @@ func TestLoadOperatorDatabaseConfig(t *testing.T) {
 	}
 	t.Setenv("RHIZA_NODE_ID", "n4")
 	t.Setenv("RHIZA_PEER_TOKENS", string(rawTokens))
+	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", "true")
+	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_INLINE", "true")
 	t.Setenv("RHIZA_LEARNER", string(rawLearner))
 	if err := loadDatabaseConfig(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Database.Rhiza.Learner == nil || cfg.Database.Rhiza.Learner.ID != "n4" {
-		t.Fatalf("operator learner was not preserved: %+v", cfg.Database.Rhiza.Learner)
+	effective, err := effectiveRhizaConfig(cfg.Database)
+	if err != nil || !effective.ObjStoreArchiveCompression || !effective.ObjStoreArchiveInline || effective.Learner == nil || effective.Learner.ID != "n4" {
+		t.Fatalf("operator archive or learner lost: %v", err)
 	}
 }
 
 func clearDatabaseConfigEnv(t *testing.T) {
+	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", "")
+	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_INLINE", "")
 	t.Helper()
 	for _, key := range []string{"GRANT_DATA_DIR", "GRANT_NODE_ID", "GRANT_CLUSTER_ID", "GRANT_PEER_ADDR", "GRANT_RUNTIME_MODE", "GRANT_LOCAL_NODE_ROLE", "GRANT_REMOTE_NODES", "GRANT_REMOTE_API_SECRET", "GRANT_READ_FENCE_KEY", "GRANT_RUNTIME_BIND_ADDR", "GRANT_CLUSTER_MEMBERS", "GRANT_RHIZA_CONFIG_JSON", "GRANT_RHIZA_REPLICA_CONFIG_JSON", "RHIZA_BIND_ADDR", "RHIZA_NODE_ID", "RHIZA_CLUSTER_ID", "RHIZA_DATA_DIR", "RHIZA_PEER_ADDR", "RHIZA_CLUSTER_MEMBERS", "RHIZA_PEER_TOKENS", "RHIZA_PEER_TOKEN", "RHIZA_ADMIN_TOKEN", "RHIZA_ENABLE_RECONFIGURATION", "RHIZA_LEARNER", "RHIZA_OBJSTORE_ENDPOINT", "RHIZA_OBJSTORE_DURABILITY", "RHIZA_OBJSTORE_INSECURE"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("GRANT_NODE_ID", "n2")
+}
+
+func TestLoadDatabaseConfigArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name, compression, inline, config    string
+		wantCompression, wantInline, invalid bool
+	}{
+		{"defaults", "", "", "", false, false, false},
+		{"compression", "true", "", "", true, false, false},
+		{"inline", "true", "true", "", true, true, false},
+		{"json", "", "", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, true, true, false},
+		{"override", "", "false", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, true, false, false},
+		{"invalid merged", "false", "", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, false, false, true},
+		{"missing compression", "", "true", "", false, false, true},
+		{"invalid compression", "bad", "", "", false, false, true},
+		{"invalid inline", "true", "bad", "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearDatabaseConfigEnv(t)
+			t.Setenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", tc.compression)
+			t.Setenv("RHIZA_OBJSTORE_ARCHIVE_INLINE", tc.inline)
+			t.Setenv("GRANT_RHIZA_CONFIG_JSON", tc.config)
+			cfg := Config{Database: DatabaseConfig{RuntimeMode: "embedded", LocalNodeRole: "voter"}}
+			err := loadDatabaseConfig(&cfg)
+			if (err != nil) != tc.invalid {
+				t.Fatalf("unexpected archive validation result: %v", err)
+			}
+			if err != nil {
+				return
+			}
+			r, err := effectiveRhizaConfig(cfg.Database)
+			if err != nil || r.ObjStoreArchiveCompression != tc.wantCompression || r.ObjStoreArchiveInline != tc.wantInline {
+				t.Fatalf("compression=%t inline=%t err=%v", r.ObjStoreArchiveCompression, r.ObjStoreArchiveInline, err)
+			}
+		})
+	}
 }
