@@ -131,6 +131,9 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 		{"token-only digest", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredentialDigest = CredentialDigest("token") }, 403},
 		{"forged subject", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredential.Subject = "other" }, 403},
 		{"forged audience", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredential.Audience = "other" }, 403},
+		{"partial credential missing audience", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredential.Audience = "" }, 400},
+		{"partial credential missing subject", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredential.Subject = "" }, 400},
+		{"whitespace credential subject", func(v *GRPCCapabilityDecisionInput) { v.ProviderCredential.Subject = "   " }, 400},
 		{"invalid request binding", func(v *GRPCCapabilityDecisionInput) { v.RequestBinding = "invalid" }, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

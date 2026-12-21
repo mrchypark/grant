@@ -39,7 +39,7 @@ type GRPCCapabilityDecisionInput struct {
 	MessageLength            uint64                 `json:"messageLength"`
 	ForwardedMetadataDigest  string                 `json:"forwardedMetadataDigest"`
 	ProviderCredentialDigest string                 `json:"providerCredentialDigest"`
-	ProviderCredential       GRPCCredentialEvidence `json:"providerCredential"`
+	ProviderCredential       GRPCCredentialEvidence `json:"providerCredential,omitempty"`
 	RequestBinding           string                 `json:"requestBinding"`
 }
 
@@ -140,6 +140,14 @@ func validateGRPCRequestEvidence(in GRPCCapabilityDecisionInput) error {
 		strings.Trim(in.RequestBinding, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" {
 		return serviceError(400, "invalid gRPC request binding")
 	}
+	if in.ProviderCredential.Subject != "" || in.ProviderCredential.Audience != "" {
+		if err := exactValue("providerCredential.subject", in.ProviderCredential.Subject, 512); err != nil {
+			return err
+		}
+		if err := exactValue("providerCredential.audience", in.ProviderCredential.Audience, 512); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -215,6 +223,7 @@ func (s *Service) evaluateGRPCRequest(ctx context.Context, identity ExternalIden
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
+	in.ProviderCredential = GRPCCredentialEvidence{Subject: p.ExternalSubject, Audience: p.ProviderAudience}
 	return GRPCCapabilityDecision{
 		GRPCCapabilityDecisionInput: in, Allowed: decision.Allowed, Reason: decision.Reason,
 		ActionID: cap.ActionID, OrganizationID: p.OrganizationID,

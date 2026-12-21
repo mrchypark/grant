@@ -54,14 +54,6 @@ type configuredMember struct {
 	Token string `json:"token"`
 }
 
-func envFirst(fallback string, keys ...string) string {
-	for _, k := range keys {
-		if x, ok := os.LookupEnv(k); ok && x != "" {
-			return x
-		}
-	}
-	return fallback
-}
 func envDefault(k, v string) string {
 	if x, ok := os.LookupEnv(k); ok {
 		return x

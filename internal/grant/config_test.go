@@ -43,9 +43,9 @@ func TestConfigManagementOrganizationIDUnset(t *testing.T) {
 func TestManagementAndPEPIdentitiesUseSeparateConfig(t *testing.T) {
 	t.Setenv("GRANT_MASTER_KEY", "master-key")
 	t.Setenv("GRANT_APP_AUTH_KEY", "app-key")
-	t.Setenv("GRANT_AUTH_PROVIDER", "pocketbase")
-	t.Setenv("GRANT_POCKETBASE_BASE_URL", "http://127.0.0.1:9999")
-	t.Setenv("GRANT_POCKETBASE_APPLICATION_ID", "app-id")
+	t.Setenv("GRANT_JWT_JWKS_URL", "http://127.0.0.1:9999/jwks")
+	t.Setenv("GRANT_JWT_ISSUER", "https://issuer.example.test")
+	t.Setenv("GRANT_JWT_AUDIENCE", "grant")
 	t.Setenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID", "exposure-pep")
 	t.Setenv("GRANT_MANAGEMENT_APPLICATION_ID", "management-app")
 	t.Setenv("GRANT_HTTP_CAPABILITY_PEP_APPLICATION_ID", "")

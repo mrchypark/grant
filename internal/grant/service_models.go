@@ -118,7 +118,7 @@ type HttpCapabilityDecisionInput struct {
 	BodyDigest               string                           `json:"bodyDigest"`
 	BodyLength               uint64                           `json:"bodyLength"`
 	ProviderCredentialDigest string                           `json:"providerCredentialDigest"`
-	ProviderCredential       HttpCapabilityCredentialEvidence `json:"providerCredential"`
+	ProviderCredential       HttpCapabilityCredentialEvidence `json:"providerCredential,omitempty"`
 	ResourceEvidence         HttpCapabilityResourceEvidence   `json:"resourceEvidence"`
 	ResourceType             string                           `json:"resourceType"`
 	ResourceID               string                           `json:"resourceId"`

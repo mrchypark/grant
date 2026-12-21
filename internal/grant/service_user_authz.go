@@ -17,7 +17,7 @@ type UserFilterResult struct {
 	PEPPolicyRevision int64    `json:"pepPolicyRevision"`
 }
 
-// UserBatchCheck derives the only subject from fresh online Goauthy evidence.
+// UserBatchCheck derives the only subject from verified JWT evidence.
 // It deliberately does not consult application admission, consent or a catalog.
 func (s *Service) UserBatchCheck(ctx context.Context, bearer, org, provider string, checks []ApplicationAuthorizationCheck) (UserBatchCheckResult, error) {
 	return s.userAuthorizationRead(ctx, bearer, org, provider, checks, "")
@@ -27,19 +27,28 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 	if len(checks) > 1000 {
 		return UserBatchCheckResult{}, serviceError(400, "checks must contain at most 1000 items")
 	}
-	if strings.TrimSpace(provider) == "" || strings.TrimSpace(org) == "" {
+	provider = strings.TrimSpace(provider)
+	org = strings.TrimSpace(org)
+	if provider == "" || org == "" {
 		return UserBatchCheckResult{}, serviceError(400, "provider and organization are required")
 	}
-	for _, check := range checks {
-		if check.Resource.ProviderID != provider {
+	normalizedChecks := make([]ApplicationAuthorizationCheck, len(checks))
+	for i, check := range checks {
+		if strings.TrimSpace(check.Resource.ProviderID) != provider {
 			return UserBatchCheckResult{}, serviceError(400, "resource provider must match path provider")
 		}
-		for _, value := range []string{check.Action, check.Resource.ResourceType, check.Resource.ID} {
-			if strings.TrimSpace(value) == "" {
-				return UserBatchCheckResult{}, serviceError(400, "action and resource type and id are required")
-			}
+		action := strings.TrimSpace(check.Action)
+		resourceType := strings.TrimSpace(check.Resource.ResourceType)
+		resourceID := strings.TrimSpace(check.Resource.ID)
+		if action == "" || resourceType == "" || resourceID == "" {
+			return UserBatchCheckResult{}, serviceError(400, "action and resource type and id are required")
+		}
+		normalizedChecks[i] = ApplicationAuthorizationCheck{
+			Action:   action,
+			Resource: AuthorizationResource{ProviderID: provider, ResourceType: resourceType, ID: resourceID},
 		}
 	}
+	checks = normalizedChecks
 	identity, err := s.externalIdentity(ctx, bearer)
 	if err != nil {
 		return UserBatchCheckResult{}, err

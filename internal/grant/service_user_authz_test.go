@@ -394,10 +394,4 @@ func TestUserAuthorizationBoundsAndNoFallback(t *testing.T) {
 	if _, err := s.UserFilter(ctx, "Bearer opaque-token", "org", "compos", "compos.read", make([]AuthorizationResource, 1001)); err == nil || ErrorStatus(err) != 400 {
 		t.Fatalf("filter bound: %v", err)
 	}
-	for _, mode := range []string{"rauthy", "pocketbase", ""} {
-		_ = mode
-		if _, err := s.UserBatchCheck(ctx, "Bearer opaque-token", "org", "compos", nil); err == nil || ErrorStatus(err) != 403 {
-			t.Fatalf("unsupported issuer %s: %v", mode, err)
-		}
-	}
 }

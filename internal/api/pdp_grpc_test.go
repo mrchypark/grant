@@ -278,6 +278,18 @@ func TestPDPGRPCUsesGrantCatalogAndRBAC(t *testing.T) {
 		}
 	}
 	assertDecision(true)
+	// Also verify pure-PEP mode where providerCredential hint is omitted entirely.
+	noHint := grpcEvidence
+	noHint.ProviderCredential = grant.GRPCCredentialEvidence{}
+	gh, err := client.DecideGrpc(decisionCtx, &pdppb.DecisionRequest{EvidenceJson: pdpTestJSON(t, noHint)})
+	if err != nil {
+		t.Fatalf("DecideGrpc without providerCredential: %v", err)
+	}
+	var ghDecision grant.GRPCCapabilityDecision
+	if err := json.Unmarshal(gh.GetDecisionJson(), &ghDecision); err != nil || !ghDecision.Allowed ||
+		ghDecision.ProviderCredential.Subject != verifiedSubject || ghDecision.ProviderCredential.Audience != audience {
+		t.Fatalf("DecideGrpc without providerCredential returned unexpected binding: %+v %v", ghDecision, err)
+	}
 	fixture.revokeResourceRole(t)
 	assertDecision(false)
 }
