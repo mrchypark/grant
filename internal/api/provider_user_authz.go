@@ -44,7 +44,9 @@ func (s *Server) providerUserAuthorizationRoutes() {
 	}))
 }
 
-func providerUserChecks(ctx context.Context, service *grant.Service, bearer, org, provider string, values []applicationCheck) (grant.UserBatchCheckResult, error) {
+func providerUserChecks(ctx context.Context, service interface {
+	UserBatchCheck(context.Context, string, string, string, []grant.ApplicationAuthorizationCheck) (grant.UserBatchCheckResult, error)
+}, bearer, org, provider string, values []applicationCheck) (grant.UserBatchCheckResult, error) {
 	checks := make([]grant.ApplicationAuthorizationCheck, len(values))
 	for i, value := range values {
 		resource, err := value.Resource.input()

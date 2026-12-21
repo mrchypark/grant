@@ -29,13 +29,21 @@ func (s *Service) StageHttpCapabilityGenerationAdmin(ctx context.Context, provid
 	return s.store.StageHttpCapabilityGeneration(ctx, provider, v)
 }
 func (s *Service) ActivateHttpCapabilityGenerationAdmin(ctx context.Context, provider string, v ActivateHttpCapabilityGeneration) (HttpCapabilityActivation, error) {
-	return s.store.ActivateHttpCapabilityGeneration(ctx, provider, ManagementActorFromContext(ctx), v)
+	out, err := s.store.ActivateHttpCapabilityGeneration(ctx, provider, ManagementActorFromContext(ctx), v)
+	if err == nil {
+		s.notifyPartitionRefresh(ctx, provider)
+	}
+	return out, err
 }
 func (s *Service) ActiveHttpCapabilityCatalogAdmin(ctx context.Context, provider string) (AdminHttpCapabilityCatalog, error) {
 	return s.store.ActiveHttpCapabilityCatalogAdmin(ctx, provider)
 }
 func (s *Service) SetProviderPepClientAdmin(ctx context.Context, provider, pep string, v UpsertProviderPepClient) (ProviderPepClient, error) {
-	return s.store.UpsertProviderPepClient(ctx, provider, pep, ManagementActorFromContext(ctx), v)
+	out, err := s.store.UpsertProviderPepClient(ctx, provider, pep, ManagementActorFromContext(ctx), v)
+	if err == nil {
+		s.notifyPartitionRefresh(ctx, provider)
+	}
+	return out, err
 }
 func (s *Service) configuredPEP(ctx context.Context, provider string) (ProviderPepClient, error) {
 	pepID := s.cfg.Security.HTTPCapabilityPEPClientID
@@ -58,7 +66,11 @@ func (s *Service) GetProviderPepClientAdmin(ctx context.Context, provider, pep s
 	return s.store.ProviderPepClientAdmin(ctx, provider, pep)
 }
 func (s *Service) SetProviderPepClientAdminConditional(ctx context.Context, provider, pep string, v UpsertProviderPepClient, expectedRevision *int64) (ProviderPepClient, error) {
-	return s.store.UpsertProviderPepClientConditional(ctx, provider, pep, ManagementActorFromContext(ctx), v, expectedRevision)
+	out, err := s.store.UpsertProviderPepClientConditional(ctx, provider, pep, ManagementActorFromContext(ctx), v, expectedRevision)
+	if err == nil {
+		s.notifyPartitionRefresh(ctx, provider)
+	}
+	return out, err
 }
 
 func validateHTTPPolicy(pep ProviderPepClient, r HttpCapabilityDecisionInput) error {

@@ -105,7 +105,11 @@ func (s *Service) EnsureCurrentUser(ctx context.Context, token string) (EnsuredU
 	return EnsuredUserView{UserID: user.ID}, nil
 }
 func (s *Service) SetUserActiveAdmin(ctx context.Context, id string, active bool) (User, error) {
-	return s.store.SetUserActive(ctx, id, active)
+	u, err := s.store.SetUserActive(ctx, id, active)
+	if err == nil {
+		s.notifyAllPartitionsRefresh(ctx)
+	}
+	return u, err
 }
 func (s *Service) Readiness(ctx context.Context) (HealthStatus, bool) {
 	if s.cfg.Database.LocalNodeRole == "learner" {

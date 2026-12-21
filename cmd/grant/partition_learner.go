@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
@@ -38,6 +39,14 @@ func runPartitionLearner(ctx context.Context) error {
 	endpoint := os.Getenv("GRANT_PARTITION_ENDPOINT")
 	token := os.Getenv("GRANT_PARTITION_TOKEN")
 	appAuthKey := os.Getenv("GRANT_APP_AUTH_KEY")
+	maxStaleness := 30 * time.Second
+	if raw := os.Getenv("GRANT_PARTITION_MAX_STALENESS"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("invalid GRANT_PARTITION_MAX_STALENESS")
+		}
+		maxStaleness = d
+	}
 	refresh := 2 * time.Second
 	if raw := os.Getenv("GRANT_PARTITION_REFRESH_INTERVAL"); raw != "" {
 		d, err := time.ParseDuration(raw)
@@ -85,7 +94,7 @@ func runPartitionLearner(ctx context.Context) error {
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		st := learner.Status()
-		if !st.Ready || st.AppliedSlot == 0 {
+		if !st.Ready || st.AppliedSlot == 0 || !learner.IsFresh(maxStaleness) {
 			http.Error(w, "partition projection not ready", http.StatusServiceUnavailable)
 			return
 		}
@@ -171,7 +180,7 @@ func runPartitionLearner(ctx context.Context) error {
 			http.Error(w, "forbidden: provider partition mismatch", http.StatusForbidden)
 			return
 		}
-		cat, _, err := learner.GetActiveHTTPCapabilityCatalog(r.Context(), "linearizable")
+		cat, _, err := learner.GetActiveHTTPCapabilityCatalog(r.Context(), "local")
 		if err != nil {
 			slog.Warn("partition catalog read failed", "provider", providerID, "error", err)
 			http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
@@ -196,6 +205,39 @@ func runPartitionLearner(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 	errCh := make(chan error, 1)
+	stopGRPC := func() {}
+	if pdpAddr := strings.TrimSpace(os.Getenv(pdpGRPCListenEnv)); pdpAddr != "" {
+		jwksURL := strings.TrimSpace(os.Getenv("GRANT_JWT_JWKS_URL"))
+		issuer := strings.TrimSpace(os.Getenv("GRANT_JWT_ISSUER"))
+		audience := strings.TrimSpace(os.Getenv("GRANT_JWT_AUDIENCE"))
+		if jwksURL == "" || issuer == "" || audience == "" {
+			return fmt.Errorf("partition learner gRPC PDP requires GRANT_JWT_JWKS_URL, GRANT_JWT_ISSUER, and GRANT_JWT_AUDIENCE")
+		}
+		pdpCfg, err := pdpGRPCFromEnv(grant.DatabaseConfig{RuntimeMode: "partition-learner"})
+		if err != nil {
+			return err
+		}
+		pdpListener, err := pdpCfg.listen()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = pdpListener.Close() }()
+		verifier := grant.NewJWKSVerifier(grant.JWTConfig{
+			JWKSURL:  jwksURL,
+			Issuer:   issuer,
+			Audience: audience,
+			ClientID: strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
+		}, nil)
+		partitionPDP, err := grant.NewPartitionPDP(learner, verifier, grant.PartitionPDPConfig{
+			PEPClientID:  strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID")),
+			MaxStaleness: maxStaleness,
+		})
+		if err != nil {
+			return err
+		}
+		stopGRPC = pdpCfg.startWithService(pdpListener, partitionPDP, appAuthKey, errCh)
+		defer stopGRPC()
+	}
 	go func() { errCh <- server.ListenAndServe() }()
 	select {
 	case err := <-errCh:
@@ -203,6 +245,7 @@ func runPartitionLearner(ctx context.Context) error {
 			return err
 		}
 	case <-ctx.Done():
+		stopGRPC()
 		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)

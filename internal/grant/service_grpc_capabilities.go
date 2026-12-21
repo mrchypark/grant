@@ -59,7 +59,11 @@ func (s *Service) StageGRPCCapabilityGenerationAdmin(ctx context.Context, provid
 }
 
 func (s *Service) ActivateGRPCCapabilityGenerationAdmin(ctx context.Context, provider string, in ActivateGRPCCapabilityGeneration) (GRPCCatalog, error) {
-	return s.store.ActivateGRPCCapabilityGeneration(ctx, provider, in)
+	out, err := s.store.ActivateGRPCCapabilityGeneration(ctx, provider, in)
+	if err == nil {
+		s.notifyPartitionRefresh(ctx, provider)
+	}
+	return out, err
 }
 
 func (s *Service) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {

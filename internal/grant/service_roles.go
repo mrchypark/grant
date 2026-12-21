@@ -102,23 +102,27 @@ func (s *Service) CreateRoleBindingAuthorized(ctx context.Context, user, org str
 	if err := lifecycleError(s.store.Transaction(ctx, []Statement{lifecycleActorGuard(user, org, "organization.permission.manage"), roleBindingStatement(b)})); err != nil {
 		return RoleBinding{}, err
 	}
+	s.notifyPartitionRefresh(ctx, b.ProviderID)
 	return b, nil
 }
 func (s *Service) DeleteRoleBindingAuthorized(ctx context.Context, user, org, id string) error {
 	if err := s.requireOrganizationAction(ctx, user, org, org, "organization.permission.manage", "manage organization role bindings", ReadStrong); err != nil {
 		return err
 	}
-	if _, err := serviceRow[RoleBinding](ctx, s, ReadStrong, "SELECT * FROM role_bindings WHERE id=? AND subject_organization_id=?", id, org); err != nil {
+	rb, err := serviceRow[RoleBinding](ctx, s, ReadStrong, "SELECT * FROM role_bindings WHERE id=? AND subject_organization_id=?", id, org)
+	if err != nil {
 		return err
 	}
-	if rows, err := s.store.Query(ctx, ReadStrong, "SELECT role_id FROM role_bindings WHERE id=? AND subject_organization_id=?", id, org); err != nil {
-		return err
-	} else if len(rows) == 1 && (rowString(rows[0], "role_id") == "role-system-bootstrap-owner" || rowString(rows[0], "role_id") == "role-system-management-owner") {
+	if rb.RoleID == "role-system-bootstrap-owner" || rb.RoleID == "role-system-management-owner" {
 		return serviceError(409, "system owner roles are assigned only by active organization membership")
 	}
-	return lifecycleError(s.store.Transaction(ctx, []Statement{
+	if err := lifecycleError(s.store.Transaction(ctx, []Statement{
 		lifecycleActorGuard(user, org, "organization.permission.manage"),
 		assertion("SELECT 1 FROM role_bindings WHERE id=? AND subject_organization_id=?", id, org),
 		{SQL: "DELETE FROM role_bindings WHERE id=? AND subject_organization_id=?", Args: []any{id, org}, ExpectedRowsAffected: requireOne()},
-	}))
+	})); err != nil {
+		return err
+	}
+	s.notifyPartitionRefresh(ctx, rb.ProviderID)
+	return nil
 }

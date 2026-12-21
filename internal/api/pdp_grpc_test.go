@@ -303,7 +303,7 @@ func TestPDPGRPCResponseBoundsAndContext(t *testing.T) {
 			t.Fatalf("over JSON limit %d: %v", limit, err)
 		}
 	}
-	s := &pdpGRPC{service: testServer().service}
+	s := &pdpGRPC{service: testServer().service, appAuthKey: "app-secret"}
 	md := metadata.Pairs("x-grant-app-auth-key", "app-secret")
 	for _, budget := range []time.Duration{time.Minute, time.Second} {
 		parent, cancel := context.WithTimeout(metadata.NewIncomingContext(context.Background(), md), budget)

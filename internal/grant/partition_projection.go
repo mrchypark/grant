@@ -3,6 +3,7 @@ package grant
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -50,7 +51,51 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		},
 		{
 			SQL: `INSERT INTO provider_authz_projection
-				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, action_id, resource_type, resource_id, allow, payload_json)
+				(partition_id, entry_key, entry_kind, subject_id, allow, payload_json)
+				SELECT ?, 'ident:' || ui.external_user_id, 'user_identity', ui.external_user_id,
+					CASE WHEN u.active != 0 THEN 1 ELSE 0 END,
+					json_object('userId', u.id, 'active', CASE WHEN u.active != 0 THEN json('true') ELSE json('false') END)
+				FROM user_identities ui
+				JOIN users u ON u.id = ui.user_id
+				WHERE ui.provider = 'jwks' AND ui.issuer = '' AND ui.collection_id = ''`,
+			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, organization_id, allow)
+				SELECT ?, 'org:' || id, 'org_status', id,
+					CASE WHEN inactivated_at IS NULL THEN 1 ELSE 0 END
+				FROM organizations`,
+			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, organization_id, subject_id, allow, payload_json)
+				SELECT ?, 'member:' || om.organization_id || ':' || om.user_id, 'org_membership',
+					om.organization_id, om.user_id,
+					CASE WHEN om.status = 'active' AND u.active != 0 AND o.inactivated_at IS NULL THEN 1 ELSE 0 END,
+					json_object('membershipRole', om.membership_role)
+				FROM organization_memberships om
+				JOIN users u ON u.id = om.user_id
+				JOIN organizations o ON o.id = om.organization_id`,
+			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, allow)
+				SELECT ?, 'gmember:' || g.organization_id || ':' || gm.group_id || ':' || om.user_id, 'group_membership',
+					g.organization_id, gm.group_id, om.user_id, 1
+				FROM group_memberships gm
+				JOIN groups g ON g.id = gm.group_id
+				JOIN organization_memberships om ON om.id = gm.organization_membership_id AND om.organization_id = g.organization_id
+				JOIN users u ON u.id = om.user_id
+				JOIN organizations o ON o.id = g.organization_id
+				WHERE om.status = 'active' AND u.active != 0 AND o.inactivated_at IS NULL`,
+			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, action_id, resource_type, resource_id, allow, valid_from, valid_until, payload_json)
 				SELECT rb.provider_id,
 					'grant:' || rb.id || ':' || ra.action_id,
 					'role_grant',
@@ -61,7 +106,9 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 					rb.resource_type,
 					rb.resource_id,
 					1,
-					json_object('roleId', rb.role_id, 'bindingId', rb.id)
+					ag.starts_at,
+					ag.ends_at,
+					json_object('roleId', rb.role_id, 'bindingId', rb.id, 'agreementId', COALESCE(rb.agreement_id, ''))
 				FROM role_bindings rb
 				JOIN role_actions ra ON ra.role_id = rb.role_id
 				JOIN actions a ON a.id = ra.action_id AND a.provider_id = rb.provider_id
@@ -69,10 +116,12 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 				LEFT JOIN users u ON rb.subject_type = 'user' AND u.id = rb.subject_id
 				LEFT JOIN organization_memberships om
 				  ON rb.subject_type = 'user' AND om.organization_id = rb.subject_organization_id AND om.user_id = rb.subject_id
+				LEFT JOIN agreements ag ON ag.id = rb.agreement_id
 				WHERE rb.provider_id = ?
 				  AND rb.state = 'active'
 				  AND (rb.subject_organization_id = '' OR (o.id IS NOT NULL AND o.inactivated_at IS NULL))
-				  AND (rb.subject_type != 'user' OR (u.active = 1 AND (rb.subject_organization_id = '' OR om.status = 'active')))`,
+				  AND (rb.subject_type != 'user' OR (u.active = 1 AND (rb.subject_organization_id = '' OR om.status = 'active')))
+				  AND (rb.agreement_id IS NULL OR rb.agreement_id = '' OR ag.status = 'active')`,
 			Args: []any{providerID},
 		},
 		{
@@ -87,6 +136,24 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 					)
 				FROM provider_http_capability_active a
 				JOIN provider_http_capability_sets s
+				  ON s.provider_id = a.provider_id
+				 AND s.generation = a.generation
+				 AND s.catalog_digest = a.catalog_digest
+				WHERE a.provider_id = ?`,
+			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, allow, payload_json)
+				SELECT a.provider_id, 'grpc_cap_active:' || a.provider_id, 'grpc_capability_active', 1,
+					json_object(
+						'generation', a.generation,
+						'catalogDigest', a.catalog_digest,
+						'activatedAt', a.activated_at,
+						'canonicalJson', s.canonical_json
+					)
+				FROM provider_grpc_capability_active a
+				JOIN provider_grpc_capability_sets s
 				  ON s.provider_id = a.provider_id
 				 AND s.generation = a.generation
 				 AND s.catalog_digest = a.catalog_digest
@@ -121,4 +188,53 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		return 0, fmt.Errorf("count committed provider authz projection returned no rows")
 	}
 	return int(rowInt(rows[0], "cnt")), nil
+}
+
+// RefreshAllActiveProviderAuthzProjections rebuilds provider_authz_projection
+// for every active service provider. Used after global mutations (users,
+// identities, organizations, memberships, agreements).
+func (s *Store) RefreshAllActiveProviderAuthzProjections(ctx context.Context) (int, error) {
+	if s == nil || !s.hasLocalDB() {
+		return 0, fmt.Errorf("local Rhiza voter required to refresh partition projections")
+	}
+	rows, err := s.Query(ctx, ReadStrong, "SELECT id FROM service_providers WHERE active=1 ORDER BY id")
+	if err != nil {
+		return 0, fmt.Errorf("list active providers for projection refresh: %w", err)
+	}
+	total := 0
+	for _, r := range rows {
+		pid := rowString(r, "id")
+		if pid == "" {
+			continue
+		}
+		n, err := s.RefreshProviderAuthzProjection(ctx, pid)
+		if err != nil {
+			return total, fmt.Errorf("refresh projection for provider %s: %w", pid, err)
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// notifyPartitionRefresh best-effort refreshes one provider's projection after
+// a committed voter mutation. Only logs on error so the primary mutation result
+// is never masked.
+func (s *Service) notifyPartitionRefresh(ctx context.Context, providerID string) {
+	if s == nil || s.store == nil || !s.store.hasLocalDB() || providerID == "" {
+		return
+	}
+	if _, err := s.store.RefreshProviderAuthzProjection(ctx, providerID); err != nil {
+		slog.Warn("automatic partition projection refresh failed", "provider", providerID, "error", err)
+	}
+}
+
+// notifyAllPartitionsRefresh best-effort refreshes all active provider
+// projections after a committed global mutation.
+func (s *Service) notifyAllPartitionsRefresh(ctx context.Context) {
+	if s == nil || s.store == nil || !s.store.hasLocalDB() {
+		return
+	}
+	if _, err := s.store.RefreshAllActiveProviderAuthzProjections(ctx); err != nil {
+		slog.Warn("automatic global partition projection refresh failed", "error", err)
+	}
 }

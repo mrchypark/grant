@@ -25,13 +25,28 @@ const (
 	pdpRPCTimeout       = 10 * time.Second
 )
 
+// PDPService abstracts the 5 PolicyDecisionPoint operations so both voter
+// Services and voter-free PartitionPDPs can share the same gRPC server.
+type PDPService interface {
+	ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (grant.ActiveHttpCapabilityCatalog, error)
+	ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (grant.ActiveGRPCCatalog, error)
+	DecideHttpCapability(ctx context.Context, token, org string, in grant.HttpCapabilityDecisionInput) (grant.HttpCapabilityDecision, error)
+	DecideGRPCCapability(ctx context.Context, token, org string, in grant.GRPCCapabilityDecisionInput) (grant.GRPCCapabilityDecision, error)
+	UserBatchCheck(ctx context.Context, bearer, org, provider string, checks []grant.ApplicationAuthorizationCheck) (grant.UserBatchCheckResult, error)
+}
+
 type pdpGRPC struct {
 	pdppb.UnimplementedPolicyDecisionPointServer
-	service *grant.Service
+	service    PDPService
+	appAuthKey string
 }
 
 func RegisterPDPGRPC(reg grpc.ServiceRegistrar, service *grant.Service) {
-	pdppb.RegisterPolicyDecisionPointServer(reg, &pdpGRPC{service: service})
+	RegisterPDPGRPCWithService(reg, service, service.Config().Security.AppAuthKey)
+}
+
+func RegisterPDPGRPCWithService(reg grpc.ServiceRegistrar, service PDPService, appAuthKey string) {
+	pdppb.RegisterPolicyDecisionPointServer(reg, &pdpGRPC{service: service, appAuthKey: appAuthKey})
 }
 
 func (s *pdpGRPC) GetHttpCatalog(ctx context.Context, r *pdppb.CatalogRequest) (*pdppb.CatalogResponse, error) {
@@ -140,7 +155,7 @@ func (s *pdpGRPC) authenticatePEP(ctx context.Context) error {
 	if len(keys) > 1 {
 		return status.Error(codes.InvalidArgument, "duplicate app key metadata")
 	}
-	expected := s.service.Config().Security.AppAuthKey
+	expected := s.appAuthKey
 	if len(keys) != 1 || keys[0] == "" || expected == "" {
 		return status.Error(codes.Unauthenticated, "app key required")
 	}

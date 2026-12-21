@@ -29,8 +29,42 @@ type jwksCache struct {
 	mu          sync.RWMutex
 	refreshMu   sync.Mutex
 	keys        map[string]jwksEntry
+	unknownKids map[string]time.Time
 	fetchedAt   time.Time
 	lastRefresh time.Time
+}
+
+// JWKSVerifier verifies RFC 7519 JWTs against a single JWKS endpoint (RFC 7517)
+// without depending on Grant's Service or database store.
+type JWKSVerifier struct {
+	cfg    JWTConfig
+	client *http.Client
+	cache  jwksCache
+}
+
+// NewJWKSVerifier creates a standalone JWKS verifier.
+func NewJWKSVerifier(cfg JWTConfig, client *http.Client) *JWKSVerifier {
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	return &JWKSVerifier{cfg: cfg, client: client}
+}
+
+func (s *Service) jwksIdentity(ctx context.Context, authorization string) (ExternalIdentity, error) {
+	if s.jwks == nil {
+		s.jwks = &jwksCache{}
+	}
+	v := &JWKSVerifier{cfg: s.cfg.Auth.JWT, client: s.client}
+	return verifyJWTWithCache(ctx, v.cfg, v.client, s.jwks, authorization)
+}
+
+// Verify validates an Authorization: Bearer <JWT> header using this verifier's
+// JWKS cache.
+func (v *JWKSVerifier) Verify(ctx context.Context, authorization string) (ExternalIdentity, error) {
+	if v == nil {
+		return ExternalIdentity{}, serviceError(503, "JWT JWKS verifier is not configured")
+	}
+	return verifyJWTWithCache(ctx, v.cfg, v.client, &v.cache, authorization)
 }
 
 type jwkDocument struct {
@@ -49,7 +83,9 @@ type jwkKey struct {
 	Y   string `json:"y"`
 }
 
-func (s *Service) jwksIdentity(ctx context.Context, authorization string) (ExternalIdentity, error) {
+const unknownKidNegativeTTL = 10 * time.Second
+
+func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client, cache *jwksCache, authorization string) (ExternalIdentity, error) {
 	token, err := rauthyBearer(authorization)
 	if err != nil {
 		return ExternalIdentity{}, err
@@ -79,7 +115,7 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	if strings.TrimSpace(hdr.Kid) == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt header missing kid")
 	}
-	entry, err := s.resolveJWKSKey(ctx, hdr.Kid)
+	entry, err := resolveJWKSKey(ctx, cfg, client, cache, hdr.Kid)
 	if err != nil {
 		return ExternalIdentity{}, err
 	}
@@ -127,7 +163,6 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	if claims.Nbf != nil && *claims.Nbf > now {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt is not yet valid")
 	}
-	cfg := s.cfg.Auth.JWT
 	if cfg.Issuer == "" || claims.Iss != cfg.Issuer {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt issuer mismatch")
 	}
@@ -181,11 +216,8 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	}, nil
 }
 
-func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, error) {
-	if s.jwks == nil {
-		s.jwks = &jwksCache{}
-	}
-	ttl := time.Duration(s.cfg.Auth.JWT.JWKSCacheTTLSeconds) * time.Second
+func resolveJWKSKey(ctx context.Context, cfg JWTConfig, client *http.Client, cache *jwksCache, kid string) (jwksEntry, error) {
+	ttl := time.Duration(cfg.JWKSCacheTTLSeconds) * time.Second
 	if ttl <= 0 {
 		ttl = 300 * time.Second
 	}
@@ -194,28 +226,44 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, er
 		maxStale = 15 * time.Minute
 	}
 
-	s.jwks.mu.RLock()
-	age := time.Since(s.jwks.fetchedAt)
-	fresh := !s.jwks.fetchedAt.IsZero() && age < ttl
-	withinStaleWindow := !s.jwks.fetchedAt.IsZero() && age < maxStale
-	entry, ok := s.jwks.keys[kid]
-	canRefresh := s.jwks.lastRefresh.IsZero() || time.Since(s.jwks.lastRefresh) >= 5*time.Second
-	s.jwks.mu.RUnlock()
+	now := time.Now()
+	cache.mu.RLock()
+	age := now.Sub(cache.fetchedAt)
+	fresh := !cache.fetchedAt.IsZero() && age < ttl
+	withinStaleWindow := !cache.fetchedAt.IsZero() && age < maxStale
+	entry, ok := cache.keys[kid]
+	negExpiry, isNegCached := cache.unknownKids[kid]
+	canRefresh := cache.lastRefresh.IsZero() || now.Sub(cache.lastRefresh) >= 5*time.Second
+	cache.mu.RUnlock()
 
 	if fresh && ok {
 		return entry, nil
 	}
+	if !ok && fresh && isNegCached && now.Before(negExpiry) {
+		return jwksEntry{}, serviceError(401, "unauthorized: unknown jwt key id")
+	}
 	if (!fresh || !ok) && canRefresh {
-		if err := s.refreshJWKS(ctx, kid, ttl); err != nil {
+		if err := refreshJWKS(ctx, cfg, client, cache, kid, ttl); err != nil {
 			if ok && withinStaleWindow {
 				log.Printf("jwks: refresh failed for kid=%s, using stale cached key (age=%s): %v", kid, age.Round(time.Second), err)
 				return entry, nil
 			}
 			return jwksEntry{}, err
 		}
-		s.jwks.mu.RLock()
-		entry, ok = s.jwks.keys[kid]
-		s.jwks.mu.RUnlock()
+		cache.mu.RLock()
+		entry, ok = cache.keys[kid]
+		cache.mu.RUnlock()
+		if !ok {
+			cache.mu.Lock()
+			if cache.unknownKids == nil {
+				cache.unknownKids = make(map[string]time.Time)
+			}
+			if len(cache.unknownKids) >= 256 {
+				cache.unknownKids = make(map[string]time.Time)
+			}
+			cache.unknownKids[kid] = time.Now().Add(unknownKidNegativeTTL)
+			cache.mu.Unlock()
+		}
 	} else if !fresh && ok && withinStaleWindow {
 		return entry, nil
 	} else if !fresh {
@@ -227,15 +275,15 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, er
 	return entry, nil
 }
 
-func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration) error {
-	s.jwks.refreshMu.Lock()
-	defer s.jwks.refreshMu.Unlock()
+func refreshJWKS(ctx context.Context, cfg JWTConfig, client *http.Client, cache *jwksCache, kid string, ttl time.Duration) error {
+	cache.refreshMu.Lock()
+	defer cache.refreshMu.Unlock()
 
-	s.jwks.mu.RLock()
-	fresh := !s.jwks.fetchedAt.IsZero() && time.Since(s.jwks.fetchedAt) < ttl
-	_, ok := s.jwks.keys[kid]
-	recentlyRefreshed := !s.jwks.lastRefresh.IsZero() && time.Since(s.jwks.lastRefresh) < 5*time.Second
-	s.jwks.mu.RUnlock()
+	cache.mu.RLock()
+	fresh := !cache.fetchedAt.IsZero() && time.Since(cache.fetchedAt) < ttl
+	_, ok := cache.keys[kid]
+	recentlyRefreshed := !cache.lastRefresh.IsZero() && time.Since(cache.lastRefresh) < 5*time.Second
+	cache.mu.RUnlock()
 	if fresh && ok {
 		return nil
 	}
@@ -243,15 +291,15 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 		return serviceError(503, "unavailable: jwks refresh in backoff")
 	}
 
-	s.jwks.mu.Lock()
-	s.jwks.lastRefresh = time.Now()
-	s.jwks.mu.Unlock()
+	cache.mu.Lock()
+	cache.lastRefresh = time.Now()
+	cache.mu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", s.cfg.Auth.JWT.JWKSURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", cfg.JWKSURL, nil)
 	if err != nil {
 		return serviceError(503, "unavailable: invalid jwks request")
 	}
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return serviceError(503, "unavailable: jwks endpoint is unavailable")
 	}
@@ -288,12 +336,13 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 			parsed[k.Kid] = jwksEntry{pub: pub, alg: strings.TrimSpace(k.Alg)}
 		}
 	}
-	s.jwks.mu.Lock()
-	s.jwks.keys = parsed
+	cache.mu.Lock()
+	cache.keys = parsed
+	cache.unknownKids = nil
 	now := time.Now()
-	s.jwks.fetchedAt = now
-	s.jwks.lastRefresh = now
-	s.jwks.mu.Unlock()
+	cache.fetchedAt = now
+	cache.lastRefresh = now
+	cache.mu.Unlock()
 	return nil
 }
 

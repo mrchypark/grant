@@ -75,6 +75,10 @@ func (cfg pdpGRPCConfig) listen() (net.Listener, error) {
 }
 
 func (cfg pdpGRPCConfig) start(listener net.Listener, service *grant.Service, done chan<- error) func() {
+	return cfg.startWithService(listener, service, service.Config().Security.AppAuthKey, done)
+}
+
+func (cfg pdpGRPCConfig) startWithService(listener net.Listener, service api.PDPService, appAuthKey string, done chan<- error) func() {
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(api.PDPGRPCMaxWireBytes),
 		grpc.MaxSendMsgSize(api.PDPGRPCMaxWireBytes),
@@ -85,7 +89,7 @@ func (cfg pdpGRPCConfig) start(listener net.Listener, service *grant.Service, do
 		opts = append(opts, grpc.Creds(credentials.NewTLS(cfg.tls)))
 	}
 	server := grpc.NewServer(opts...)
-	api.RegisterPDPGRPC(server, service)
+	api.RegisterPDPGRPCWithService(server, service, appAuthKey)
 	return servePDPGRPC(server, listener, done)
 }
 

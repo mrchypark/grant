@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/mrchypark/rhiza/pkg/network"
@@ -30,6 +31,7 @@ type PartitionLearnerConfig struct {
 type PartitionLearner struct {
 	providerID string
 	learner    *partition.Learner
+	lastSyncNS atomic.Int64
 }
 
 // OpenPartitionLearner creates a single-provider partition learner backed by a
@@ -64,11 +66,51 @@ func newPartitionLearner(providerID string, source partition.Source) (*Partition
 func (p *PartitionLearner) ProviderID() string { return p.providerID }
 
 // Sync fetches and atomically replaces this provider's in-memory projection.
-func (p *PartitionLearner) Sync(ctx context.Context) error { return p.learner.Sync(ctx) }
+func (p *PartitionLearner) Sync(ctx context.Context) error {
+	if err := p.learner.Sync(ctx); err != nil {
+		return err
+	}
+	p.lastSyncNS.Store(time.Now().UTC().UnixNano())
+	return nil
+}
+
+// LastSyncAge returns the duration since the last successful projection sync.
+// Returns false if no sync has succeeded yet.
+func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
+	ns := p.lastSyncNS.Load()
+	if ns == 0 {
+		return 0, false
+	}
+	return time.Since(time.Unix(0, ns)), true
+}
+
+// IsFresh reports whether the learner has synced within maxStaleness.
+func (p *PartitionLearner) IsFresh(maxStaleness time.Duration) bool {
+	age, ok := p.LastSyncAge()
+	if !ok {
+		return false
+	}
+	if maxStaleness <= 0 {
+		return true
+	}
+	return age <= maxStaleness
+}
 
 // RunRefresh periodically refreshes the projection until ctx is canceled.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
-	return p.learner.RunRefresh(ctx, interval)
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			_ = p.Sync(ctx)
+		}
+	}
 }
 
 // Status returns Rhiza's learner synchronization status.
@@ -191,6 +233,42 @@ func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, c
 	var cat ProjectedHTTPCatalog
 	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
 		return nil, res.AppliedSlot, fmt.Errorf("decode projected HTTP capability catalog: %w", err)
+	}
+	return &cat, res.AppliedSlot, nil
+}
+
+// GetActiveGRPCCapabilityCatalog returns the active gRPC capability catalog
+// for this learner's provider from the in-memory projection when the provider
+// is active.
+func (p *PartitionLearner) GetActiveGRPCCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
+	if consistency == "" {
+		consistency = "local"
+	}
+	res, err := p.Query(ctx, consistency,
+		`SELECT payload_json FROM provider_authz_projection
+		 WHERE entry_kind='grpc_capability_active'
+		   AND partition_id=?
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection ps
+		     WHERE ps.entry_kind='provider_status'
+		       AND ps.partition_id=?
+		       AND ps.allow=1
+		   )
+		 LIMIT 1`,
+		p.providerID, p.providerID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(res.Rows) == 0 {
+		return nil, res.AppliedSlot, nil
+	}
+	raw, ok := res.Rows[0][0].(string)
+	if !ok {
+		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected gRPC capability catalog payload type")
+	}
+	var cat ProjectedHTTPCatalog
+	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
+		return nil, res.AppliedSlot, fmt.Errorf("decode projected gRPC capability catalog: %w", err)
 	}
 	return &cat, res.AppliedSlot, nil
 }
