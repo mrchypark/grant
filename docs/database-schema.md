@@ -20,7 +20,7 @@
 
 ### Rhiza 저장 형식 호환성
 
-Rhiza 버전은 [go.mod](../go.mod)에 고정되어 있으며 latticedb-go는 v0.13.0을 사용한다. Rhiza v0.19.0 이후 SQL 실행 정책은 이전 SQL 이력, materialization, checkpoint를 거부하며 기존 배포를 새 cluster ID·peer identity·object-store prefix·data directory로 논리 마이그레이션해야 한다. 이는 조건부 전환 요건이며 배포나 마이그레이션이 완료됐다는 뜻은 아니다. 테이블 정의와 Grant canonical schema에는 변경이 없다. rolling upgrade, 혼합 버전 peer, 활성화 뒤 downgrade, 기존 SQL 이력/checkpoint 복사는 지원하지 않는다. 운영 전환 전에는 원본 WAL을 보존하는 승인된 영속 디스크 전략이나 외부 fencing을 갖춘 Rhiza Operator 복구 전략이 필요하다. 현재 `emptyDir`의 동일 voter 교체는 `ErrVoterStateLost`로 실패한다. 구체적인 전환 요건은 [backup-restore.md](backup-restore.md)를 따른다.
+Rhiza 버전은 [go.mod](../go.mod)에 고정되어 있으며 latticedb-go는 v0.17.2를 사용한다. Rhiza v0.19.0 이후 SQL 실행 정책은 이전 SQL 이력, materialization, checkpoint를 거부하며 기존 배포를 새 cluster ID·peer identity·object-store prefix·data directory로 논리 마이그레이션해야 한다. 이는 조건부 전환 요건이며 배포나 마이그레이션이 완료됐다는 뜻은 아니다. 테이블 정의와 Grant canonical schema에는 변경이 없다. rolling upgrade, 혼합 버전 peer, 활성화 뒤 downgrade, 기존 SQL 이력/checkpoint 복사는 지원하지 않는다. 운영 전환 전에는 원본 WAL을 보존하는 승인된 영속 디스크 전략이나 외부 fencing을 갖춘 Rhiza Operator 복구 전략이 필요하다. 현재 `emptyDir`의 동일 voter 교체는 `ErrVoterStateLost`로 실패한다. 구체적인 전환 요건은 [backup-restore.md](backup-restore.md)를 따른다.
 
 ### 1차 단순 배포 기준
 
@@ -40,7 +40,7 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 ### `user_identities`
 
-외부 인증 공급자와 내부 사용자 매핑. unique key는 `(provider, issuer, collection_id, external_user_id)`다. PocketBase는 `provider=pocketbase`, 설정된 canonical origin인 `issuer`, auth-refresh로 검증한 `collection_id`와 raw record ID를 모두 사용한다. Rauthy는 기존 subject 의미를 유지하고 issuer/collection은 빈 문자열이다. Goauthy는 `(goauthy, canonical HTTPS issuer origin, '', sub)`을 사용한다. V4 CHECK는 이 세 namespace를 분리하고 Goauthy row의 empty issuer/collection 같은 legacy shape를 허용하지 않는다. 같은 raw ID가 다른 issuer나 collection에 있어도 별도 사용자이며 이메일로 자동 연결하지 않는다. private master-only `POST /api/v1/admin/identity-links/goauthy`만 운영자가 확인한 `existingUserId`, exact configured issuer, subject와 대상 사용자 이메일을 함께 받아 기존 활성 사용자에 Goauthy subject를 명시적으로 연결한다. 이 작업은 profile, membership, RBAC, application, consent를 바꾸지 않는다. 정상 소속·권한의 권위는 Grant local row다.
+외부 인증 공급자와 내부 사용자 매핑. unique key는 `(provider, issuer, collection_id, external_user_id)`다. 현재 런타임은 단일 `Authorization: Bearer <JWT>` + JWKS 모드(`provider=jwks`)를 사용하며, V4 `CHECK` 제약(`provider NOT IN ('pocketbase', 'goauthy') AND issuer = '' AND collection_id = ''`)을 유지하기 위해 `user_identities.issuer`와 `collection_id`는 빈 문자열(`''`)로 저장하고 `iss`/`aud` 검증은 JWKS 검증 단계(`GRANT_JWT_ISSUER`, `GRANT_JWT_AUDIENCE`)에서 수행한다. V4 `CHECK` 제약 자체는 기존 이력 호환을 위해 보존되어 있다. 같은 raw ID가 다른 namespace에 있어도 별도 사용자이며 이메일로 자동 연결하지 않는다. 정상 소속·권한의 권위는 Grant local row다.
 
 ### `auth_identity_cache`
 
@@ -293,8 +293,8 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 
 ## Go/Rhiza storage port
 
-현재 스키마는 Grant 테이블 33개(논리 snapshot 대상 31개, 내부 staging 1개,
-restore receipt 1개)와 명시적 인덱스 21개를 생성한다. 사용하지 않던 import/capability
+현재 스키마는 Grant 테이블 36개(V8 기준 논리 snapshot 대상 33개, 내부 staging 1개,
+restore receipt 1개, CQRS 투영 `provider_authz_projection` 1개)와 명시적 인덱스 21개를 생성한다. 사용하지 않던 import/capability
 assertion 테이블 2개와 중복 capability projection, V2 authority snapshot 저장 기능을 제거했다.
 실제 transaction 검증은 공통 `application_consent_assertions`를 계속 사용한다.
 membership, party 사업자번호, group membership, activation sequence/receipt의 중복 인덱스
@@ -307,7 +307,7 @@ restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 �
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
 `grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)에 정의되어 있다. Rhiza
-applies the seven named migrations through its replicated migration ledger. Existing
+applies the 11 named migrations through its replicated migration ledger. Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 

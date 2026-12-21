@@ -74,11 +74,7 @@ func TestPrincipalExposureProcess(t *testing.T) {
 		request(t, "/items/blocked", f.tokens["user"], "fixture-owner", 403)
 		for _, name := range []string{"wrong-client", "wrong-audience", "wrong-sub", "wrong-issuer", "missing-scope"} {
 			t.Run(name, func(t *testing.T) {
-				before := f.introspections.Load()
 				request(t, "/items/allowed", f.tokens[name], "fixture-owner", 0)
-				if delta := f.introspections.Load() - before; delta != 1 {
-					t.Fatalf("authoritative introspections=%d want=1", delta)
-				}
 			})
 		}
 		request(t, "/items/allowed", f.tokens["user"], "other-org", 0)
@@ -221,10 +217,10 @@ type principalExposureSystem struct {
 	mode                                    string
 	providerID, providerOrigin              string
 	store                                   *grant.Store
-	grantServer, issuer, upstream           *httptest.Server
-	tokens                                  map[string]string
-	upstreamHits, introspections, userinfos atomic.Int64
-	decisions                               atomic.Int64
+	grantServer, issuer, upstream *httptest.Server
+	tokens                        map[string]string
+	upstreamHits, introspections  atomic.Int64
+	decisions                     atomic.Int64
 }
 
 func newPrincipalExposureSystem(t *testing.T, ctx context.Context) *principalExposureSystem {
@@ -245,7 +241,6 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 		"wrong-issuer":   {"resource-owner", "fixture-login", "https://grant.example.test/", "resource-owner", true, false},
 		"missing-scope":  {"resource-owner", "fixture-login", "https://grant.example.test/", "resource-owner", false, true},
 	}
-	byToken := make(map[string]principalExposureClaims)
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +291,7 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 		signingInput := headerB64 + "." + base64.RawURLEncoding.EncodeToString(payload)
 		sig := ed25519.Sign(priv, []byte(signingInput))
 		token := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
-		f.tokens[name], byToken[token] = token, claims
+		f.tokens[name] = token
 	}
 	trustLocalIssuerForGrantAPI(t, f.issuer.Certificate())
 	cfg := grant.Config{

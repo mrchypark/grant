@@ -246,6 +246,10 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 		return nil
 	}
 
+	s.jwks.mu.Lock()
+	s.jwks.lastRefresh = time.Now()
+	s.jwks.mu.Unlock()
+
 	req, err := http.NewRequestWithContext(ctx, "GET", s.cfg.Auth.Rauthy.JWKSURL, nil)
 	if err != nil {
 		return serviceError(503, "unavailable: invalid jwks request")
@@ -267,6 +271,7 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 		return serviceError(503, "unavailable: jwks response was invalid")
 	}
 	parsed := make(map[string]jwksEntry, len(doc.Keys))
+	seenKids := make(map[string]bool, len(doc.Keys))
 	duplicateKids := make(map[string]bool)
 	for _, k := range doc.Keys {
 		if k.Kid == "" || (k.Use != "" && k.Use != "sig") {
@@ -275,12 +280,13 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 		if duplicateKids[k.Kid] {
 			continue
 		}
-		if _, exists := parsed[k.Kid]; exists {
+		if seenKids[k.Kid] {
 			delete(parsed, k.Kid)
 			duplicateKids[k.Kid] = true
 			log.Printf("jwks: ignoring duplicate kid=%s", k.Kid)
 			continue
 		}
+		seenKids[k.Kid] = true
 		if pub, err := parseJWK(k); err == nil {
 			parsed[k.Kid] = jwksEntry{pub: pub, alg: strings.TrimSpace(k.Alg)}
 		}

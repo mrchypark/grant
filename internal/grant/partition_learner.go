@@ -151,8 +151,17 @@ func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, c
 		consistency = "local"
 	}
 	res, err := p.Query(ctx, consistency,
-		"SELECT payload_json FROM provider_authz_projection WHERE entry_kind='http_capability_active' AND partition_id=? LIMIT 1",
-		p.providerID)
+		`SELECT payload_json FROM provider_authz_projection
+		 WHERE entry_kind='http_capability_active'
+		   AND partition_id=?
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection ps
+		     WHERE ps.entry_kind='provider_status'
+		       AND ps.partition_id=?
+		       AND ps.allow=1
+		   )
+		 LIMIT 1`,
+		p.providerID, p.providerID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -204,7 +213,8 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 	client.Active = res.Rows[0][0] == int64(1)
 	if vu, ok := res.Rows[0][1].(string); ok && vu != "" {
 		client.ValidUntil = &vu
-		if t, parseErr := time.Parse(time.RFC3339Nano, vu); parseErr == nil && !time.Now().UTC().Before(t) {
+		t, parseErr := time.Parse(time.RFC3339Nano, vu)
+		if parseErr != nil || !time.Now().UTC().Before(t) {
 			client.Active = false
 		}
 	}

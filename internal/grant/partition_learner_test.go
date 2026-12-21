@@ -96,6 +96,7 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 			Slot:      10,
 			Columns:   cols,
 			Rows: [][]any{
+				{"provider-a", "provider:provider-a", "provider_status", "", "", "", "", int64(1), nil, `{"name":"Provider A"}`},
 				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
 				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
 			},

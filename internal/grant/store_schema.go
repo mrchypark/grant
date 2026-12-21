@@ -167,7 +167,7 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 		return fmt.Errorf("active legacy field authorization is incompatible with coarse deployment")
 	}
 	if rowInt(rows[0], "grpc_objects") != 5 {
-		return fmt.Errorf("gRPC capability schema is incomplete")
+		return fmt.Errorf("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
 	}
 	return s.coarsePreflight(ctx, consistency)
 }
