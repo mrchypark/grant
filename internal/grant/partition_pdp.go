@@ -29,6 +29,9 @@ func NewPartitionPDP(learner *PartitionLearner, verifier *JWKSVerifier, cfg Part
 	if learner == nil {
 		return nil, fmt.Errorf("partition learner is required")
 	}
+	if learner.ProviderID() == "grant-management" {
+		return nil, fmt.Errorf("partition PDP does not support grant-management platform provider")
+	}
 	if verifier == nil {
 		return nil, fmt.Errorf("JWKS verifier is required")
 	}
@@ -132,6 +135,7 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 		   AND rb.allow=1
 		   AND (
 		     (rb.subject_type='user' AND rb.subject_id=?) OR
+		     (rb.subject_type='organization' AND rb.subject_id=?) OR
 		     (rb.subject_type='group' AND EXISTS (
 		       SELECT 1 FROM provider_authz_projection gm
 		       WHERE gm.entry_kind='group_membership'
@@ -147,7 +151,7 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
 		   )`,
 		p.learner.ProviderID(), org, actionID, resourceType, resourceID,
-		userID, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
+		userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
 	if err != nil {
 		return false, serviceError(503, "unavailable: authorization projection query failed")
 	}
@@ -399,7 +403,8 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 }
 
 func (p *PartitionPDP) DecideGRPCCapability(ctx context.Context, token, org string, in GRPCCapabilityDecisionInput) (GRPCCapabilityDecision, error) {
-	if strings.TrimSpace(token) == "" {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		return GRPCCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
 	}
 	if err := exactValue("organizationId", org, 256); err != nil {

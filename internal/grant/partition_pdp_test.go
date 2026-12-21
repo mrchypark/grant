@@ -157,4 +157,8 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 	if _, err := stalePDP.ActiveGRPCCapabilityCatalog(context.Background(), providerID); ErrorStatus(err) != 503 {
 		t.Fatalf("expected 503 for stale projection, got %v", err)
 	}
+	mgmtLearner := &PartitionLearner{providerID: "grant-management"}
+	if _, err := NewPartitionPDP(mgmtLearner, verifier, PartitionPDPConfig{PEPClientID: pepID}); err == nil {
+		t.Fatal("expected NewPartitionPDP to reject grant-management provider")
+	}
 }

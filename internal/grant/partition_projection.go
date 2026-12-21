@@ -4,8 +4,102 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 )
+
+type partitionDirtyTracker struct {
+	mu          sync.Mutex
+	allDirty    bool
+	providers   map[string]bool
+	reconciling bool
+}
+
+var storeDirtyTrackers sync.Map // map[*Store]*partitionDirtyTracker
+
+func dirtyTrackerFor(s *Store) *partitionDirtyTracker {
+	v, ok := storeDirtyTrackers.Load(s)
+	if ok {
+		return v.(*partitionDirtyTracker)
+	}
+	t := &partitionDirtyTracker{providers: make(map[string]bool)}
+	actual, _ := storeDirtyTrackers.LoadOrStore(s, t)
+	return actual.(*partitionDirtyTracker)
+}
+
+func (s *Store) markPartitionDirty(providerID string, all bool) {
+	t := dirtyTrackerFor(s)
+	t.mu.Lock()
+	if all {
+		t.allDirty = true
+		clear(t.providers)
+	} else if !t.allDirty && providerID != "" {
+		t.providers[providerID] = true
+	}
+	start := !t.reconciling
+	if start {
+		t.reconciling = true
+	}
+	t.mu.Unlock()
+	if start {
+		go s.reconcileDirtyPartitions(t)
+	}
+}
+
+func (s *Store) reconcileDirtyPartitions(t *partitionDirtyTracker) {
+	backoff := 200 * time.Millisecond
+	for {
+		t.mu.Lock()
+		all := t.allDirty
+		var pids []string
+		if !all {
+			for pid := range t.providers {
+				pids = append(pids, pid)
+			}
+		}
+		if !all && len(pids) == 0 {
+			t.reconciling = false
+			t.mu.Unlock()
+			return
+		}
+		t.allDirty = false
+		clear(t.providers)
+		t.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		var failed bool
+		if all {
+			if _, err := s.RefreshAllActiveProviderAuthzProjections(ctx); err != nil {
+				slog.Warn("partition projection reconcile (all) failed; retrying", "error", err)
+				t.mu.Lock()
+				t.allDirty = true
+				t.mu.Unlock()
+				failed = true
+			}
+		} else {
+			for _, pid := range pids {
+				if _, err := s.RefreshProviderAuthzProjection(ctx, pid); err != nil {
+					slog.Warn("partition projection reconcile failed; retrying", "provider", pid, "error", err)
+					t.mu.Lock()
+					if !t.allDirty {
+						t.providers[pid] = true
+					}
+					t.mu.Unlock()
+					failed = true
+				}
+			}
+		}
+		cancel()
+		if failed {
+			time.Sleep(backoff)
+			if backoff < 5*time.Second {
+				backoff *= 2
+			}
+		} else {
+			backoff = 200 * time.Millisecond
+		}
+	}
+}
 
 // RefreshProviderAuthzProjection atomically rebuilds the CQRS
 // provider_authz_projection rows for one provider inside a single SQL
@@ -216,25 +310,32 @@ func (s *Store) RefreshAllActiveProviderAuthzProjections(ctx context.Context) (i
 	return total, nil
 }
 
-// notifyPartitionRefresh best-effort refreshes one provider's projection after
-// a committed voter mutation. Only logs on error so the primary mutation result
-// is never masked.
+// notifyPartitionRefresh refreshes one provider's projection using a detached
+// timeout context so caller cancellation cannot drop a committed change. Any
+// failure marks the provider dirty for automatic background reconciliation.
 func (s *Service) notifyPartitionRefresh(ctx context.Context, providerID string) {
 	if s == nil || s.store == nil || !s.store.hasLocalDB() || providerID == "" {
 		return
 	}
-	if _, err := s.store.RefreshProviderAuthzProjection(ctx, providerID); err != nil {
-		slog.Warn("automatic partition projection refresh failed", "provider", providerID, "error", err)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.store.RefreshProviderAuthzProjection(rctx, providerID); err != nil {
+		slog.Warn("automatic partition projection refresh failed; queued for retry", "provider", providerID, "error", err)
+		s.store.markPartitionDirty(providerID, false)
 	}
 }
 
-// notifyAllPartitionsRefresh best-effort refreshes all active provider
-// projections after a committed global mutation.
+// notifyAllPartitionsRefresh refreshes all active provider projections using a
+// detached timeout context. Any failure marks all providers dirty for automatic
+// background reconciliation.
 func (s *Service) notifyAllPartitionsRefresh(ctx context.Context) {
 	if s == nil || s.store == nil || !s.store.hasLocalDB() {
 		return
 	}
-	if _, err := s.store.RefreshAllActiveProviderAuthzProjections(ctx); err != nil {
-		slog.Warn("automatic global partition projection refresh failed", "error", err)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if _, err := s.store.RefreshAllActiveProviderAuthzProjections(rctx); err != nil {
+		slog.Warn("automatic global partition projection refresh failed; queued for retry", "error", err)
+		s.store.markPartitionDirty("", true)
 	}
 }
