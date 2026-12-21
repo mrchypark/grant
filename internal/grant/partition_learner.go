@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -108,7 +109,9 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			_ = p.Sync(ctx)
+			if err := p.Sync(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
+			}
 		}
 	}
 }
@@ -178,16 +181,28 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		return false, res.AppliedSlot, nil
 	}
 	now := time.Now().UTC()
-	if vf, ok := res.Rows[0][1].(string); ok && vf != "" {
-		t, parseErr := time.Parse(time.RFC3339Nano, vf)
-		if parseErr != nil || now.Before(t) {
+	if res.Rows[0][1] != nil {
+		vf, ok := res.Rows[0][1].(string)
+		if !ok {
 			return false, res.AppliedSlot, nil
 		}
+		if vf != "" {
+			t, parseErr := time.Parse(time.RFC3339Nano, vf)
+			if parseErr != nil || now.Before(t) {
+				return false, res.AppliedSlot, nil
+			}
+		}
 	}
-	if vu, ok := res.Rows[0][2].(string); ok && vu != "" {
-		t, parseErr := time.Parse(time.RFC3339Nano, vu)
-		if parseErr != nil || !now.Before(t) {
+	if res.Rows[0][2] != nil {
+		vu, ok := res.Rows[0][2].(string)
+		if !ok {
 			return false, res.AppliedSlot, nil
+		}
+		if vu != "" {
+			t, parseErr := time.Parse(time.RFC3339Nano, vu)
+			if parseErr != nil || !now.Before(t) {
+				return false, res.AppliedSlot, nil
+			}
 		}
 	}
 	return true, res.AppliedSlot, nil
@@ -315,11 +330,16 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 		return nil, res.AppliedSlot, fmt.Errorf("decode projected PEP client: %w", err)
 	}
 	client.Active = res.Rows[0][0] == int64(1)
-	if vu, ok := res.Rows[0][1].(string); ok && vu != "" {
-		client.ValidUntil = &vu
-		t, parseErr := time.Parse(time.RFC3339Nano, vu)
-		if parseErr != nil || !time.Now().UTC().Before(t) {
+	if res.Rows[0][1] != nil {
+		vu, ok := res.Rows[0][1].(string)
+		if !ok {
 			client.Active = false
+		} else if vu != "" {
+			client.ValidUntil = &vu
+			t, parseErr := time.Parse(time.RFC3339Nano, vu)
+			if parseErr != nil || !time.Now().UTC().Before(t) {
+				client.Active = false
+			}
 		}
 	}
 	return &client, res.AppliedSlot, nil

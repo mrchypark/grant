@@ -152,16 +152,28 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 		return false, serviceError(503, "unavailable: authorization projection query failed")
 	}
 	for _, row := range res.Rows {
-		if vf, ok := row[0].(string); ok && vf != "" {
-			t, parseErr := time.Parse(time.RFC3339Nano, vf)
-			if parseErr != nil || now.Before(t) {
+		if row[0] != nil {
+			vf, ok := row[0].(string)
+			if !ok {
 				continue
 			}
+			if vf != "" {
+				t, parseErr := time.Parse(time.RFC3339Nano, vf)
+				if parseErr != nil || now.Before(t) {
+					continue
+				}
+			}
 		}
-		if vu, ok := row[1].(string); ok && vu != "" {
-			t, parseErr := time.Parse(time.RFC3339Nano, vu)
-			if parseErr != nil || !now.Before(t) {
+		if row[1] != nil {
+			vu, ok := row[1].(string)
+			if !ok {
 				continue
+			}
+			if vu != "" {
+				t, parseErr := time.Parse(time.RFC3339Nano, vu)
+				if parseErr != nil || !now.Before(t) {
+					continue
+				}
 			}
 		}
 		return true, nil
@@ -169,14 +181,7 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 	return false, nil
 }
 
-func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
-	if err := p.checkFreshAndProvider(provider); err != nil {
-		return ActiveHttpCapabilityCatalog{}, err
-	}
-	pep, err := p.activeUserPEP(ctx)
-	if err != nil {
-		return ActiveHttpCapabilityCatalog{}, err
-	}
+func (p *PartitionPDP) httpCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient) (ActiveHttpCapabilityCatalog, error) {
 	cat, _, err := p.learner.GetActiveHTTPCapabilityCatalog(ctx, "local")
 	if err != nil {
 		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: HTTP capability catalog read failed")
@@ -206,14 +211,18 @@ func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider
 	}, nil
 }
 
-func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {
+func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
 	if err := p.checkFreshAndProvider(provider); err != nil {
-		return ActiveGRPCCatalog{}, err
+		return ActiveHttpCapabilityCatalog{}, err
 	}
 	pep, err := p.activeUserPEP(ctx)
 	if err != nil {
-		return ActiveGRPCCatalog{}, err
+		return ActiveHttpCapabilityCatalog{}, err
 	}
+	return p.httpCatalogWithPEP(ctx, provider, pep)
+}
+
+func (p *PartitionPDP) grpcCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient) (ActiveGRPCCatalog, error) {
 	cat, _, err := p.learner.GetActiveGRPCCapabilityCatalog(ctx, "local")
 	if err != nil {
 		return ActiveGRPCCatalog{}, serviceError(503, "unavailable: gRPC capability catalog read failed")
@@ -231,20 +240,54 @@ func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider
 		}
 		caps = wrapped.Capabilities
 	}
+	now := time.Now().UTC()
+	var validUntil *string
+	if pep.ValidUntil != nil && *pep.ValidUntil != "" {
+		validUntil = pep.ValidUntil
+	}
+	expires, err := grpcPEPLeaseExpiry(ProviderPepClient{
+		ProviderID:        provider,
+		PepClientID:       pep.PepClientID,
+		AuthorizationMode: pep.AuthorizationMode,
+		Lifecycle:         pep.Lifecycle,
+		PolicyRevision:    pep.PolicyRevision,
+		ValidUntil:        validUntil,
+	}, now, 30*time.Second)
+	if err != nil {
+		return ActiveGRPCCatalog{}, err
+	}
 	return ActiveGRPCCatalog{
 		SchemaVersion:     1,
 		ProviderID:        provider,
 		PEPClientID:       pep.PepClientID,
+		AuthorizationMode: pep.AuthorizationMode,
 		PEPPolicyRevision: pep.PolicyRevision,
 		Generation:        uint64(cat.Generation),
 		CatalogDigest:     cat.CatalogDigest,
+		IssuedAt:          now.Format(time.RFC3339Nano),
+		ExpiresAt:         expires.Format(time.RFC3339Nano),
 		Capabilities:      caps,
 	}, nil
 }
 
+func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {
+	if err := p.checkFreshAndProvider(provider); err != nil {
+		return ActiveGRPCCatalog{}, err
+	}
+	pep, err := p.activeUserPEP(ctx)
+	if err != nil {
+		return ActiveGRPCCatalog{}, err
+	}
+	return p.grpcCatalogWithPEP(ctx, provider, pep)
+}
+
 func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org string, in HttpCapabilityDecisionInput) (HttpCapabilityDecision, error) {
-	if strings.TrimSpace(token) == "" {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		return HttpCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
+	}
+	if in.WireVersion != 2 {
+		return HttpCapabilityDecision{}, serviceError(400, "unsupported HTTP capability wire version")
 	}
 	if err := p.checkFreshAndProvider(in.ProviderID); err != nil {
 		return HttpCapabilityDecision{}, err
@@ -259,7 +302,7 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	if CredentialDigest(token) != in.ProviderCredentialDigest {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
-	cat, err := p.ActiveHttpCapabilityCatalog(ctx, in.ProviderID)
+	cat, err := p.httpCatalogWithPEP(ctx, in.ProviderID, pep)
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
@@ -276,6 +319,15 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	}
 	if matched == nil {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: HTTP capability is not active")
+	}
+	if matched.AccessMode != "authorized" {
+		return HttpCapabilityDecision{}, serviceError(403, "forbidden: HTTP capability is not authorized mode")
+	}
+	if matched.Batch != nil || matched.ResponseAuthorization != nil || matched.RecordScope != nil {
+		return HttpCapabilityDecision{}, serviceError(412, "precondition failed: partition PDP does not support batch, response, or record-scope capabilities")
+	}
+	if matched.ActionID == nil || matched.Resource == nil {
+		return HttpCapabilityDecision{}, serviceError(503, "authorized capability action or resource missing")
 	}
 	if err := validateHTTPRequestEvidence(*matched, in); err != nil {
 		return HttpCapabilityDecision{}, err
@@ -296,10 +348,7 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	if matched.ActionID == nil {
-		return HttpCapabilityDecision{}, serviceError(503, "authorized capability action missing")
-	}
-	allowed, err := p.isActionAllowed(ctx, userID, org, *matched.ActionID, in.ResourceType, in.ResourceID)
+	allowed, err := p.isActionAllowed(ctx, userID, org, *matched.ActionID, matched.Resource.ResourceType, in.ResourceID)
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
@@ -372,7 +421,7 @@ func (p *PartitionPDP) DecideGRPCCapability(ctx context.Context, token, org stri
 	if pep.PepClientID != in.PEPClientID || pep.PolicyRevision != in.PEPPolicyRevision {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: gRPC PEP policy binding mismatch")
 	}
-	cat, err := p.ActiveGRPCCapabilityCatalog(ctx, in.ProviderID)
+	cat, err := p.grpcCatalogWithPEP(ctx, in.ProviderID, pep)
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
@@ -469,6 +518,9 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 	}
 	results := make([]AuthorizationDecision, len(checks))
 	for i, check := range checks {
+		if err := ctx.Err(); err != nil {
+			return UserBatchCheckResult{}, serviceError(503, "unavailable: request canceled")
+		}
 		if strings.TrimSpace(check.Resource.ProviderID) != provider {
 			return UserBatchCheckResult{}, serviceError(400, "resource provider must match path provider")
 		}

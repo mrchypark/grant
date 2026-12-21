@@ -137,4 +137,24 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 	if err != nil || len(batch.Results) != 3 || !batch.Results[0].Allowed || batch.Results[1].Allowed || batch.Results[2].Allowed {
 		t.Fatalf("unexpected batch results: %+v err=%v", batch, err)
 	}
+
+	grpcCat, err := pdp.ActiveGRPCCapabilityCatalog(context.Background(), providerID)
+	if err != nil || grpcCat.AuthorizationMode != "user" || grpcCat.IssuedAt == "" || grpcCat.ExpiresAt == "" {
+		t.Fatalf("expected ActiveGRPCCapabilityCatalog with AuthorizationMode/IssuedAt/ExpiresAt: %+v err=%v", grpcCat, err)
+	}
+
+	if _, err := pdp.DecideHttpCapability(context.Background(), bearer, orgID, HttpCapabilityDecisionInput{WireVersion: 1, ProviderID: providerID}); ErrorStatus(err) != 400 {
+		t.Fatalf("expected 400 for unsupported wire version, got %v", err)
+	}
+	if _, err := pdp.ActiveGRPCCapabilityCatalog(context.Background(), "other-provider"); ErrorStatus(err) != 403 {
+		t.Fatalf("expected 403 for provider mismatch, got %v", err)
+	}
+	stalePDP, err := NewPartitionPDP(learner, verifier, PartitionPDPConfig{PEPClientID: pepID, MaxStaleness: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if _, err := stalePDP.ActiveGRPCCapabilityCatalog(context.Background(), providerID); ErrorStatus(err) != 503 {
+		t.Fatalf("expected 503 for stale projection, got %v", err)
+	}
 }

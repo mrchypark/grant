@@ -259,9 +259,16 @@ func resolveJWKSKey(ctx context.Context, cfg JWTConfig, client *http.Client, cac
 				cache.unknownKids = make(map[string]time.Time)
 			}
 			if len(cache.unknownKids) >= 256 {
-				cache.unknownKids = make(map[string]time.Time)
+				cutoff := time.Now()
+				for k, exp := range cache.unknownKids {
+					if !cutoff.Before(exp) {
+						delete(cache.unknownKids, k)
+					}
+				}
 			}
-			cache.unknownKids[kid] = time.Now().Add(unknownKidNegativeTTL)
+			if len(cache.unknownKids) < 512 {
+				cache.unknownKids[kid] = time.Now().Add(unknownKidNegativeTTL)
+			}
 			cache.mu.Unlock()
 		}
 	} else if !fresh && ok && withinStaleWindow {
@@ -288,6 +295,9 @@ func refreshJWKS(ctx context.Context, cfg JWTConfig, client *http.Client, cache 
 		return nil
 	}
 	if recentlyRefreshed {
+		if fresh {
+			return serviceError(401, "unauthorized: unknown jwt key id")
+		}
 		return serviceError(503, "unavailable: jwks refresh in backoff")
 	}
 

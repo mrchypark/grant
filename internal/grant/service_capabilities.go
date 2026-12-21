@@ -57,7 +57,7 @@ func (s *Service) configuredPEP(ctx context.Context, provider string) (ProviderP
 	if err = requireActivePEP(pep, time.Now()); err != nil {
 		return ProviderPepClient{}, err
 	}
-	if !s.store.hasLocalDB() && s.cfg.Database.LocalNodeRole != "learner" && pep.AuthorizationMode != "application" {
+	if !s.store.hasLocalDB() && pep.AuthorizationMode != "application" {
 		return ProviderPepClient{}, serviceError(503, "unavailable: PEP policy requires local fenced authority")
 	}
 	return pep, nil

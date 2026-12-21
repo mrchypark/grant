@@ -65,6 +65,7 @@ func (s *Service) ReplaceRoleActionsAuthorized(ctx context.Context, user, org, i
 	if err != nil {
 		return nil, err
 	}
+	s.notifyAllPartitionsRefresh(ctx)
 	return serviceRows[Action](ctx, s, ReadStrong, "SELECT a.* FROM actions a JOIN role_actions ra ON ra.action_id=a.id WHERE ra.role_id=? ORDER BY a.code", id)
 }
 func (s *Service) ListRoleBindingsAuthorized(ctx context.Context, user, org string, c ReadConsistency) ([]RoleBinding, error) {

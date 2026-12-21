@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
@@ -69,10 +71,18 @@ func runPartitionLearner(ctx context.Context) error {
 	if err := learner.Sync(ctx); err != nil {
 		slog.Warn("initial partition learner sync failed; background refresh will retry", "provider", providerID, "error", err)
 	}
+	var refreshWG sync.WaitGroup
+	refreshCtx, stopRefresh := context.WithCancel(ctx)
+	refreshWG.Add(1)
 	go func() {
-		if err := learner.RunRefresh(ctx, refresh); err != nil && ctx.Err() == nil {
+		defer refreshWG.Done()
+		if err := learner.RunRefresh(refreshCtx, refresh); err != nil && refreshCtx.Err() == nil {
 			slog.Warn("partition learner refresh loop stopped", "provider", providerID, "error", err)
 		}
+	}()
+	defer func() {
+		stopRefresh()
+		refreshWG.Wait()
 	}()
 
 	requireAppAuth := func(w http.ResponseWriter, r *http.Request) bool {
@@ -132,6 +142,10 @@ func runPartitionLearner(ctx context.Context) error {
 		if !requireAppAuth(w, r) {
 			return
 		}
+		if !learner.IsFresh(maxStaleness) {
+			http.Error(w, "partition projection is stale", http.StatusServiceUnavailable)
+			return
+		}
 		var req grant.ProjectionCheckRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 		dec.DisallowUnknownFields()
@@ -180,6 +194,10 @@ func runPartitionLearner(ctx context.Context) error {
 			http.Error(w, "forbidden: provider partition mismatch", http.StatusForbidden)
 			return
 		}
+		if !learner.IsFresh(maxStaleness) {
+			http.Error(w, "partition projection is stale", http.StatusServiceUnavailable)
+			return
+		}
 		cat, _, err := learner.GetActiveHTTPCapabilityCatalog(r.Context(), "local")
 		if err != nil {
 			slog.Warn("partition catalog read failed", "provider", providerID, "error", err)
@@ -204,14 +222,29 @@ func runPartitionLearner(ctx context.Context) error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	stopGRPC := func() {}
 	if pdpAddr := strings.TrimSpace(os.Getenv(pdpGRPCListenEnv)); pdpAddr != "" {
 		jwksURL := strings.TrimSpace(os.Getenv("GRANT_JWT_JWKS_URL"))
 		issuer := strings.TrimSpace(os.Getenv("GRANT_JWT_ISSUER"))
 		audience := strings.TrimSpace(os.Getenv("GRANT_JWT_AUDIENCE"))
+		pepClientID := strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID"))
 		if jwksURL == "" || issuer == "" || audience == "" {
 			return fmt.Errorf("partition learner gRPC PDP requires GRANT_JWT_JWKS_URL, GRANT_JWT_ISSUER, and GRANT_JWT_AUDIENCE")
+		}
+		if appAuthKey == "" {
+			return fmt.Errorf("partition learner gRPC PDP requires GRANT_APP_AUTH_KEY")
+		}
+		if pepClientID == "" {
+			return fmt.Errorf("partition learner gRPC PDP requires GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID")
+		}
+		var jwksTTL uint64
+		if raw := strings.TrimSpace(os.Getenv("GRANT_JWT_JWKS_CACHE_TTL_SECONDS")); raw != "" {
+			parsed, err := strconv.ParseUint(raw, 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid GRANT_JWT_JWKS_CACHE_TTL_SECONDS")
+			}
+			jwksTTL = parsed
 		}
 		pdpCfg, err := pdpGRPCFromEnv(grant.DatabaseConfig{RuntimeMode: "partition-learner"})
 		if err != nil {
@@ -223,13 +256,14 @@ func runPartitionLearner(ctx context.Context) error {
 		}
 		defer func() { _ = pdpListener.Close() }()
 		verifier := grant.NewJWKSVerifier(grant.JWTConfig{
-			JWKSURL:  jwksURL,
-			Issuer:   issuer,
-			Audience: audience,
-			ClientID: strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
+			JWKSURL:             jwksURL,
+			Issuer:              issuer,
+			Audience:            audience,
+			ClientID:            strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
+			JWKSCacheTTLSeconds: jwksTTL,
 		}, nil)
 		partitionPDP, err := grant.NewPartitionPDP(learner, verifier, grant.PartitionPDPConfig{
-			PEPClientID:  strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID")),
+			PEPClientID:  pepClientID,
 			MaxStaleness: maxStaleness,
 		})
 		if err != nil {
@@ -241,7 +275,11 @@ func runPartitionLearner(ctx context.Context) error {
 	go func() { errCh <- server.ListenAndServe() }()
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, http.ErrServerClosed) {
+		stopGRPC()
+		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 	case <-ctx.Done():
