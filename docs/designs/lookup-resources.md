@@ -23,8 +23,8 @@ This specification extends the existing **`/filter` endpoints** to support **pag
 | Endpoint | Auth | Consistency & Fencing | Learner Node |
 |---|---|---|---|
 | `POST /api/v1/authz/filter` | `master` (`x-grant-master-key`) | `?consistency=strong` supported on voter; `localReplicaRead` (`readScope` fencing) on learner | **Allowed** (`masterAuthorizationRead`) |
-| `POST /api/v1/application-authz/filter` | `application` (`x-grant-app-auth-key` + Bearer/Gateway + `x-organization-id`) | `ReadStrong` + `localReplicaRead` (`readScope` fencing on learner) | **Allowed** (`applicationAuthorizationRead`) |
-| `POST /api/v2/providers/{providerId}/authz/filter` | `application` (`x-grant-app-auth-key` + Goauthy `Bearer` + `x-organization-id`; no Gateway) | `ReadStrong` inside `capabilityAuthorizationRead` (`readScope` 3s retry + final `SELECT 1` proof) | **Allowed** (`providerUserAuthorizationRead`) |
+| `POST /api/v1/application-authz/filter` | `application` (`x-grant-app-auth-key` + `Bearer` JWT + `x-organization-id`) | `ReadStrong` + `localReplicaRead` (`readScope` fencing on learner) | **Allowed** (`applicationAuthorizationRead`) |
+| `POST /api/v2/providers/{providerId}/authz/filter` | `application` (`x-grant-app-auth-key` + `Bearer` JWT + `x-organization-id`) | `ReadStrong` inside `capabilityAuthorizationRead` (`readScope` 3s retry + final `SELECT 1` proof) | **Allowed** (`providerUserAuthorizationRead`) |
 
 ### 3.2 Request Payloads (Reverse-Lookup Mode)
 
@@ -78,7 +78,7 @@ This specification extends the existing **`/filter` endpoints** to support **pag
 - `providerId`, `resourceType`, `action` (and `subject.type`, `subject.id`, `subject.orgId` on v1 `authz`) are required non-empty strings (`422` on missing/empty).
 - `action` is the canonical `actions.id` (e.g. `example-service.workspace.read`), **not** `actions.code`.
 - `limit` (`*int` with `optional:"true"`): omitted or `null` defaults to `100`. Values `<= 0` when explicitly provided or `> 1000` return `400 Bad Request`.
-- `cursor` (`*string` with `optional:"true"`): omitted, `null`, or `""` starts from the beginning; non-empty values are used verbatim (untrimmed) as an opaque keyset token.
+- `cursor` (`*string` with `optional:"true"`): omitted, `null`, or `""` starts from the beginning; non-empty values are trimmed with `strings.TrimSpace` before comparison as an opaque keyset token.
 
 ### 3.3 Response Payloads
 
@@ -90,7 +90,7 @@ This specification extends the existing **`/filter` endpoints** to support **pag
 }
 ```
 
-**v2 (`providers/{providerId}/authz/lookup-resources`)**:
+**v2 (`providers/{providerId}/authz/filter`)**:
 ```json
 {
   "resource_ids": ["ws-0043", "ws-0044"],
@@ -98,7 +98,7 @@ This specification extends the existing **`/filter` endpoints** to support **pag
   "pepPolicyRevision": 12
 }
 ```
-- Matches `UserFilterResult` (`json:"resource_ids"`, `pepPolicyRevision`).
+- Matches `UserLookupResourcesResult` (`json:"resource_ids"`, `next_cursor`, `pepPolicyRevision`).
 - `resource_ids` is always a JSON array (`[]` when empty, never `null`), sorted ascending in SQLite `BINARY` order.
 - `next_cursor` has `omitempty` and is omitted when `<= limit` rows are returned (last/empty page) on both v1 and v2.
 - On v2, if `out.PEPPolicyRevision <= 0 || out.ResourceIDs == nil`, the handler returns `503` (`"incomplete provider user authorization result"`).
@@ -111,8 +111,8 @@ Implemented in `internal/grant/store_authz.go`:
 
 ### 4.1 Caller & Mode Pre-Checks
 - **`v1/authz`**: No pre-auth lookup; if `users`, `service_providers`, `organizations`, or `actions` gates fail in SQL, returns `200 {"resource_ids": []}` (does not support `allow_inactive_self_reactivation`).
-- **`v1/application-authz`**: Resolves caller identity via `Bearer` JWT/JWKS verification, verifies active local `users` + `organizations` + `applications` (`rauthy_client_id`), failing closed (`401`/`403`) on invalid/inactive user, org, or app.
-- **`v2/providers/{providerId}/authz`**: Requires `AuthProviderMode() == "goauthy"` (`403`), validates `configuredPEP` (`authorization_mode = 'user'`, active/unexpired, `policy_revision > 0`), pre-validates `SELECT id, provider_id FROM actions WHERE id = ?` (`404` if missing, `400` if `action.ProviderID != providerId`), and verifies final `SELECT 1` `readScope` proof (`scope.pinned && !scope.changed && scope.slot >= scope.fence`, `503` otherwise).
+- **`v1/application-authz`**: Resolves caller identity via `Bearer` JWT/JWKS verification, verifies active local `users` + `organizations` + `applications` (retained SQL column `rauthy_client_id`), failing closed (`401`/`403`) on invalid/inactive user, org, or app.
+- **`v2/providers/{providerId}/authz`**: Resolves caller identity via `Bearer` JWT/JWKS verification (`externalIdentity`), validates `configuredPEP` (`authorization_mode = 'user'`, active/unexpired, `policy_revision > 0`), pre-validates `SELECT id, provider_id FROM actions WHERE id = ?` (`404` if missing, `400` if `action.ProviderID != providerId`), and verifies final `SELECT 1` `readScope` proof (`scope.pinned && !scope.changed && scope.slot >= scope.fence`, `503` otherwise).
 
 ### 4.2 SQL Query & Guards
 1. **Eligibility Gates**:
@@ -138,12 +138,11 @@ Implemented in `internal/grant/store_authz.go`:
 ## 5. Inventory, Wiring, & Documentation Updates
 
 - **API Wiring**:
-  - `internal/api/authz.go`: Register `/api/v1/authz/lookup-resources` and `/api/v1/application-authz/lookup-resources`; update `applicationAuthorizationBody` type switch.
-  - `internal/api/provider_user_authz.go`: Register `/api/v2/providers/{providerId}/authz/lookup-resources`; update `providerUserAuthorizationRead` and `providerUserAuthorizationBody` type switch.
-  - `internal/api/http.go`: Update `applicationAuthorizationRead` to include `/api/v1/application-authz/lookup-resources`.
+  - `internal/api/authz.go`: Extend `/api/v1/authz/filter` and `/api/v1/application-authz/filter` to support reverse-lookup mode (`resource: { provider, type }`).
+  - `internal/api/provider_user_authz.go`: Extend `/api/v2/providers/{providerId}/authz/filter` to support reverse-lookup mode.
+  - `internal/api/http.go`: Keep `/api/v1/authz/filter` and `/api/v1/application-authz/filter` allowed on learners with `readScope` fencing.
 - **Inventory & Tests**:
   - `internal/api/testdata/routes-voter.txt` & `internal/api/management_inventory_test.go` (`excluded` map)
-  - `internal/api/http_test.go` (`TestLearnerOnlyPublishesPDP` asserting `503` on `/api/v1/authz/lookup-resources` for learners)
-  - `internal/api/provider_user_authz_test.go` (boundary + real-replica tests) & `internal/grant/service_user_authz_test.go` / store pagination tests
+  - `internal/api/lookup_resources_test.go` and `internal/api/provider_user_authz_test.go` / `internal/grant/service_user_authz_test.go`
 - **Docs**:
-  - Update `docs/SPEC.md`, `docs/authorization-model.md`, and `docs/provider-user-authorization.md` (updating the "exactly two private read operations" statement to include `lookup-resources`).
+  - Keep `docs/SPEC.md`, `docs/authorization-model.md`, and `docs/provider-user-authorization.md` aligned with the unified `/filter` contract.
