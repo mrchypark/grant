@@ -181,7 +181,7 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 		Provider:       provider,
 		ExternalUserID: sub,
 		ClientID:       clientID,
-		Issuer:         strings.TrimSpace(claims.Iss),
+		Issuer:         "",
 		Email:          email,
 		DisplayName:    name,
 		Active:         true,

@@ -230,7 +230,7 @@ func TestPDPGRPCUsesGrantCatalogAndRBAC(t *testing.T) {
 		t.Fatalf("gRPC catalog: %+v %v", grpcCatalog, err)
 	}
 
-	verifiedSubject := "goauthy:" + fixture.issuer.URL + "/" + subject
+	verifiedSubject := subject
 	emptyDigest := pdpTestDigest("")
 	pathParam := "itemId"
 	httpEvidence := grant.HttpCapabilityDecisionInput{

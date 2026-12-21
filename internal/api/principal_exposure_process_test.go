@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -244,58 +246,62 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 		"missing-scope":  {"resource-owner", "fixture-login", "https://grant.example.test/", "resource-owner", false, true},
 	}
 	byToken := make(map[string]principalExposureClaims)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jwksKid = "fixture-ed25519-key"
+	jwksDoc := map[string]any{
+		"keys": []map[string]any{{
+			"kty": "OKP",
+			"use": "sig",
+			"alg": "EdDSA",
+			"kid": jwksKid,
+			"crv": "Ed25519",
+			"x":   base64.RawURLEncoding.EncodeToString(pub),
+		}},
+	}
 	f.issuer = principalExposureServer(t, ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/oidc/introspect":
+		case "/.well-known/jwks.json":
 			f.introspections.Add(1)
-			id, secret, ok := r.BasicAuth()
-			if r.Method != http.MethodPost || !ok || id != "fixture-introspector" || secret != "fixture-secret" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			if err := r.ParseForm(); err != nil {
-				http.Error(w, "invalid form", http.StatusBadRequest)
-				return
-			}
-			claims, ok := byToken[r.Form.Get("token")]
-			if !ok {
-				_ = json.NewEncoder(w).Encode(map[string]any{"active": false})
-				return
-			}
-			response := map[string]any{"active": true, "iss": f.issuer.URL, "sub": claims.subject, "client_id": claims.client, "aud": []string{claims.audience}, "scope": "openid grant", "exp": time.Now().Add(time.Hour).Unix(), "token_type": "Bearer"}
-			if claims.wrongIssuer {
-				response["iss"] = "https://other.example.test"
-			}
-			if claims.missingScope {
-				delete(response, "scope")
-			}
-			_ = json.NewEncoder(w).Encode(response)
-		case "/oidc/userinfo":
-			f.userinfos.Add(1)
-			claims, ok := byToken[bearerPrincipalExposureToken(r.Header.Get("Authorization"))]
-			if r.Method != http.MethodGet || !ok {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"sub": claims.profileSubject, "name": "Ordinary User"})
+			_ = json.NewEncoder(w).Encode(jwksDoc)
 		default:
 			http.NotFound(w, r)
 		}
 	}), true)
-	// Seed the immutable lookup before any external request can reach the fixture.
+	headerB64 := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"JWT","kid":"` + jwksKid + `"}`))
 	for name, claims := range variants {
-		payload, err := json.Marshal(map[string]any{"iss": f.issuer.URL, "sub": "resource-owner", "aud": []string{"https://grant.example.test/"}, "exp": time.Now().Add(time.Hour).Unix(), "jti": name})
+		iss := f.issuer.URL
+		if claims.wrongIssuer {
+			iss = "https://other.example.test"
+		}
+		payloadMap := map[string]any{
+			"iss":       iss,
+			"sub":       claims.subject,
+			"client_id": claims.client,
+			"aud":       []string{claims.audience},
+			"exp":       time.Now().Add(time.Hour).Unix(),
+			"name":      "Ordinary User",
+			"jti":       name,
+		}
+		if !claims.missingScope {
+			payloadMap["scope"] = "openid grant"
+		}
+		payload, err := json.Marshal(payloadMap)
 		if err != nil {
 			t.Fatal(err)
 		}
-		token := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".Zml4dHVyZQ"
+		signingInput := headerB64 + "." + base64.RawURLEncoding.EncodeToString(payload)
+		sig := ed25519.Sign(priv, []byte(signingInput))
+		token := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 		f.tokens[name], byToken[token] = token, claims
 	}
 	trustLocalIssuerForGrantAPI(t, f.issuer.Certificate())
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{BootstrapUserID: "fixture-owner", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep", ManagementOrganizationID: "fixture-owner"},
-		Auth:     grant.AuthConfig{ProviderMode: "goauthy", Goauthy: &grant.GoauthyConfig{Issuer: f.issuer.URL, IntrospectionClientID: "fixture-introspector", IntrospectionClientSecret: "fixture-secret", ExpectedClientID: "fixture-login", Resource: "https://grant.example.test/", ApplicationID: "unused-legacy-application", RequiredScopes: []string{"openid", "grant"}}},
+		Auth:     grant.AuthConfig{ProviderMode: "jwks", Rauthy: grant.RauthyConfig{JWKSURL: f.issuer.URL + "/.well-known/jwks.json", Issuer: f.issuer.URL, Audience: "https://grant.example.test/", ClientID: "fixture-login"}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	if configureDB != nil {
@@ -320,7 +326,7 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 		args []any
 	}{
 		{"INSERT INTO users(id,display_name,active,created_at) VALUES('fixture-user','Ordinary User',1,'now')", nil},
-		{"INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-user-identity','fixture-user','goauthy',?,'','resource-owner','now','now','now')", []any{f.issuer.URL}},
+		{"INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-user-identity','fixture-user','jwks','','','resource-owner','now','now','now')", nil},
 		{"INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) VALUES('fixture-member','fixture-owner','fixture-user','member','active','now','now')", nil},
 		{"INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('fixture-provider','Inventory',1,'now','now')", nil},
 		{"INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('fixture-provider.item.read','fixture-provider','item.read','Read','low',0,1,'now','now')", nil},
