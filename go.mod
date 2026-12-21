@@ -3,13 +3,13 @@ module github.com/mrchypark/grant
 go 1.27.5
 
 require (
-	cloud.google.com/go/storage v1.71.1
+	cloud.google.com/go/storage v1.72.0
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
 	github.com/minio/minio-go/v7 v7.4.1
-	github.com/mrchypark/elysdui v0.3.0
-	github.com/mrchypark/rhiza v0.42.0
+	github.com/mrchypark/elysdui v0.23.1
+	github.com/mrchypark/rhiza v0.49.2
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/nlnwa/whatwg-url v0.6.2
 	google.golang.org/api v0.319.0
@@ -77,7 +77,7 @@ require (
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/minio/crc64nvme v1.1.1 // indirect
 	github.com/minio/md5-simd v1.1.2 // indirect
-	github.com/mrchypark/latticedb-go v0.17.0 // indirect
+	github.com/mrchypark/latticedb-go v0.17.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.8.35500 // indirect
@@ -93,10 +93,10 @@ require (
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
-	github.com/quic-go/quic-go v0.66.0 // indirect
+	github.com/quic-go/quic-go v0.67.0 // indirect
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.11.0 // indirect
-	github.com/thanos-io/objstore v0.0.0-20261120121752-6b4540136f59 // indirect
+	github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3 // indirect
 	github.com/tinylib/msgp v1.6.5 // indirect
 	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/zeebo/xxh3 v1.2.1 // indirect

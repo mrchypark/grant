@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/mrchypark/rhiza"
+	"github.com/mrchypark/rhiza/pkg/managedruntime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ type replicaSyncCall struct {
 }
 type Store struct {
 	db            *rhiza.DB
+	managed       *managedruntime.Runtime
 	replica       *rhiza.ReadReplica
 	cfg           Config
 	fenceOnce     sync.Once
@@ -218,12 +220,6 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 	return s, nil
 }
 
-// WaitForPromotion waits for a native learner to become a voter. It has no
-// deadline: membership admission is controlled by an external fence workflow.
-func (s *Store) WaitForPromotion(ctx context.Context) error {
-	return s.waitForReady(ctx, true)
-}
-
 func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 	if s.db == nil {
 		return fmt.Errorf("local Rhiza voter required")
@@ -275,6 +271,9 @@ func (s *Store) Close() error {
 	if s.replica != nil {
 		return s.replica.Close()
 	}
+	if s.managed != nil {
+		return s.managed.Close()
+	}
 	if s.db != nil {
 		return s.db.Close()
 	}
@@ -302,8 +301,8 @@ func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...a
 		req := rhiza.QueryRequest{SQL: sql, Args: sqlArgs(args), Consistency: rhiza.ConsistencyLocal}
 		if s.replica != nil {
 			result, e = s.replica.Query(ctx, req)
-		} else if s.db != nil {
-			result, e = s.db.Query(ctx, req)
+		} else if s.hasLocalDB() {
+			result, e = s.dbQuery(ctx, req)
 		} else {
 			return result, fmt.Errorf("local authority store required")
 		}
@@ -334,7 +333,7 @@ func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...a
 		return rhiza.QueryResponse{}, fmt.Errorf("invalid read consistency")
 	}
 	req := rhiza.QueryRequest{SQL: sql, Args: sqlArgs(args), Consistency: mode}
-	if s.db == nil && (s.replica == nil || mode == rhiza.ConsistencyLinearizable) {
+	if !s.hasLocalDB() && (s.replica == nil || mode == rhiza.ConsistencyLinearizable) {
 		var remote rhiza.QueryResponse
 		err := s.remoteCall(ctx, "/sql/query", req, &remote)
 		if err != nil && consistency == ReadPreferStrong && s.replica != nil && isReadAvailabilityError(err) {
@@ -348,14 +347,14 @@ func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...a
 	if s.replica != nil {
 		result, err = s.replica.Query(ctx, req)
 	} else {
-		result, err = s.db.Query(ctx, req)
+		result, err = s.dbQuery(ctx, req)
 	}
 	if err != nil && consistency == ReadPreferStrong && isReadAvailabilityError(err) {
 		req.Consistency = rhiza.ConsistencyLocal
 		if s.replica != nil {
 			return s.replica.Query(ctx, req)
 		}
-		return s.db.Query(ctx, req)
+		return s.dbQuery(ctx, req)
 	}
 	return result, err
 }
@@ -412,7 +411,7 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 			break
 		}
 	}
-	if s.db == nil {
+	if !s.hasLocalDB() {
 		var r rhiza.ExecuteResponse
 		err := s.remoteCall(ctx, "/sql/execute", rhiza.ExecuteRequest{RequestID: id, Statements: copied}, &r)
 		if err == nil && r.Status != rhiza.MutationCommitted {
@@ -422,7 +421,7 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 	}
 	var r rhiza.ExecuteResponse
 	request := rhiza.ExecuteRequest{RequestID: id, Statements: copied}
-	err := retryNativeOutcome(ctx, func(attempt context.Context) error { var e error; r, e = s.db.Execute(attempt, request); return e })
+	err := retryNativeOutcome(ctx, func(attempt context.Context) error { var e error; r, e = s.dbExecute(attempt, request); return e })
 	if err != nil {
 		return r, err
 	}

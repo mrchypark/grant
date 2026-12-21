@@ -128,16 +128,8 @@ func (s *Service) resolveOnboardingContext(ctx context.Context, token, action st
 		return applicationAuthorizationContext{}, serviceError(403, "local user is inactive")
 	}
 	subject := identity.ExternalUserID
-	if identity.Provider == "pocketbase" {
-		subject = pocketBaseSubject(identity.Issuer, identity.CollectionID, identity.ExternalUserID)
-	} else if identity.Provider == "goauthy" {
-		subject = goauthySubject(identity.Issuer, identity.ExternalUserID)
-	}
 	// Namespace the verified external identity separately from local user IDs.
 	key, _ := json.Marshal([]string{identity.Provider, identity.Issuer, identity.CollectionID, identity.ExternalUserID})
 	audience := identity.ClientID
-	if identity.Provider == "goauthy" {
-		audience = app.ID
-	}
 	return applicationAuthorizationContext{UserID: "onboarding:" + sha256Text(string(key)), ApplicationID: app.ID, ExternalSubject: subject, ProviderAudience: audience}, nil
 }

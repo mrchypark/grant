@@ -28,6 +28,9 @@ var grpcSchemaV7SQL string
 //go:embed store_schema_delegation.sql
 var delegationDDL string
 
+//go:embed store_schema_projection.sql
+var authzProjectionDDL string
+
 const pepIdentityMigrationSQL = `ALTER TABLE provider_pep_clients RENAME TO provider_pep_clients_application_v1;
 ALTER TABLE provider_pep_client_receipts RENAME TO provider_pep_client_receipts_application_v1;
 CREATE TABLE provider_pep_clients (
@@ -119,9 +122,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		tasks = append(tasks, Statement{SQL: q})
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant task delegations", Statements: tasks})
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant provider authz projection", Statements: []Statement{{SQL: strings.TrimSpace(authzProjectionDDL)}}})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
-	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.db.Migrate(ctx, migrations) }); err != nil {
+	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {
 		return fmt.Errorf("migrate Grant schema: %w", err)
 	}
 	return s.VerifySchema(ctx)

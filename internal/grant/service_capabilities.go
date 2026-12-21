@@ -49,7 +49,7 @@ func (s *Service) configuredPEP(ctx context.Context, provider string) (ProviderP
 	if err = requireActivePEP(pep, time.Now()); err != nil {
 		return ProviderPepClient{}, err
 	}
-	if s.store.db == nil && s.cfg.Database.LocalNodeRole != "learner" && pep.AuthorizationMode != "application" {
+	if !s.store.hasLocalDB() && s.cfg.Database.LocalNodeRole != "learner" && pep.AuthorizationMode != "application" {
 		return ProviderPepClient{}, serviceError(503, "unavailable: PEP policy requires local fenced authority")
 	}
 	return pep, nil
@@ -113,12 +113,6 @@ func (s *Service) activeHttpCapabilityCatalog(ctx context.Context, provider stri
 func (s *Service) DecideHttpCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput) (HttpCapabilityDecision, error) {
 	identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
 	if !ok {
-		if trusted, trustedOK := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity); trustedOK {
-			identity = trusted
-			ok = true
-		}
-	}
-	if !ok {
 		if strings.TrimSpace(token) == "" {
 			return HttpCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
 		}
@@ -135,8 +129,7 @@ func (s *Service) DecideHttpCapability(ctx context.Context, token, org string, r
 }
 func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput) (HttpCapabilityDecision, error) {
 	token = strings.TrimSpace(token)
-	_, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
-	if token == "" && !trustedGateway {
+	if token == "" {
 		return HttpCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
 	}
 	pep, err := s.configuredPEP(ctx, r.ProviderID)
@@ -182,7 +175,7 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	if err = validateHTTPRequestEvidence(*cap, r); err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	if (!trustedGateway || token != "") && CredentialDigest(token) != r.ProviderCredentialDigest {
+	if CredentialDigest(token) != r.ProviderCredentialDigest {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
 	if org == "" && cap.OrganizationContext != "optional" {
@@ -234,7 +227,7 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	if (!trustedGateway || token != "") && (c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience) {
+	if c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	if cap.ActionID == nil || cap.Resource == nil {
@@ -323,8 +316,7 @@ func httpCapabilityDecisionResult(r HttpCapabilityDecisionInput, c applicationAu
 }
 
 func (s *Service) decideUserHTTPCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput, pep ProviderPepClient, cap HttpCapability, c applicationAuthorizationContext) (HttpCapabilityDecision, error) {
-	_, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
-	if (!trustedGateway || token != "") && (c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience) {
+	if c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	if cap.ActionID == nil || cap.Resource == nil {

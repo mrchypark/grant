@@ -98,6 +98,9 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 		Nbf           *float64        `json:"nbf"`
 		ClientID      string          `json:"client_id"`
 		Azp           string          `json:"azp"`
+		Act           *struct {
+			Sub string `json:"sub"`
+		} `json:"act"`
 		Email         *string         `json:"email"`
 		EmailVerified bool            `json:"email_verified"`
 		Name          string          `json:"name"`
@@ -130,9 +133,16 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	if sub == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt missing subject")
 	}
+	actorID := ""
+	if claims.Act != nil {
+		actorID = strings.TrimSpace(claims.Act.Sub)
+	}
 	clientID := strings.TrimSpace(claims.ClientID)
 	if clientID == "" {
 		clientID = strings.TrimSpace(claims.Azp)
+	}
+	if clientID == "" {
+		clientID = actorID
 	}
 	if clientID == "" && len(audList) == 1 {
 		clientID = strings.TrimSpace(audList[0])
@@ -162,9 +172,13 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 		Provider:       provider,
 		ExternalUserID: sub,
 		ClientID:       clientID,
+		Issuer:         strings.TrimSpace(claims.Iss),
 		Email:          email,
 		DisplayName:    name,
 		Active:         true,
+		TokenClientID:  clientID,
+		TokenAudience:  cfg.Audience,
+		ActorID:        actorID,
 	}, nil
 }
 

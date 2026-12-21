@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -41,6 +40,9 @@ func run() (result error) {
 	if handled, err := commandLine(ctx); handled {
 		return err
 	}
+	if os.Getenv("GRANT_RUNTIME_MODE") == "partition-learner" {
+		return runPartitionLearner(ctx)
+	}
 	cfg, e := grant.ConfigFromEnv()
 	if e != nil {
 		return e
@@ -64,8 +66,9 @@ func run() (result error) {
 		}
 		defer private.Close()
 	}
+	managedMode := grant.ManagedModeRequested()
 	var operator net.Listener
-	if cfg.Database.OperatorBindAddr != "" {
+	if !managedMode && cfg.Database.OperatorBindAddr != "" {
 		operator, e = net.Listen("tcp", cfg.Database.OperatorBindAddr)
 		if e != nil {
 			return e
@@ -90,7 +93,12 @@ func run() (result error) {
 		go func() { done <- server.Serve(operator) }()
 		return nil
 	}
-	store, e := grant.OpenStoreWithOperator(ctx, cfg, startOperator)
+	var store *grant.Store
+	if managedMode {
+		store, e = grant.OpenManagedStore(ctx, cfg)
+	} else {
+		store, e = grant.OpenStoreWithOperator(ctx, cfg, startOperator)
+	}
 	if e != nil {
 		return e
 	}
@@ -100,55 +108,26 @@ func run() (result error) {
 		}
 	}()
 	service := grant.NewService(cfg, store)
-	promotionLearner := cfg.Database.Rhiza.Learner != nil
 	passiveLearner := cfg.Database.LocalNodeRole == "learner"
-	if !promotionLearner && !passiveLearner {
+	if managedMode {
+		if e = store.WaitForManagedReady(ctx); e != nil {
+			return fmt.Errorf("wait for managed Grant readiness: %w", e)
+		}
+		if e = service.Bootstrap(ctx); e != nil {
+			return fmt.Errorf("initialize Grant catalog: %w", e)
+		}
+	} else if !passiveLearner && cfg.Database.Rhiza.Learner == nil {
 		if e = service.Bootstrap(ctx); e != nil {
 			return fmt.Errorf("initialize Grant catalog: %w", e)
 		}
 	}
-	var publicHandler http.Handler
-	var runtimeHandler http.Handler
-	var publicHandlerMu sync.RWMutex
-	publicHandler = api.New(service, passiveLearner)
-	runtimeHandler = store.RuntimeHandler()
-	if promotionLearner {
-		publicHandler = promotionGate{}
-		runtimeHandler = promotionGate{private: true}
-		go func() {
-			if err := store.WaitForPromotion(ctx); err != nil {
-				if ctx.Err() == nil {
-					done <- err
-				}
-				return
-			}
-			if err := service.Bootstrap(ctx); err != nil {
-				if ctx.Err() == nil {
-					done <- fmt.Errorf("initialize promoted Grant catalog: %w", err)
-				}
-				return
-			}
-			publicHandlerMu.Lock()
-			publicHandler = api.New(service, false)
-			runtimeHandler = store.RuntimeHandler()
-			publicHandlerMu.Unlock()
-		}()
-	}
-	server := &http.Server{Addr: cfg.Server.BindAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		publicHandlerMu.RLock()
-		h := publicHandler
-		publicHandlerMu.RUnlock()
-		h.ServeHTTP(w, r)
-	}), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	publicHandler := store.WrapRecoveryProbe(mountVoterPartitionRoutes(api.New(service, passiveLearner), store, cfg.Security.MasterKey))
+	runtimeHandler := store.RuntimeHandler()
+	server := &http.Server{Addr: cfg.Server.BindAddr, Handler: publicHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { done <- server.Serve(public) }()
 	servers = append(servers, server)
 	if private != nil {
-		runtimeServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			publicHandlerMu.RLock()
-			h := runtimeHandler
-			publicHandlerMu.RUnlock()
-			h.ServeHTTP(w, r)
-		}), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+		runtimeServer := &http.Server{Handler: runtimeHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 		servers = append(servers, runtimeServer)
 		go func() { done <- runtimeServer.Serve(private) }()
 	}
@@ -182,15 +161,4 @@ func run() (result error) {
 		}
 	}
 	return nil
-}
-
-type promotionGate struct{ private bool }
-
-func (g promotionGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !g.private && r.URL.Path == "/healthz" {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-		return
-	}
-	http.Error(w, "Rhiza learner awaiting promotion", http.StatusServiceUnavailable)
 }

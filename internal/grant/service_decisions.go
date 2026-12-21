@@ -15,14 +15,8 @@ func (s *Service) resolveLocalUserAuthorizationContext(ctx context.Context, iden
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}
-	_, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
-	cfg := s.cfg.Auth.Goauthy
-	if trustedGateway {
-		if !identity.Active || identity.ExternalUserID == "" {
-			return applicationAuthorizationContext{}, serviceError(403, "forbidden: active trusted gateway identity required")
-		}
-	} else if s.AuthProviderMode() != "goauthy" || cfg == nil || identity.Provider != "goauthy" || !identity.Active || !identity.UserInfoVerified || identity.Issuer != cfg.Issuer || identity.ExternalUserID == "" || identity.TokenClientID == "" || identity.TokenAudience == "" {
-		return applicationAuthorizationContext{}, serviceError(403, "forbidden: verified Goauthy user identity required")
+	if !identity.Active || identity.ExternalUserID == "" || identity.TokenClientID == "" {
+		return applicationAuthorizationContext{}, serviceError(403, "forbidden: verified JWT user identity required")
 	}
 	u, err := s.localIdentity(ctx, identity, ReadStrong)
 	if err != nil {
@@ -39,11 +33,8 @@ func (s *Service) resolveLocalUserAuthorizationContext(ctx context.Context, iden
 		return applicationAuthorizationContext{}, serviceError(403, "forbidden: local user is not an active member of an active organization")
 	}
 	subject := identity.ExternalUserID
-	if !trustedGateway && identity.Issuer != "" {
-		subject = goauthySubject(identity.Issuer, identity.ExternalUserID)
-	}
 	audience := identity.TokenAudience
-	if trustedGateway && audience == "" {
+	if audience == "" {
 		audience = identity.TokenClientID
 	}
 	return applicationAuthorizationContext{UserID: u.ID, OrganizationID: org, ExternalSubject: subject, ProviderAudience: audience}, nil
@@ -120,15 +111,7 @@ func (s *Service) resolveLocalApplicationAuthorizationContext(ctx context.Contex
 		a = rows[0]
 	}
 	subject := identity.ExternalUserID
-	if identity.Provider == "pocketbase" {
-		subject = pocketBaseSubject(identity.Issuer, identity.CollectionID, identity.ExternalUserID)
-	} else if identity.Provider == "goauthy" {
-		subject = goauthySubject(identity.Issuer, identity.ExternalUserID)
-	}
 	audience := identity.ClientID
-	if identity.Provider == "goauthy" {
-		audience = a.ID
-	}
 	return applicationAuthorizationContext{u.ID, org, a.ID, subject, audience}, nil
 }
 func (s *Service) CheckApplicationAuthorizations(ctx context.Context, token, org string, checks []ApplicationAuthorizationCheck) ([]AuthorizationDecision, error) {

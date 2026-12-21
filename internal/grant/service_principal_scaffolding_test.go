@@ -114,7 +114,7 @@ func TestPrincipalLocalUserContextWithoutApplications(t *testing.T) {
 			})
 			s.store.afterReplicaQuery = nil
 			if test.status == 0 {
-				if err != nil || result.UserID != "owner" || result.OrganizationID != "owner" || result.ApplicationID != "" || result.ProviderAudience != identity.TokenAudience || result.ExternalSubject != goauthySubject(identity.Issuer, identity.ExternalUserID) {
+				if err != nil || result.UserID != "owner" || result.OrganizationID != "owner" || result.ApplicationID != "" || result.ProviderAudience != identity.TokenAudience || result.ExternalSubject != identity.ExternalUserID {
 					t.Fatalf("context=%+v err=%v", result, err)
 				}
 			} else if ErrorStatus(err) != test.status {

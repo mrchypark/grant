@@ -73,18 +73,6 @@ func (s *Store) EnsureExternalIdentity(ctx context.Context, in ExternalIdentityM
 	if in.Provider == "" || in.ExternalUserID == "" {
 		return User{}, fmt.Errorf("external identity requires provider and subject")
 	}
-	if in.Provider == "pocketbase" {
-		origin, e := canonicalPocketBaseOrigin(in.Issuer)
-		if e != nil || origin != in.Issuer || !pocketBaseID(in.CollectionID) || !pocketBaseID(in.ExternalUserID) {
-			return User{}, fmt.Errorf("invalid scoped PocketBase identity")
-		}
-	}
-	if in.Provider == "goauthy" {
-		origin, e := canonicalGoauthyOrigin(in.Issuer)
-		if e != nil || origin != in.Issuer || in.CollectionID != "" {
-			return User{}, fmt.Errorf("invalid scoped Goauthy identity")
-		}
-	}
 	if u, e := s.resolveScopedIdentity(ctx, in, ReadStrong); e != nil {
 		return User{}, e
 	} else if u != nil {

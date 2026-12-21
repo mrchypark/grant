@@ -237,6 +237,8 @@ type ExternalIdentity struct {
 	Active                             bool
 	// ClientID retains its legacy application meaning. These are verified token claims.
 	TokenClientID, TokenAudience string
+	// ActorID holds the RFC 8693 act.sub claim identifying the calling service/PEP.
+	ActorID string
 	// UserInfoVerified records same-sub UserInfo success, not a human-user classification.
 	UserInfoVerified bool
 }

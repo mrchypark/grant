@@ -20,12 +20,12 @@ func (s *Service) recordScopeDecision(ctx context.Context, provider string, cap 
 	if readScope(ctx) != nil {
 		return read(ctx)
 	}
-	if s.store.db == nil {
+	if !s.store.hasLocalDB() {
 		return nil, serviceError(503, "record scope requires a local fenced authority store")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	fence, e := s.store.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+	fence, e := s.store.dbQuery(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 	if e != nil {
 		return nil, serviceError(503, "record scope quorum fence failed")
 	}

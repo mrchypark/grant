@@ -99,12 +99,6 @@ func (s *Service) resolveOrglessApplicationContext(ctx context.Context, token st
 		return applicationAuthorizationContext{}, serviceError(403, "application owner organization is inactive")
 	}
 	subject, audience := identity.ExternalUserID, identity.ClientID
-	if identity.Provider == "pocketbase" {
-		subject = pocketBaseSubject(identity.Issuer, identity.CollectionID, identity.ExternalUserID)
-	}
-	if identity.Provider == "goauthy" {
-		subject, audience = goauthySubject(identity.Issuer, identity.ExternalUserID), app.ID
-	}
 	return applicationAuthorizationContext{UserID: u.ID, ApplicationID: app.ID, ExternalSubject: subject, ProviderAudience: audience}, nil
 }
 

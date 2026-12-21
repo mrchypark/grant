@@ -148,7 +148,7 @@ The historical v0.19.0 controller is not qualified with Rhiza v0.42.0.
 Rhiza verifies generation seals; [Grant recovery acceptance](backup-restore.md#grant-recovery-acceptance)
 requires no seal helper or seal verification token.
 
-[`deploy/overlays/rhiza-operator`](../deploy/overlays/rhiza-operator) is a historical no-PVC recovery controller overlay excluded from default checks. It preserves the base `emptyDir` three-voter `StatefulSet`, sets `OnDelete`, and mounts a separate native configuration and credential contract. It does not change the default, IED, production, or private-runtime overlays. The rendered default namespace is `grant`; an IED composition must transform every namespaced resource together and provide namespace-local copies of the three required secrets. See [rhiza-operator.md](rhiza-operator.md) for existing installation notes.
+The legacy `deploy/overlays/rhiza-operator` overlay (Rhiza `v0.19.0`) has been removed. For Rhiza `v0.49.2` Operator NoPVC deployments with VersityGW S3 and scheduled logical backups, see [`deploy/overlays/rhiza-operator-nopvc`](../deploy/overlays/rhiza-operator-nopvc/README.md) and [rhiza-operator.md](rhiza-operator.md).
 
 ### Local authority PDP
 

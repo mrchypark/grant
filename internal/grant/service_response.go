@@ -171,12 +171,12 @@ func (s *Service) responseDecision(ctx context.Context, token, org string, input
 	if readScope(ctx) != nil {
 		allowed, err = read(ctx)
 	} else {
-		if s.store.db == nil {
+		if !s.store.hasLocalDB() {
 			return false, "", serviceError(503, "response authorization needs local fenced store")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		fence, e := s.store.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+		fence, e := s.store.dbQuery(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 		if e != nil {
 			return false, "", serviceError(503, "response quorum fence failed")
 		}

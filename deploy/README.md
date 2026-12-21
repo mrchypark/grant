@@ -8,7 +8,7 @@
 - **IdP Launchers**: [rauthy](rauthy), [rauthy-launcher](rauthy-launcher)
 
 Run `sh scripts/verify-rhiza-deployment.sh` after editing deployment manifests.
-This checks direct-ha, ephemeral, production and IED. The [legacy Operator overlay](../docs/rhiza-operator.md) remains at its original path for existing consumers; do not deploy it with the current SDK.
+This checks direct-ha, ephemeral, production and IED. For Rhiza `v0.49.2` Operator NoPVC deployments with VersityGW S3 and scheduled logical backups, see [rhiza-operator-nopvc](overlays/rhiza-operator-nopvc/README.md).
 
 ### New direct HA only
 

@@ -28,15 +28,6 @@ func (s *Service) BindApplicationIdentityAdmin(ctx context.Context, org, id stri
 	}
 	verify := s.verifyRauthyIdentityBinding
 	switch s.cfg.Auth.ProviderMode {
-	case "rauthy":
-		if s.cfg.Auth.Rauthy.ClientReadAPIKey == "" {
-			return Application{}, serviceError(503, "identity client verification is not configured")
-		}
-	case "goauthy":
-		if s.cfg.Auth.Goauthy == nil {
-			return Application{}, serviceError(503, "identity client verification is not configured")
-		}
-		verify = s.verifyGoauthyIdentityBinding
 	default:
 		return Application{}, serviceError(409, "configured identity provider does not support client binding verification")
 	}

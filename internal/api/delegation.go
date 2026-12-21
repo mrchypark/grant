@@ -51,7 +51,7 @@ func (s *Server) delegationRoutes() {
 		if e != nil {
 			return nil, e
 		}
-		if bearer == "" || len(r.Header.Values("X-Grant-Gateway-Key")) != 0 || len(r.Header.Values("X-Grant-Subject")) != 0 {
+		if bearer == "" {
 			return nil, failure(401, "service bearer required")
 		}
 		return s.service.CheckDelegation(r.Context(), bearer[len("Bearer "):], org, r.PathValue("providerId"), v.DelegationID, grant.DelegationPermission{Action: v.Action, Resource: v.Resource})

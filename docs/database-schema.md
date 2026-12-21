@@ -542,3 +542,20 @@ eligibility behavior. No physical schema migration or rewrite of existing IDs is
 
 Grant v0.13.3의 V7 백업은 기존 gRPC 카탈로그와 PEP 정책을 그대로 검증하고 복원한다.
 V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어야 한다.
+
+## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partition`)
+
+[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.49.2`의 `pkg/partition` 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
+
+- **테이블**: `provider_authz_projection`
+- **주요 컬럼**:
+  - `partition_id` (`TEXT NOT NULL`): `provider_id` 값이며, `partition.ManagedSource`가 `WHERE partition_id COLLATE BINARY = ? ORDER BY rowid` 조건으로 파티션을 분리하는 기준 키다.
+  - `entry_key` (`TEXT NOT NULL`): 파티션 내부의 결정론적 복합 키. `PRIMARY KEY (partition_id, entry_key)`로 중복을 방지한다.
+  - `entry_kind` (`TEXT NOT NULL`): `role_grant`, `user_status`, `org_status`, `membership`, `capability` 등 투영 행의 유형.
+  - `organization_id`, `subject_type`, `subject_id`, `application_id`, `action_id`, `resource_type`, `resource_id`, `allow`, `valid_from`, `valid_until`, `payload_json`: 권한 평가에 필요한 정규화된 필드.
+- **릴레이션**:
+  - 쓰기 원본(`users`, `organizations`, `organization_memberships`, `groups`, `roles`, `role_bindings`, `actions`, `service_providers`, `agreements`)에 대한 논리적 읽기 전용 투영이며, 외래 키 제약 대신 동일 트랜잭션 갱신을 통해 정합성을 유지한다.
+- **구조의 이유**:
+  - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
+  - `provider_authz_projection`과 Rhiza `pkg/partition`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.
+  - 현재 기존 논리 snapshot 대상(33개 테이블) 검증과는 별도로 유지한다.

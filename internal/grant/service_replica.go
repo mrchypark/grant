@@ -27,7 +27,7 @@ func readScope(ctx context.Context) *replicaRead {
 // Only unversioned application policy retains the legacy remote read contract.
 func capabilityPolicyRead[T any](ctx context.Context, s *Service, provider string, wireVersion uint64, read func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if s.store.db == nil && s.cfg.Database.LocalNodeRole != "learner" {
+	if !s.store.hasLocalDB() && s.cfg.Database.LocalNodeRole != "learner" {
 		// Preserve legacy remote application reads without claiming a fenced snapshot.
 		pep, err := s.configuredPEP(ctx, provider)
 		if err != nil {
@@ -62,10 +62,10 @@ func capabilityAuthorizationRead[T any](ctx context.Context, s *Service, read fu
 	var err error
 	if s.cfg.Database.LocalNodeRole == "learner" {
 		fence, err = s.store.readFence(ctx)
-	} else if s.store.db == nil {
+	} else if !s.store.hasLocalDB() {
 		err = fmt.Errorf("voter required")
 	} else {
-		result, e := s.store.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+		result, e := s.store.dbQuery(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 		fence, err = result.AppliedSlot, e
 	}
 	if err != nil {
@@ -238,13 +238,13 @@ func (s *Store) serveReadFence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if s.db == nil {
+	if !s.hasLocalDB() {
 		http.Error(w, "voter required", 503)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	result, e := s.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+	result, e := s.dbQuery(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 	if e != nil {
 		http.Error(w, "quorum unavailable", 503)
 		return

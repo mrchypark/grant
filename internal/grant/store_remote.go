@@ -146,7 +146,7 @@ func (s *Store) RuntimeHandler() http.Handler {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
-		if s.db == nil {
+		if !s.hasLocalDB() {
 			http.Error(w, "voter required", 503)
 			return
 		}
@@ -183,7 +183,7 @@ func (s *Store) RuntimeHandler() http.Handler {
 			}
 			if err == nil {
 				var v rhiza.QueryResponse
-				v, err = s.db.Query(ctx, in)
+				v, err = s.dbQuery(ctx, in)
 				for i := range v.Rows {
 					v.Rows[i] = wireArgs(v.Rows[i])
 				}
@@ -202,7 +202,7 @@ func (s *Store) RuntimeHandler() http.Handler {
 			}
 			if err == nil {
 				var v rhiza.ExecuteResponse
-				v, err = s.db.Execute(ctx, in)
+				v, err = s.dbExecute(ctx, in)
 				for i := range v.Statements {
 					for j := range v.Statements[i].Rows {
 						v.Statements[i].Rows[j] = wireArgs(v.Statements[i].Rows[j])

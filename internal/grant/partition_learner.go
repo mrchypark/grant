@@ -1,0 +1,217 @@
+package grant
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/mrchypark/rhiza/pkg/network"
+	"github.com/mrchypark/rhiza/pkg/partition"
+)
+
+// AuthzProjectionTable is the CQRS read-model table partitioned by provider_id
+// for Rhiza partition learners.
+const AuthzProjectionTable = "provider_authz_projection"
+
+// PartitionLearnerConfig configures a read-only, single-provider partition
+// learner backed by Rhiza pkg/partition. It requires no object-store
+// credentials, no WAL, and no cluster membership.
+type PartitionLearnerConfig struct {
+	Endpoint        string
+	Token           string
+	ProviderID      string
+	RefreshInterval time.Duration
+}
+
+// PartitionLearner wraps Rhiza's partition.Learner for one provider's CQRS
+// authorization projection.
+type PartitionLearner struct {
+	providerID string
+	learner    *partition.Learner
+}
+
+// OpenPartitionLearner creates a single-provider partition learner backed by a
+// voter's /partition endpoint.
+func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error) {
+	if cfg.ProviderID == "" {
+		return nil, fmt.Errorf("provider ID is required for partition learner")
+	}
+	source, err := partition.RemoteSource(cfg.Endpoint, cfg.Token)
+	if err != nil {
+		return nil, fmt.Errorf("open remote partition source: %w", err)
+	}
+	return newPartitionLearner(cfg.ProviderID, source)
+}
+
+func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
+	learner, err := partition.NewLearner(providerID, AuthzProjectionTable, source)
+	if err != nil {
+		return nil, fmt.Errorf("create partition learner: %w", err)
+	}
+	if err := learner.SetIndexes(
+		partition.IndexSpec{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
+		partition.IndexSpec{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
+	); err != nil {
+		_ = learner.Close()
+		return nil, fmt.Errorf("configure partition learner indexes: %w", err)
+	}
+	return &PartitionLearner{providerID: providerID, learner: learner}, nil
+}
+
+// ProviderID returns the single provider partition owned by this learner.
+func (p *PartitionLearner) ProviderID() string { return p.providerID }
+
+// Sync fetches and atomically replaces this provider's in-memory projection.
+func (p *PartitionLearner) Sync(ctx context.Context) error { return p.learner.Sync(ctx) }
+
+// RunRefresh periodically refreshes the projection until ctx is canceled.
+func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
+	return p.learner.RunRefresh(ctx, interval)
+}
+
+// Status returns Rhiza's learner synchronization status.
+func (p *PartitionLearner) Status() partition.LearnerStatus { return p.learner.Status() }
+
+// Close releases the learner's in-memory SQLite projection.
+func (p *PartitionLearner) Close() error { return p.learner.Close() }
+
+// Query executes a read-only SQL query against the local in-memory projection.
+// consistency must be "local" or "linearizable" (defaults to "local").
+func (p *PartitionLearner) Query(ctx context.Context, consistency, query string, args ...any) (network.QueryResponse, error) {
+	if consistency == "" {
+		consistency = "local"
+	}
+	return p.learner.Query(ctx, network.QueryRequest{
+		SQL:         query,
+		Args:        args,
+		Consistency: consistency,
+	})
+}
+
+// ProjectionCheckRequest describes a permission check evaluated against the
+// learner's single-provider CQRS projection.
+type ProjectionCheckRequest struct {
+	OrganizationID string `json:"organizationId"`
+	SubjectType    string `json:"subjectType"`
+	SubjectID      string `json:"subjectId"`
+	ActionID       string `json:"actionId"`
+	ResourceType   string `json:"resourceType"`
+	ResourceID     string `json:"resourceId"`
+	Consistency    string `json:"consistency,omitempty"`
+}
+
+// CheckProjectionPermission evaluates whether the requested action is allowed
+// using only this learner's in-memory provider_authz_projection rows.
+func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
+	consistency := req.Consistency
+	if consistency == "" {
+		consistency = "local"
+	}
+	prov, err := p.Query(ctx, consistency,
+		"SELECT allow FROM provider_authz_projection WHERE entry_kind='provider_status' AND partition_id=?",
+		p.providerID)
+	if err != nil {
+		return false, 0, err
+	}
+	if len(prov.Rows) == 0 || prov.Rows[0][0] != int64(1) {
+		return false, prov.AppliedSlot, nil
+	}
+	// After the initial check/refresh, evaluate the matching grant from the same view.
+	res, err := p.Query(ctx, "local",
+		`SELECT allow FROM provider_authz_projection
+		 WHERE entry_kind='role_grant'
+		   AND partition_id=?
+		   AND organization_id=?
+		   AND subject_type=?
+		   AND subject_id=?
+		   AND action_id=?
+		   AND (resource_type=? OR resource_type='*')
+		   AND (resource_id=? OR resource_id='*')
+		   AND allow=1
+		 LIMIT 1`,
+		p.providerID, req.OrganizationID, req.SubjectType, req.SubjectID, req.ActionID, req.ResourceType, req.ResourceID)
+	if err != nil {
+		return false, 0, err
+	}
+	return len(res.Rows) > 0, res.AppliedSlot, nil
+}
+
+// ProjectedHTTPCatalog represents the active HTTP capability catalog stored in
+// a provider partition projection for Exposure.
+type ProjectedHTTPCatalog struct {
+	Generation    int64  `json:"generation"`
+	CatalogDigest string `json:"catalogDigest"`
+	ActivatedAt   string `json:"activatedAt"`
+	CanonicalJSON string `json:"canonicalJson"`
+}
+
+// GetActiveHTTPCapabilityCatalog returns the active HTTP capability catalog
+// for this learner's provider from the in-memory projection.
+func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
+	if consistency == "" {
+		consistency = "local"
+	}
+	res, err := p.Query(ctx, consistency,
+		"SELECT payload_json FROM provider_authz_projection WHERE entry_kind='http_capability_active' AND partition_id=? LIMIT 1",
+		p.providerID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(res.Rows) == 0 {
+		return nil, res.AppliedSlot, nil
+	}
+	raw, _ := res.Rows[0][0].(string)
+	var cat ProjectedHTTPCatalog
+	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
+		return nil, res.AppliedSlot, fmt.Errorf("decode projected HTTP capability catalog: %w", err)
+	}
+	return &cat, res.AppliedSlot, nil
+}
+
+// ProjectedPEPClient represents a provider PEP enforcer client row stored in
+// the partition projection.
+type ProjectedPEPClient struct {
+	PepClientID       string `json:"pepClientId"`
+	AuthorizationMode string `json:"authorizationMode"`
+	Lifecycle         string `json:"lifecycle"`
+	PolicyRevision    int64  `json:"policyRevision"`
+	Active            bool   `json:"active"`
+}
+
+// GetPEPClient returns a PEP client's projected status for this provider.
+func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
+	res, err := p.Query(ctx, "local",
+		"SELECT allow, payload_json FROM provider_authz_projection WHERE entry_kind='pep_client' AND partition_id=? AND subject_id=? LIMIT 1",
+		p.providerID, pepClientID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(res.Rows) == 0 {
+		return nil, res.AppliedSlot, nil
+	}
+	raw, _ := res.Rows[0][1].(string)
+	var client ProjectedPEPClient
+	if err := json.Unmarshal([]byte(raw), &client); err != nil {
+		return nil, res.AppliedSlot, fmt.Errorf("decode projected PEP client: %w", err)
+	}
+	client.Active = res.Rows[0][0] == int64(1)
+	return &client, res.AppliedSlot, nil
+}
+
+// PartitionHandler exposes one provider's CQRS authorization projection from
+// an Operator-managed voter via Rhiza's pkg/partition SnapshotHandler.
+func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error) {
+	if s == nil || s.managed == nil {
+		return nil, fmt.Errorf("managed Rhiza voter runtime required for partition handler")
+	}
+	if token == "" {
+		return nil, fmt.Errorf("partition read token is required")
+	}
+	source, err := partition.ManagedSource(s.managed.Host(), providerID, AuthzProjectionTable)
+	if err != nil {
+		return nil, fmt.Errorf("create managed partition source: %w", err)
+	}
+	return partition.SnapshotHandler(token, source), nil
+}

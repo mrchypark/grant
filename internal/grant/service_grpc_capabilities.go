@@ -144,8 +144,7 @@ func validateGRPCRequestEvidence(in GRPCCapabilityDecisionInput) error {
 }
 
 func (s *Service) DecideGRPCCapability(ctx context.Context, token, org string, in GRPCCapabilityDecisionInput) (GRPCCapabilityDecision, error) {
-	identity, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
-	if !trustedGateway && strings.TrimSpace(token) == "" {
+	if strings.TrimSpace(token) == "" {
 		return GRPCCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
 	}
 	if err := exactValue("organizationId", org, 256); err != nil {
@@ -154,10 +153,11 @@ func (s *Service) DecideGRPCCapability(ctx context.Context, token, org string, i
 	if err := validateGRPCRequestEvidence(in); err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
-	if (!trustedGateway || strings.TrimSpace(token) != "") && CredentialDigest(token) != in.ProviderCredentialDigest {
+	if CredentialDigest(token) != in.ProviderCredentialDigest {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
-	if !trustedGateway || strings.TrimSpace(token) != "" {
+	var identity ExternalIdentity
+	{
 		var err error
 		identity, err = s.externalIdentity(ctx, token)
 		if err != nil {
@@ -200,8 +200,7 @@ func (s *Service) evaluateGRPCRequest(ctx context.Context, identity ExternalIden
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
-	_, trustedGateway := ctx.Value(trustedGatewayIdentityKey{}).(ExternalIdentity)
-	if (!trustedGateway || strings.TrimSpace(token) != "") && (p.ExternalSubject != in.ProviderCredential.Subject || p.ProviderAudience != in.ProviderCredential.Audience) {
+	if p.ExternalSubject != in.ProviderCredential.Subject || p.ProviderAudience != in.ProviderCredential.Audience {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	// The active catalog read verified that the action still belongs to this provider.

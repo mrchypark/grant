@@ -1,0 +1,10 @@
+package grant
+
+func validateTestCapability(c HttpCapability) error {
+	digest, e := HttpCapabilityContractDigest(c)
+	if e != nil {
+		return e
+	}
+	c.ContractDigest = digest
+	return validateCapability(c)
+}

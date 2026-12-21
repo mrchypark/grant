@@ -104,7 +104,7 @@ func (f *principalHTTPFixture) bind(t *testing.T, id, kind, resource string) {
 func (f *principalHTTPFixture) wire(in HttpCapabilityDecisionInput) HttpCapabilityDecisionInput {
 	in.WireVersion, in.PEPPolicyRevision = 2, 1
 	in.ProviderCredentialDigest = CredentialDigest("Bearer token")
-	in.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: goauthySubject(f.issuer, "principal-user"), Audience: "https://grant.example.test/"}
+	in.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: "principal-user", Audience: "https://grant.example.test/"}
 	return in
 }
 func (f *principalHTTPFixture) input(t *testing.T, id, resource string) HttpCapabilityDecisionInput {

@@ -1,0 +1,93 @@
+# Namespace-local supplement to Rhiza managed operator RBAC for automatic
+# disaster recovery of embedded Grant in namespace grant-rhiza with stable
+# Service grant-sql.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rhiza-recovery-controller
+  namespace: grant-rhiza
+rules:
+  - apiGroups: ["rhiza.mrchypark.dev"]
+    resources: [rhizaclusters]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [grant-sql]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [rhiza-managed-host]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhiza-recovery-controller
+  namespace: grant-rhiza
+subjects:
+  - kind: ServiceAccount
+    name: rhiza-operator
+    namespace: grant-rhiza
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rhiza-recovery-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rhiza-recovery-pin-reader
+  namespace: grant-rhiza
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [grant-sql]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhiza-recovery-pin-reader
+  namespace: grant-rhiza
+subjects:
+  - kind: ServiceAccount
+    name: rhiza-managed-host
+    namespace: grant-rhiza
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rhiza-recovery-pin-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: grant-rhiza-recovery-host-self-review
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [selfsubjectreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [selfsubjectaccessreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: grant-rhiza-recovery-host-self-review
+subjects:
+  - kind: ServiceAccount
+    name: rhiza-managed-host
+    namespace: grant-rhiza
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: grant-rhiza-recovery-host-self-review

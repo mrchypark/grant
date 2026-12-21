@@ -83,7 +83,7 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 		FullMethod: cap.FullMethod, DescriptorDigest: cap.DescriptorDigest, RPCKind: "unary",
 		ResourceType: cap.ResourceType, ResourceID: cap.ResourceID, MessageDigest: sha256Text(""), MessageLength: 0,
 		ForwardedMetadataDigest: sha256Text(""), ProviderCredentialDigest: CredentialDigest(token),
-		ProviderCredential: GRPCCredentialEvidence{Subject: goauthySubject(f.issuer, "principal-user"), Audience: "https://grant.example.test/"},
+		ProviderCredential: GRPCCredentialEvidence{Subject: "principal-user", Audience: "https://grant.example.test/"},
 		RequestBinding:     "abcdefghijklmnopqrstuv",
 	}
 	decide := func(input GRPCCapabilityDecisionInput, allowed bool, reason string) {

@@ -1,0 +1,37 @@
+# Scheduled logical snapshot backup against the stable grant-sql Service.
+# Grant exports a consistent SQL snapshot and uploads it to VersityGW S3 at
+# <objstore_prefix>/grant-backups/grant-*.json.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: grant-logical-backup
+  namespace: grant-rhiza
+spec:
+  schedule: "0 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: trigger-backup
+              image: curlimages/curl:8.11.1
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  curl -fsS -X POST \
+                    -H "X-Grant-Master-Key: ${GRANT_MASTER_KEY}" \
+                    http://grant-sql:8080/ops/backups
+                  curl -fsS \
+                    -H "X-Grant-Master-Key: ${GRANT_MASTER_KEY}" \
+                    http://grant-sql:8080/ops/backups
+              env:
+                - name: GRANT_MASTER_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: grant-app-secrets
+                      key: GRANT_MASTER_KEY

@@ -156,70 +156,8 @@ func (s *pdpGRPC) pdpDecisionMetadata(ctx context.Context, requireOrg bool) (con
 	if len(orgs) > 1 {
 		return ctx, "", "", status.Error(codes.InvalidArgument, "duplicate decision metadata")
 	}
-	gatewayKeys := metadata.ValueFromIncomingContext(ctx, "x-grant-gateway-key")
-	if len(gatewayKeys) > 1 {
-		return ctx, "", "", status.Error(codes.InvalidArgument, "duplicate gateway key metadata")
-	}
 	var bearer string
-	if len(gatewayKeys) == 1 {
-		expected := s.service.Config().Security.TrustedGatewayKey
-		if expected == "" {
-			return ctx, "", "", status.Error(codes.Unauthenticated, "trusted gateway authentication is disabled")
-		}
-		got, want := sha256.Sum256([]byte(gatewayKeys[0])), sha256.Sum256([]byte(expected))
-		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			return ctx, "", "", status.Error(codes.Unauthenticated, "invalid trusted gateway key")
-		}
-		sub, err := singleMetadataValue(ctx, "x-grant-subject")
-		if err != nil {
-			return ctx, "", "", err
-		}
-		if sub == "" {
-			return ctx, "", "", status.Error(codes.Unauthenticated, "missing x-grant-subject metadata")
-		}
-		clientID, err := singleMetadataValue(ctx, "x-grant-client-id")
-		if err != nil {
-			return ctx, "", "", err
-		}
-		if clientID == "" {
-			clientID = "gateway"
-		}
-		email, err := singleMetadataValue(ctx, "x-grant-email")
-		if err != nil {
-			return ctx, "", "", err
-		}
-		var emailPtr *string
-		if email != "" {
-			emailPtr = &email
-		}
-		displayName, err := singleMetadataValue(ctx, "x-grant-display-name")
-		if err != nil {
-			return ctx, "", "", err
-		}
-		if displayName == "" {
-			displayName = sub
-		}
-		provider := s.service.AuthProviderMode()
-		if provider == "" {
-			provider = "gateway"
-		}
-		issuer := ""
-		if s.service.Config().Auth.Goauthy != nil {
-			issuer = s.service.Config().Auth.Goauthy.Issuer
-		}
-		ctx = grant.WithTrustedGatewayIdentity(ctx, grant.ExternalIdentity{
-			Provider:         provider,
-			Issuer:           issuer,
-			ExternalUserID:   sub,
-			ClientID:         clientID,
-			TokenClientID:    clientID,
-			TokenAudience:    clientID,
-			Email:            emailPtr,
-			DisplayName:      displayName,
-			UserInfoVerified: true,
-			Active:           true,
-		})
-	} else {
+	{
 		auth := metadata.ValueFromIncomingContext(ctx, "authorization")
 		if len(auth) > 1 {
 			return ctx, "", "", status.Error(codes.InvalidArgument, "duplicate decision metadata")

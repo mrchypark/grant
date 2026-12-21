@@ -44,7 +44,7 @@ func managementPrincipalFixture(t *testing.T) (context.Context, *Service, HttpCa
 		input.ProviderID, input.PEPClientID = "grant-management", "management-pep"
 		input.WireVersion, input.PEPPolicyRevision = 2, 1
 		input.ProviderCredentialDigest = CredentialDigest("Bearer opaque-token")
-		input.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: goauthySubject(identity.Issuer, identity.ExternalUserID), Audience: identity.TokenAudience}
+		input.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: identity.ExternalUserID, Audience: identity.TokenAudience}
 		return ctx, s, input, calls
 	}
 	t.Fatal("canonical platform capability missing")

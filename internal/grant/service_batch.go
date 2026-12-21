@@ -233,12 +233,12 @@ func (s *Service) batchDecision(ctx context.Context, token, org string, input Ht
 	if readScope(ctx) != nil {
 		allowed, err = read(ctx)
 	} else {
-		if s.store.db == nil {
+		if !s.store.hasLocalDB() {
 			return false, "", serviceError(503, "batch needs local fenced store")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		fence, e := s.store.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+		fence, e := s.store.dbQuery(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
 		if e != nil {
 			logBatchFailure(ctx, "quorum_fence", started, e)
 			return false, "", &batchFenceError{public: serviceError(503, "batch quorum fence failed"), cause: e}

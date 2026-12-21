@@ -20,7 +20,7 @@ const (
 
 type ServerConfig struct{ BindAddr string }
 type SecurityConfig struct {
-	MasterKey, AppAuthKey, TrustedGatewayKey, HTTPCapabilityPEPClientID, ManagementApplicationID, ManagementOrganizationID, BootstrapUserID, BootstrapUserName string
+	MasterKey, AppAuthKey, HTTPCapabilityPEPClientID, ManagementApplicationID, ManagementOrganizationID, BootstrapUserID, BootstrapUserName string
 }
 type RauthyConfig struct {
 	BaseURL, IntrospectPath, UserinfoPath, ClientID, ClientSecret, ClientReadAPIKey string
@@ -89,17 +89,15 @@ func ConfigFromEnv() (Config, error) {
 	if managementApp == "" {
 		managementApp = legacyManagementApp
 	}
-	c := Config{Server: ServerConfig{BindAddr: envDefault("GRANT_BIND_ADDR", "0.0.0.0:8080")}, Security: SecurityConfig{MasterKey: os.Getenv("GRANT_MASTER_KEY"), AppAuthKey: os.Getenv("GRANT_APP_AUTH_KEY"), TrustedGatewayKey: os.Getenv("GRANT_TRUSTED_GATEWAY_KEY"), HTTPCapabilityPEPClientID: strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID")), ManagementApplicationID: managementApp, ManagementOrganizationID: strings.TrimSpace(os.Getenv("GRANT_MANAGEMENT_ORGANIZATION_ID")), BootstrapUserID: envDefault("GRANT_BOOTSTRAP_USER_ID", "conalog-grant"), BootstrapUserName: envDefault("GRANT_BOOTSTRAP_USER_NAME", "Conalog Grant")}}
+	c := Config{Server: ServerConfig{BindAddr: envDefault("GRANT_BIND_ADDR", "0.0.0.0:8080")}, Security: SecurityConfig{MasterKey: os.Getenv("GRANT_MASTER_KEY"), AppAuthKey: os.Getenv("GRANT_APP_AUTH_KEY"), HTTPCapabilityPEPClientID: strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID")), ManagementApplicationID: managementApp, ManagementOrganizationID: strings.TrimSpace(os.Getenv("GRANT_MANAGEMENT_ORGANIZATION_ID")), BootstrapUserID: envDefault("GRANT_BOOTSTRAP_USER_ID", "conalog-grant"), BootstrapUserName: envDefault("GRANT_BOOTSTRAP_USER_NAME", "Conalog Grant")}}
 	if c.Security.MasterKey == "" || c.Security.MasterKey == "dev-only-master-key" {
 		return c, fmt.Errorf("GRANT_MASTER_KEY is required and must not use the dev placeholder")
 	}
 	if c.Security.AppAuthKey == "" || c.Security.AppAuthKey == c.Security.MasterKey {
 		return c, fmt.Errorf("GRANT_APP_AUTH_KEY is required and must differ from GRANT_MASTER_KEY")
 	}
-	if c.Security.TrustedGatewayKey != "" && (len(c.Security.TrustedGatewayKey) < 32 || c.Security.TrustedGatewayKey == c.Security.MasterKey || c.Security.TrustedGatewayKey == c.Security.AppAuthKey) {
-		return c, fmt.Errorf("GRANT_TRUSTED_GATEWAY_KEY must be at least 32 bytes and distinct from master/app keys")
-	}
-	c.Auth.ProviderMode = envDefault("GRANT_AUTH_PROVIDER", "rauthy")
+	defaultProvider := "jwks"
+	c.Auth.ProviderMode = envDefault("GRANT_AUTH_PROVIDER", defaultProvider)
 	defaultIntrospectPath := "/auth/v1/oidc/introspect"
 	defaultUserinfoPath := "/auth/v1/oidc/userinfo"
 	if c.Auth.ProviderMode == "oidc" {
@@ -113,9 +111,9 @@ func ConfigFromEnv() (Config, error) {
 		ClientID:         envFirst("", "GRANT_OIDC_CLIENT_ID", "GRANT_RAUTHY_CLIENT_ID"),
 		ClientSecret:     envFirst("", "GRANT_OIDC_CLIENT_SECRET", "GRANT_RAUTHY_CLIENT_SECRET"),
 		ClientReadAPIKey: envFirst("", "GRANT_OIDC_CLIENT_READ_API_KEY", "GRANT_RAUTHY_CLIENT_READ_API_KEY"),
-		JWKSURL:          strings.TrimSpace(os.Getenv("GRANT_OIDC_JWKS_URL")),
-		Issuer:           strings.TrimSpace(os.Getenv("GRANT_OIDC_ISSUER")),
-		Audience:         strings.TrimSpace(os.Getenv("GRANT_OIDC_AUDIENCE")),
+		JWKSURL:          strings.TrimSpace(envFirst("", "GRANT_JWT_JWKS_URL", "GRANT_OIDC_JWKS_URL")),
+		Issuer:           strings.TrimSpace(envFirst("", "GRANT_JWT_ISSUER", "GRANT_OIDC_ISSUER")),
+		Audience:         strings.TrimSpace(envFirst("", "GRANT_JWT_AUDIENCE", "GRANT_OIDC_AUDIENCE")),
 	}
 	var err error
 	c.Auth.Rauthy.CacheTTLSeconds, err = strconv.ParseUint(envFirst("30", "GRANT_OIDC_CACHE_TTL_SECONDS", "GRANT_RAUTHY_CACHE_TTL_SECONDS"), 10, 64)
@@ -135,72 +133,10 @@ func ConfigFromEnv() (Config, error) {
 	switch c.Auth.ProviderMode {
 	case "jwks":
 		if c.Auth.Rauthy.JWKSURL == "" {
-			return c, fmt.Errorf("GRANT_OIDC_JWKS_URL is required for jwks auth provider")
+			return c, fmt.Errorf("GRANT_JWT_JWKS_URL is required for jwks auth provider")
 		}
-	case "rauthy", "oidc":
-		if c.Auth.Rauthy.JWKSURL == "" && (c.Auth.Rauthy.ClientID == "" || c.Auth.Rauthy.ClientSecret == "") {
-			return c, fmt.Errorf("OIDC client ID and client secret are required")
-		}
-	case "external-check":
-		rawURL := strings.TrimSpace(os.Getenv("GRANT_EXTERNAL_CHECK_URL"))
-		u, e := url.Parse(rawURL)
-		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-			return c, fmt.Errorf("invalid GRANT_EXTERNAL_CHECK_URL")
-		}
-		method := strings.ToUpper(envDefault("GRANT_EXTERNAL_CHECK_METHOD", "POST"))
-		if method != "POST" && method != "GET" {
-			return c, fmt.Errorf("invalid GRANT_EXTERNAL_CHECK_METHOD")
-		}
-		appID := strings.TrimSpace(os.Getenv("GRANT_EXTERNAL_CHECK_APPLICATION_ID"))
-		if appID == "" {
-			return c, fmt.Errorf("GRANT_EXTERNAL_CHECK_APPLICATION_ID is required")
-		}
-		c.Auth.ExternalCheck = &ExternalCheckConfig{
-			URL:               rawURL,
-			Method:            method,
-			ApplicationID:     appID,
-			SubjectPath:       envDefault("GRANT_EXTERNAL_CHECK_SUBJECT_PATH", "sub"),
-			EmailPath:         envDefault("GRANT_EXTERNAL_CHECK_EMAIL_PATH", "email"),
-			EmailVerifiedPath: envDefault("GRANT_EXTERNAL_CHECK_EMAIL_VERIFIED_PATH", "email_verified"),
-			NamePath:          envDefault("GRANT_EXTERNAL_CHECK_NAME_PATH", "name"),
-			FallbackNamePath:  os.Getenv("GRANT_EXTERNAL_CHECK_FALLBACK_NAME_PATH"),
-			ClientIDPath:      os.Getenv("GRANT_EXTERNAL_CHECK_CLIENT_ID_PATH"),
-			TokenPath:         os.Getenv("GRANT_EXTERNAL_CHECK_TOKEN_PATH"),
-			ExpectedField:     os.Getenv("GRANT_EXTERNAL_CHECK_EXPECTED_FIELD"),
-			ExpectedValue:     os.Getenv("GRANT_EXTERNAL_CHECK_EXPECTED_VALUE"),
-		}
-	case "pocketbase":
-		p := &PocketBaseConfig{BaseURL: os.Getenv("GRANT_POCKETBASE_BASE_URL"), Collection: envDefault("GRANT_POCKETBASE_COLLECTION", "users"), ApplicationID: os.Getenv("GRANT_POCKETBASE_APPLICATION_ID")}
-		u, e := url.Parse(p.BaseURL)
-		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || p.ApplicationID == "" {
-			return c, fmt.Errorf("invalid PocketBase origin/application configuration")
-		}
-		p.BaseURL, e = canonicalPocketBaseOrigin(p.BaseURL)
-		if e != nil || !pocketBaseID(p.Collection) {
-			return c, fmt.Errorf("invalid PocketBase origin/collection configuration")
-		}
-		c.Auth.PocketBase = p
-	case "goauthy":
-		g := &GoauthyConfig{Issuer: strings.TrimSpace(os.Getenv("GRANT_GOAUTHY_ISSUER")), IntrospectionClientID: strings.TrimSpace(os.Getenv("GRANT_GOAUTHY_INTROSPECTION_CLIENT_ID")), IntrospectionClientSecret: os.Getenv("GRANT_GOAUTHY_INTROSPECTION_CLIENT_SECRET"), ExpectedClientID: strings.TrimSpace(os.Getenv("GRANT_GOAUTHY_EXPECTED_CLIENT_ID")), Resource: strings.TrimSpace(os.Getenv("GRANT_GOAUTHY_RESOURCE")), ApplicationID: strings.TrimSpace(os.Getenv("GRANT_GOAUTHY_APPLICATION_ID")), RequiredScopes: strings.Fields(os.Getenv("GRANT_GOAUTHY_REQUIRED_SCOPES"))}
-		var e error
-		g.Issuer, e = canonicalGoauthyOrigin(g.Issuer)
-		if e != nil || g.IntrospectionClientID == "" || g.IntrospectionClientSecret == "" || g.Resource == "" || g.ApplicationID == "" || len(g.RequiredScopes) == 0 {
-			return c, fmt.Errorf("invalid Goauthy configuration")
-		}
-		g.Resource, e = canonicalGoauthyResource(g.Resource)
-		if e != nil || g.ExpectedClientID == "" {
-			return c, fmt.Errorf("invalid Goauthy configuration")
-		}
-		seen := map[string]bool{}
-		for _, scope := range g.RequiredScopes {
-			if scope == "" || seen[scope] {
-				return c, fmt.Errorf("invalid Goauthy required scopes")
-			}
-			seen[scope] = true
-		}
-		c.Auth.Goauthy = g
 	default:
-		return c, fmt.Errorf("invalid GRANT_AUTH_PROVIDER")
+		return c, fmt.Errorf("invalid GRANT_AUTH_PROVIDER: only jwks is supported")
 	}
 	c.Database = DatabaseConfig{DataDir: envDefault("GRANT_DATA_DIR", "./rhiza-data"), NodeID: envDefault("GRANT_NODE_ID", "grant-1"), ClusterID: envDefault("GRANT_CLUSTER_ID", "grant"), PeerAddr: envDefault("GRANT_PEER_ADDR", "127.0.0.1:0"), RuntimeMode: envDefault("GRANT_RUNTIME_MODE", "embedded"), LocalNodeRole: envDefault("GRANT_LOCAL_NODE_ROLE", "voter"), DefaultReadConsistency: envDefault("GRANT_READ_CONSISTENCY", ReadLocal), LegacyDataDir: os.Getenv("HQL_DATA_DIR"), BackupDir: envDefault("GRANT_BACKUP_DIR", "./grant-backups")}
 	c.Database.ClusterRestoreSnapshot = os.Getenv("GRANT_CLUSTER_RESTORE_SNAPSHOT")
