@@ -13,6 +13,10 @@ type partitionDirtyTracker struct {
 	allDirty    bool
 	providers   map[string]bool
 	reconciling bool
+	closed      bool
+	stopCh      chan struct{}
+	stopOnce    sync.Once
+	wg          sync.WaitGroup
 }
 
 var storeDirtyTrackers sync.Map // map[*Store]*partitionDirtyTracker
@@ -22,14 +26,34 @@ func dirtyTrackerFor(s *Store) *partitionDirtyTracker {
 	if ok {
 		return v.(*partitionDirtyTracker)
 	}
-	t := &partitionDirtyTracker{providers: make(map[string]bool)}
+	t := &partitionDirtyTracker{providers: make(map[string]bool), stopCh: make(chan struct{})}
 	actual, _ := storeDirtyTrackers.LoadOrStore(s, t)
 	return actual.(*partitionDirtyTracker)
+}
+
+func (s *Store) stopPartitionReconciler() {
+	if s == nil {
+		return
+	}
+	v, ok := storeDirtyTrackers.LoadAndDelete(s)
+	if !ok {
+		return
+	}
+	t := v.(*partitionDirtyTracker)
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	t.stopOnce.Do(func() { close(t.stopCh) })
+	t.wg.Wait()
 }
 
 func (s *Store) markPartitionDirty(providerID string, all bool) {
 	t := dirtyTrackerFor(s)
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
 	if all {
 		t.allDirty = true
 		clear(t.providers)
@@ -39,6 +63,7 @@ func (s *Store) markPartitionDirty(providerID string, all bool) {
 	start := !t.reconciling
 	if start {
 		t.reconciling = true
+		t.wg.Add(1)
 	}
 	t.mu.Unlock()
 	if start {
@@ -47,9 +72,15 @@ func (s *Store) markPartitionDirty(providerID string, all bool) {
 }
 
 func (s *Store) reconcileDirtyPartitions(t *partitionDirtyTracker) {
+	defer t.wg.Done()
 	backoff := 200 * time.Millisecond
 	for {
 		t.mu.Lock()
+		if t.closed {
+			t.reconciling = false
+			t.mu.Unlock()
+			return
+		}
 		all := t.allDirty
 		var pids []string
 		if !all {
@@ -66,32 +97,53 @@ func (s *Store) reconcileDirtyPartitions(t *partitionDirtyTracker) {
 		clear(t.providers)
 		t.mu.Unlock()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		var failed bool
 		if all {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			if _, err := s.RefreshAllActiveProviderAuthzProjections(ctx); err != nil {
 				slog.Warn("partition projection reconcile (all) failed; retrying", "error", err)
 				t.mu.Lock()
-				t.allDirty = true
+				if !t.closed {
+					t.allDirty = true
+				}
 				t.mu.Unlock()
 				failed = true
 			}
+			cancel()
 		} else {
 			for _, pid := range pids {
+				select {
+				case <-t.stopCh:
+					t.mu.Lock()
+					t.reconciling = false
+					t.mu.Unlock()
+					return
+				default:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if _, err := s.RefreshProviderAuthzProjection(ctx, pid); err != nil {
 					slog.Warn("partition projection reconcile failed; retrying", "provider", pid, "error", err)
 					t.mu.Lock()
-					if !t.allDirty {
+					if !t.closed && !t.allDirty {
 						t.providers[pid] = true
 					}
 					t.mu.Unlock()
 					failed = true
 				}
+				cancel()
 			}
 		}
-		cancel()
 		if failed {
-			time.Sleep(backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-t.stopCh:
+				timer.Stop()
+				t.mu.Lock()
+				t.reconciling = false
+				t.mu.Unlock()
+				return
+			case <-timer.C:
+			}
 			if backoff < 5*time.Second {
 				backoff *= 2
 			}

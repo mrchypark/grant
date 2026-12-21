@@ -265,6 +265,7 @@ func (s *Store) readFenceClient() *http.Client {
 	return s.fenceClient
 }
 func (s *Store) Close() error {
+	s.stopPartitionReconciler()
 	if s.fenceClient != nil {
 		s.fenceClient.CloseIdleConnections()
 	}
