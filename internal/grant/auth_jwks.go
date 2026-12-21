@@ -127,7 +127,7 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	if claims.Nbf != nil && *claims.Nbf > now {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt is not yet valid")
 	}
-	cfg := s.cfg.Auth.Rauthy
+	cfg := s.cfg.Auth.JWT
 	if cfg.Issuer == "" || claims.Iss != cfg.Issuer {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt issuer mismatch")
 	}
@@ -167,12 +167,8 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 			break
 		}
 	}
-	provider := s.AuthProviderMode()
-	if provider == "" {
-		provider = "jwks"
-	}
 	return ExternalIdentity{
-		Provider:       provider,
+		Provider:       "jwks",
 		ExternalUserID: sub,
 		ClientID:       clientID,
 		Issuer:         "",
@@ -189,7 +185,7 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, er
 	if s.jwks == nil {
 		s.jwks = &jwksCache{}
 	}
-	ttl := time.Duration(s.cfg.Auth.Rauthy.JWKSCacheTTLSeconds) * time.Second
+	ttl := time.Duration(s.cfg.Auth.JWT.JWKSCacheTTLSeconds) * time.Second
 	if ttl <= 0 {
 		ttl = 300 * time.Second
 	}
@@ -251,7 +247,7 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 	s.jwks.lastRefresh = time.Now()
 	s.jwks.mu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", s.cfg.Auth.Rauthy.JWKSURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", s.cfg.Auth.JWT.JWKSURL, nil)
 	if err != nil {
 		return serviceError(503, "unavailable: invalid jwks request")
 	}

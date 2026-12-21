@@ -172,7 +172,7 @@ func TestLifecycleHTTPMemberRemovalRevokesAccess(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "record": map[string]any{"id": subject, "collectionId": "users", "collectionName": "users", "verified": true, "name": subject}})
 	}))
 	defer up.Close()
-	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "owner", MasterKey: "master-secret"}, Auth: grant.AuthConfig{ProviderMode: "pocketbase", PocketBase: &grant.PocketBaseConfig{BaseURL: up.URL, Collection: "users"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "owner", MasterKey: "master-secret"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: up.URL, Issuer: up.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -69,24 +69,14 @@ func (s *Service) resolveOrglessApplicationContext(ctx context.Context, token st
 	if !u.Active {
 		return applicationAuthorizationContext{}, serviceError(403, "local user is inactive")
 	}
-	var appID string
-	switch s.AuthProviderMode() {
-	case "pocketbase":
-		appID = s.cfg.Auth.PocketBase.ApplicationID
-	case "goauthy":
-		appID = s.cfg.Auth.Goauthy.ApplicationID
-	case "external-check":
-		appID = s.cfg.Auth.ExternalCheck.ApplicationID
-	default:
-		apps, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE rauthy_client_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID)
-		if e != nil {
-			return applicationAuthorizationContext{}, e
-		}
-		if len(apps) != 1 {
-			return applicationAuthorizationContext{}, serviceError(403, "token application is not uniquely active")
-		}
-		appID = apps[0].ID
+	apps, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE rauthy_client_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID)
+	if e != nil {
+		return applicationAuthorizationContext{}, e
 	}
+	if len(apps) != 1 {
+		return applicationAuthorizationContext{}, serviceError(403, "token application is not uniquely active")
+	}
+	appID := apps[0].ID
 	app, err := s.store.GetApplicationWithConsistency(ctx, appID, ReadStrong)
 	if err != nil || !app.Active || app.ProvisioningStatus != "ready" {
 		return applicationAuthorizationContext{}, serviceError(403, "application is not ready")

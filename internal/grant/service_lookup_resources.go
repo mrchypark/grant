@@ -94,11 +94,6 @@ func (s *Service) LookupResources(ctx context.Context, subject AuthorizationSubj
 
 func (s *Service) resolveApplicationIdentity(ctx context.Context, token string) (ExternalIdentity, error) {
 	if s.cfg.Database.LocalNodeRole == "learner" {
-		// No replicated cache lookup/write or inner Rauthy memory-cache hit:
-		// this request needs fresh external evidence before its local fence.
-		if (s.AuthProviderMode() == "rauthy" || s.AuthProviderMode() == "oidc") && s.cfg.Auth.Rauthy.JWKSURL == "" {
-			return s.jwksIdentity(ctx, token)
-		}
 		return s.externalIdentity(ctx, token)
 	}
 	return s.resolveExternalIdentity(ctx, token, ReadStrong)
@@ -153,9 +148,6 @@ func (s *Service) LookupApplicationResources(ctx context.Context, token, org, pr
 }
 
 func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider, resourceType, actionID string, limit *int, cursor *string) (UserLookupResourcesResult, error) {
-	if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
-		return UserLookupResourcesResult{}, serviceError(403, "forbidden: Goauthy user authentication required")
-	}
 	org, err := required("organizationId", org)
 	if err != nil {
 		return UserLookupResourcesResult{}, err

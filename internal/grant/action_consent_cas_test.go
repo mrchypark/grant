@@ -9,7 +9,6 @@ import (
 
 func TestApplicationAndConsentTransactionCAS(t *testing.T) {
 	ctx, s := serviceFixture(t)
-	s.cfg.Auth.ProviderMode = "pocketbase"
 	_, err := s.CreateApplication(ctx, "owner", "owner", CreateApplicationInput{ID: "cas-app", Slug: "cas-app", Name: "CAS", ApplicationType: "confidential", AppType: "internal", Active: true})
 	if err != nil {
 		t.Fatal(err)

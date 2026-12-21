@@ -33,7 +33,7 @@ func managementTestServerWithStore(t *testing.T) (*Server, *grant.Store) {
 			MasterKey:                "master-secret",
 			AppAuthKey:               "app-secret",
 		},
-		Auth:     grant.AuthConfig{ProviderMode: "pocketbase", PocketBase: &grant.PocketBaseConfig{BaseURL: up.URL, Collection: "users", ApplicationID: "app-1"}},
+		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: up.URL, Issuer: up.URL, Audience: "grant"}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	store, err := grant.OpenStore(context.Background(), cfg)

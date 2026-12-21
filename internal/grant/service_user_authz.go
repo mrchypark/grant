@@ -40,11 +40,6 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 			}
 		}
 	}
-	if s.AuthProviderMode() != "goauthy" || s.cfg.Auth.Goauthy == nil {
-		return UserBatchCheckResult{}, serviceError(403, "forbidden: Goauthy user authentication required")
-	}
-	// Bypass identity caches and perform introspection/UserInfo once, outside
-	// the three-second local retry budget. The caller supplies the original header.
 	identity, err := s.externalIdentity(ctx, bearer)
 	if err != nil {
 		return UserBatchCheckResult{}, err

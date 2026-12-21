@@ -27,7 +27,7 @@ func managementFixture(t *testing.T, managementOrgID string) (context.Context, *
 			BootstrapUserID:          "owner",
 			ManagementOrganizationID: managementOrgID,
 		},
-		Auth:     AuthConfig{ProviderMode: "pocketbase", PocketBase: &PocketBaseConfig{BaseURL: up.URL, Collection: "users", ApplicationID: "app-1"}},
+		Auth:     AuthConfig{JWT: JWTConfig{JWKSURL: up.URL, Issuer: up.URL, Audience: "grant"}},
 		Database: DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: ReadStrong},
 	}
 	store, err := OpenStore(context.Background(), cfg)
@@ -42,7 +42,7 @@ func managementFixture(t *testing.T, managementOrgID string) (context.Context, *
 	s := NewService(cfg, store)
 
 	// Register PocketBase identity for "tok" → owner user.
-	if _, err = s.store.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES(?,?,'pocketbase',?,?,?,NULL,NULL,?,?,?)", requestID(), "owner", cfg.Auth.PocketBase.BaseURL, "users", "pbuser1", nowString(), nowString(), nowString()); err != nil {
+	if _, err = s.store.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES(?,?,'jwks','','',?,NULL,NULL,?,?,?)", requestID(), "owner", "pbuser1", nowString(), nowString(), nowString()); err != nil {
 		t.Fatal(err)
 	}
 

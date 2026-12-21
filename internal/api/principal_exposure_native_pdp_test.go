@@ -111,7 +111,7 @@ func exercisePrincipalExposureNativePDP(t *testing.T, ctx context.Context, binar
 	})
 	if mode == "application" {
 		app := grant.Application{
-			ID: f.config.Auth.Goauthy.ApplicationID, OrganizationID: "fixture-owner", Slug: "legacy", Name: "Legacy",
+			ID: "unused-legacy-application", OrganizationID: "fixture-owner", Slug: "legacy", Name: "Legacy",
 			ApplicationType: "confidential", AppType: "server", FirstParty: true, ConsentPolicy: "auto_approve",
 			Active: true, ProvisioningStatus: "ready", CreatedByUserID: "fixture-owner",
 		}

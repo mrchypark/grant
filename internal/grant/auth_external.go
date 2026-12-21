@@ -49,7 +49,7 @@ func (s *Service) externalIdentity(ctx context.Context, authorization string) (E
 	if strings.TrimSpace(authorization) == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: missing bearer token")
 	}
-	if s.cfg.Auth.Rauthy.JWKSURL == "" {
+	if s.cfg.Auth.JWT.JWKSURL == "" {
 		return ExternalIdentity{}, serviceError(503, "JWT JWKS endpoint is not configured")
 	}
 	return s.jwksIdentity(ctx, authorization)

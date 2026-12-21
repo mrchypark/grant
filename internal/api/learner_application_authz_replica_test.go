@@ -32,7 +32,7 @@ func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 	addr := udp.LocalAddr().String()
 	udp.Close()
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + addr, PublicKey: rhiza.PeerPublicKey("http-application", "voter", "voter-only")}
-	cfg := grant.Config{Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key"}, Auth: grant.AuthConfig{ProviderMode: "pocketbase", PocketBase: &grant.PocketBaseConfig{BaseURL: idp.URL, Collection: "users", ApplicationID: "fixture-app"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-application", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}}}
+	cfg := grant.Config{Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-application", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}}}
 	voter, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

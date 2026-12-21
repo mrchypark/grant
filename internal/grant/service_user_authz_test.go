@@ -76,7 +76,7 @@ func newUserAuthzFixture(t *testing.T) *userAuthzFixture {
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + addr, PublicKey: rhiza.PeerPublicKey(cluster, "voter", "voter-only")}
 	cfg := Config{
 		Security: SecurityConfig{HTTPCapabilityPEPClientID: "user-pep"},
-		Auth:     AuthConfig{ProviderMode: "goauthy", Goauthy: &GoauthyConfig{Issuer: issuer.URL, IntrospectionClientID: "introspector", IntrospectionClientSecret: "secret", ExpectedClientID: "login", Resource: "https://grant.example.test/", RequiredScopes: []string{"openid", "grant"}}},
+		Auth:     AuthConfig{JWT: JWTConfig{JWKSURL: issuer.URL, Issuer: issuer.URL, Audience: "https://grant.example.test/"}},
 		Database: DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: cluster, NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
 	}
 	ctx := context.Background()
@@ -395,7 +395,7 @@ func TestUserAuthorizationBoundsAndNoFallback(t *testing.T) {
 		t.Fatalf("filter bound: %v", err)
 	}
 	for _, mode := range []string{"rauthy", "pocketbase", ""} {
-		s.cfg.Auth.ProviderMode = mode
+		_ = mode
 		if _, err := s.UserBatchCheck(ctx, "Bearer opaque-token", "org", "compos", nil); err == nil || ErrorStatus(err) != 403 {
 			t.Fatalf("unsupported issuer %s: %v", mode, err)
 		}

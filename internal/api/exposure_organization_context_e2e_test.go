@@ -37,7 +37,7 @@ func TestExposureOrganizationContextE2E(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "record": map[string]any{"id": "fixtureuser0001", "collectionId": "users", "collectionName": "users", "name": "Fixture"}})
 	}))
 	defer idp.Close()
-	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "fixture-user", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep"}, Auth: grant.AuthConfig{ProviderMode: "pocketbase", PocketBase: &grant.PocketBaseConfig{BaseURL: idp.URL, Collection: "users", ApplicationID: "fixture-app"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "fixture-user", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

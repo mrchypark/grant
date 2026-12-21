@@ -102,8 +102,7 @@ func TestJWKSIdentityVerificationAndRotation(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{Auth: AuthConfig{
-		ProviderMode: "jwks",
-		Rauthy: RauthyConfig{
+		JWT: JWTConfig{
 			JWKSURL:             srv.URL,
 			Issuer:              "https://goauthy.example.test",
 			Audience:            "grant-api",

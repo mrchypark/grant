@@ -221,7 +221,7 @@ func (s *Server) route(method, path, auth string, voter bool, status int, fn any
 				err = failure(400, "multiple x-organization-id headers")
 			}
 			if err == nil {
-				q.org, err = header(r, "x-organization-id", auth == "user" || auth == "application" || auth == "grpc-decision" || (auth == "inactive" && (s.service.AuthProviderMode() == "pocketbase" || s.service.AuthProviderMode() == "external-check")))
+				q.org, err = header(r, "x-organization-id", auth == "user" || auth == "application" || auth == "grpc-decision")
 			}
 			if err != nil {
 				writeError(w, err)
@@ -236,10 +236,6 @@ func (s *Server) route(method, path, auth string, voter bool, status int, fn any
 					q.consistency = "strong"
 				}
 				if auth == "inactive" {
-					if (s.service.AuthProviderMode() == "pocketbase" || s.service.AuthProviderMode() == "external-check") && q.org != r.PathValue("organizationId") {
-						writeError(w, failure(403, "forbidden: organization path does not match selected organization"))
-						return
-					}
 					q.principal, err = s.service.AuthenticateRequestForInactiveOrganization(r.Context(), q.bearer, r.PathValue("organizationId"), q.consistency)
 				} else {
 					q.principal, err = s.service.Authenticate(r.Context(), q.bearer, q.org, q.consistency)

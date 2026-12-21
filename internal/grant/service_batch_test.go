@@ -248,7 +248,7 @@ func TestOrglessBatchDecisionRequiresRootAndEveryChild(t *testing.T) {
 
 func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
 	ctx := context.WithValue(context.Background(), replicaIdentityKey{}, ExternalIdentity{Provider: "rauthy", ExternalUserID: "batch-user", ClientID: "batch-client", Active: true})
-	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Auth: AuthConfig{ProviderMode: "rauthy"}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep", ManagementApplicationID: "batch-app"}}
+	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep", ManagementApplicationID: "batch-app"}}
 	store, err := OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

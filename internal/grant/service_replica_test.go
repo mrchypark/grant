@@ -123,7 +123,7 @@ func TestPocketBaseApplicationIsReadyWithoutTrust(t *testing.T) {
 	for _, mode := range []string{"pocketbase", "rauthy"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
-			cfg := Config{Auth: AuthConfig{ProviderMode: mode}, Database: DatabaseConfig{DataDir: t.TempDir()}}
+			cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}}
 			store, e := OpenStore(ctx, cfg)
 			if e != nil {
 				t.Fatal(e)

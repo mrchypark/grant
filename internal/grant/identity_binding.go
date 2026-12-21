@@ -26,23 +26,7 @@ func (s *Service) BindApplicationIdentityAdmin(ctx context.Context, org, id stri
 	if a.ProvisioningStatus == "ready" && ptrValue(a.RauthyClientID) != clientID {
 		return Application{}, serviceError(409, "ready application identity cannot be rebound")
 	}
-	verify := s.verifyRauthyIdentityBinding
-	switch s.cfg.Auth.ProviderMode {
-	default:
-		return Application{}, serviceError(409, "configured identity provider does not support client binding verification")
-	}
-	if err := s.applicationMutationAvailable(ctx, id); err != nil {
-		return Application{}, err
-	}
-	uri, err := s.applicationRedirect(ctx, id, ReadStrong)
-	if err != nil {
-		return Application{}, err
-	}
-	if err := verify(ctx, *a, clientID, uri); err != nil {
-		return Application{}, err
-	}
-	out, err := s.store.BindApplicationIdentity(ctx, *a, clientID, uri)
-	return out, applicationMutationError(err)
+	return Application{}, serviceError(409, "configured identity provider does not support client binding verification")
 }
 
 // VerifyApplicationProvisioningAdmin supports existing internal callers with a

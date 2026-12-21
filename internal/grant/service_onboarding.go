@@ -29,14 +29,7 @@ func (s *Service) CreateOwnOrganization(ctx context.Context, token string, in Se
 }
 
 func (s *Service) LinkGoauthyIdentityAdmin(ctx context.Context, in GoauthyIdentityLinkInput) error {
-	if s.cfg.Auth.Goauthy == nil {
-		return serviceError(503, "Goauthy is not configured")
-	}
-	issuer, err := canonicalGoauthyOrigin(in.Issuer)
-	if err != nil || issuer != s.cfg.Auth.Goauthy.Issuer || in.Issuer != issuer {
-		return serviceError(422, "Goauthy issuer does not match configured issuer")
-	}
-	return s.store.LinkGoauthyIdentityToExistingUser(ctx, in)
+	return serviceError(503, "Goauthy identity linking is not available in JWKS-only mode")
 }
 
 // This protected system role declares tenant-management actions for active
@@ -98,19 +91,7 @@ func (s *Service) resolveOnboardingContext(ctx context.Context, token, action st
 	if !app.Active || app.ProvisioningStatus != "ready" || !app.FirstParty || app.ConsentPolicy != "auto_approve" {
 		return applicationAuthorizationContext{}, serviceError(403, "trusted onboarding application required")
 	}
-	if identity.Provider == "pocketbase" {
-		if s.cfg.Auth.PocketBase == nil || s.cfg.Auth.PocketBase.ApplicationID != app.ID || identity.ClientID != app.ID {
-			return applicationAuthorizationContext{}, serviceError(403, "onboarding application mismatch")
-		}
-	} else if identity.Provider == "external-check" {
-		if s.cfg.Auth.ExternalCheck == nil || s.cfg.Auth.ExternalCheck.ApplicationID != app.ID || identity.ClientID != app.ID {
-			return applicationAuthorizationContext{}, serviceError(403, "onboarding application mismatch")
-		}
-	} else if identity.Provider == "goauthy" {
-		if s.cfg.Auth.Goauthy == nil || s.cfg.Auth.Goauthy.ApplicationID != app.ID || identity.ClientID != app.ID {
-			return applicationAuthorizationContext{}, serviceError(403, "onboarding application mismatch")
-		}
-	} else if identity.ClientID == "" || identity.ClientID != ptrValue(app.RauthyClientID) {
+	if identity.ClientID == "" || identity.ClientID != ptrValue(app.RauthyClientID) {
 		return applicationAuthorizationContext{}, serviceError(403, "onboarding application mismatch")
 	}
 	rows, err := s.store.Query(ctx, ReadStrong, `SELECT 1 FROM application_actions aa JOIN actions a ON a.id=aa.action_id AND a.provider_id='grant-management' AND a.grantable_to_applications=1 JOIN service_providers p ON p.id=a.provider_id AND p.active=1 JOIN organizations o ON o.id=? AND o.inactivated_at IS NULL WHERE aa.application_id=? AND aa.action_id=?`, app.OrganizationID, app.ID, action)

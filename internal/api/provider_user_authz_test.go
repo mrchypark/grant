@@ -136,7 +136,7 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + addr, PublicKey: rhiza.PeerPublicKey("http-user-authz", "voter", "voter-only")}
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "provider-pep"},
-		Auth:     grant.AuthConfig{ProviderMode: "goauthy", Goauthy: &grant.GoauthyConfig{Issuer: idp.URL, IntrospectionClientID: "introspector", IntrospectionClientSecret: "secret", ExpectedClientID: "login", Resource: "https://grant.example.test/", ApplicationID: "absent-app", RequiredScopes: []string{"openid", "grant"}}},
+		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "https://grant.example.test/"}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-user-authz", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
 	}
 	voter, err := grant.OpenStore(ctx, cfg)

@@ -36,7 +36,7 @@ func principalGoauthyFixture(t *testing.T, s *Service, claims, profile string) *
 		}
 	}))
 	t.Cleanup(server.Close)
-	s.cfg.Auth = AuthConfig{ProviderMode: "goauthy", Goauthy: &GoauthyConfig{Issuer: server.URL, IntrospectionClientID: "introspector", IntrospectionClientSecret: "secret", ExpectedClientID: "login", Resource: "https://grant.example.test/", ApplicationID: "legacy-app", RequiredScopes: []string{"openid", "grant"}}}
+	s.cfg.Auth = AuthConfig{JWT: JWTConfig{JWKSURL: server.URL, Issuer: server.URL, Audience: "https://grant.example.test/"}}
 	s.client = server.Client()
 	return calls
 }
@@ -178,7 +178,7 @@ func TestPrincipalLocalUserContextRejectsUnverifiedEvidence(t *testing.T) {
 		{"no audience", func(i *ExternalIdentity) { i.TokenAudience = "" }},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			s := NewService(Config{Auth: AuthConfig{ProviderMode: "goauthy", Goauthy: &GoauthyConfig{Issuer: testGoauthyIssuer}}}, nil)
+			s := NewService(Config{Auth: AuthConfig{JWT: JWTConfig{Issuer: testGoauthyIssuer}}}, nil)
 			identity := ExternalIdentity{Provider: "goauthy", Issuer: testGoauthyIssuer, ExternalUserID: "user-sub", Active: true, UserInfoVerified: true, TokenClientID: "login", TokenAudience: "https://grant.example.test/"}
 			change.apply(&identity)
 			if _, err := s.resolveLocalUserAuthorizationContext(context.Background(), identity, "org"); ErrorStatus(err) != 403 {

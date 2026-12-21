@@ -296,7 +296,7 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 	trustLocalIssuerForGrantAPI(t, f.issuer.Certificate())
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{BootstrapUserID: "fixture-owner", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep", ManagementOrganizationID: "fixture-owner"},
-		Auth:     grant.AuthConfig{ProviderMode: "jwks", Rauthy: grant.RauthyConfig{JWKSURL: f.issuer.URL + "/.well-known/jwks.json", Issuer: f.issuer.URL, Audience: "https://grant.example.test/", ClientID: "fixture-login"}},
+		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: f.issuer.URL + "/.well-known/jwks.json", Issuer: f.issuer.URL, Audience: "https://grant.example.test/", ClientID: "fixture-login"}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	if configureDB != nil {

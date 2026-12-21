@@ -119,7 +119,7 @@ func TestUnifiedFilterValidationAndLearnerRoutes(t *testing.T) {
 	}
 
 	// Learner enforces closed-input decoding and rejects duplicate X-Grant-Master-Key headers on /api/v1/authz/*.
-	ls := New(grant.NewService(grant.Config{Security: grant.SecurityConfig{MasterKey: "master-secret", AppAuthKey: "app-secret"}, Auth: grant.AuthConfig{ProviderMode: "pocketbase"}}, nil), true)
+	ls := New(grant.NewService(grant.Config{Security: grant.SecurityConfig{MasterKey: "master-secret", AppAuthKey: "app-secret"}}, nil), true)
 	r := httptest.NewRequest("POST", "/api/v1/authz/filter", strings.NewReader(`{"subject":{"type":"user","id":"u","org_id":"o"},"action":"read","resources":[],"extra":1}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Grant-Master-Key", "master-secret")
@@ -144,7 +144,7 @@ func TestUnifiedFilterHTTP200WithStore(t *testing.T) {
 	ctx := context.Background()
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{MasterKey: "master-secret", AppAuthKey: "app-secret"},
-		Auth:     grant.AuthConfig{ProviderMode: "pocketbase"},
+		Auth:     grant.AuthConfig{},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	store, err := grant.OpenStore(ctx, cfg)

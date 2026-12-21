@@ -22,27 +22,15 @@ type ServerConfig struct{ BindAddr string }
 type SecurityConfig struct {
 	MasterKey, AppAuthKey, HTTPCapabilityPEPClientID, ManagementApplicationID, ManagementOrganizationID, BootstrapUserID, BootstrapUserName string
 }
-type RauthyConfig struct {
-	BaseURL, IntrospectPath, UserinfoPath, ClientID, ClientSecret, ClientReadAPIKey string
-	JWKSURL, Issuer, Audience                                                       string
-	CacheTTLSeconds, JWKSCacheTTLSeconds                                            uint64
-}
-type PocketBaseConfig struct{ BaseURL, Collection, ApplicationID string }
-type ExternalCheckConfig struct {
-	URL, Method, ApplicationID                                            string
-	SubjectPath, EmailPath, EmailVerifiedPath, NamePath, FallbackNamePath string
-	ClientIDPath, TokenPath, ExpectedField, ExpectedValue                 string
-}
-type GoauthyConfig struct {
-	Issuer, IntrospectionClientID, IntrospectionClientSecret, ExpectedClientID, Resource, ApplicationID string
-	RequiredScopes                                                                                      []string
+type JWTConfig struct {
+	JWKSURL             string
+	Issuer              string
+	Audience            string
+	ClientID            string
+	JWKSCacheTTLSeconds uint64
 }
 type AuthConfig struct {
-	ProviderMode  string
-	Rauthy        RauthyConfig
-	PocketBase    *PocketBaseConfig
-	ExternalCheck *ExternalCheckConfig
-	Goauthy       *GoauthyConfig
+	JWT JWTConfig
 }
 type DatabaseConfig struct {
 	ClusterRestoreSnapshot                                                                                             string
@@ -96,59 +84,35 @@ func ConfigFromEnv() (Config, error) {
 	if c.Security.AppAuthKey == "" || c.Security.AppAuthKey == c.Security.MasterKey {
 		return c, fmt.Errorf("GRANT_APP_AUTH_KEY is required and must differ from GRANT_MASTER_KEY")
 	}
-	defaultProvider := "jwks"
-	c.Auth.ProviderMode = envDefault("GRANT_AUTH_PROVIDER", defaultProvider)
-	defaultIntrospectPath := "/auth/v1/oidc/introspect"
-	defaultUserinfoPath := "/auth/v1/oidc/userinfo"
-	if c.Auth.ProviderMode == "oidc" {
-		defaultIntrospectPath = "/oauth2/introspect"
-		defaultUserinfoPath = "/userinfo"
-	}
-	c.Auth.Rauthy = RauthyConfig{
-		BaseURL:          envFirst("http://127.0.0.1:8080", "GRANT_OIDC_BASE_URL", "GRANT_RAUTHY_BASE_URL"),
-		IntrospectPath:   envFirst(defaultIntrospectPath, "GRANT_OIDC_INTROSPECT_PATH", "GRANT_RAUTHY_INTROSPECT_PATH"),
-		UserinfoPath:     envFirst(defaultUserinfoPath, "GRANT_OIDC_USERINFO_PATH", "GRANT_RAUTHY_USERINFO_PATH"),
-		ClientID:         envFirst("", "GRANT_OIDC_CLIENT_ID", "GRANT_RAUTHY_CLIENT_ID"),
-		ClientSecret:     envFirst("", "GRANT_OIDC_CLIENT_SECRET", "GRANT_RAUTHY_CLIENT_SECRET"),
-		ClientReadAPIKey: envFirst("", "GRANT_OIDC_CLIENT_READ_API_KEY", "GRANT_RAUTHY_CLIENT_READ_API_KEY"),
-		JWKSURL:          strings.TrimSpace(envFirst("", "GRANT_JWT_JWKS_URL", "GRANT_OIDC_JWKS_URL")),
-		Issuer:           strings.TrimSpace(envFirst("", "GRANT_JWT_ISSUER", "GRANT_OIDC_ISSUER")),
-		Audience:         strings.TrimSpace(envFirst("", "GRANT_JWT_AUDIENCE", "GRANT_OIDC_AUDIENCE")),
-	}
-	var err error
-	c.Auth.Rauthy.CacheTTLSeconds, err = strconv.ParseUint(envFirst("30", "GRANT_OIDC_CACHE_TTL_SECONDS", "GRANT_RAUTHY_CACHE_TTL_SECONDS"), 10, 64)
+	ttl, err := strconv.ParseUint(envDefault("GRANT_JWT_JWKS_CACHE_TTL_SECONDS", "300"), 10, 64)
 	if err != nil {
 		return c, err
 	}
-	c.Auth.Rauthy.JWKSCacheTTLSeconds, err = strconv.ParseUint(envFirst("300", "GRANT_JWT_JWKS_CACHE_TTL_SECONDS", "GRANT_OIDC_JWKS_CACHE_TTL_SECONDS"), 10, 64)
-	if err != nil {
-		return c, err
+	c.Auth.JWT = JWTConfig{
+		JWKSURL:             strings.TrimSpace(os.Getenv("GRANT_JWT_JWKS_URL")),
+		Issuer:              strings.TrimSpace(os.Getenv("GRANT_JWT_ISSUER")),
+		Audience:            strings.TrimSpace(os.Getenv("GRANT_JWT_AUDIENCE")),
+		ClientID:            strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
+		JWKSCacheTTLSeconds: ttl,
 	}
-	if c.Auth.Rauthy.JWKSURL != "" {
-		u, e := url.Parse(c.Auth.Rauthy.JWKSURL)
-		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return c, fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
-		}
-		if u.Scheme == "http" {
-			host := u.Hostname()
-			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-				return c, fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
-			}
+	if c.Auth.JWT.JWKSURL == "" {
+		return c, fmt.Errorf("GRANT_JWT_JWKS_URL is required")
+	}
+	u, e := url.Parse(c.Auth.JWT.JWKSURL)
+	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return c, fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
+	}
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			return c, fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
 		}
 	}
-	switch c.Auth.ProviderMode {
-	case "jwks":
-		if c.Auth.Rauthy.JWKSURL == "" {
-			return c, fmt.Errorf("GRANT_JWT_JWKS_URL is required for jwks auth provider")
-		}
-		if c.Auth.Rauthy.Issuer == "" {
-			return c, fmt.Errorf("GRANT_JWT_ISSUER is required for jwks auth provider")
-		}
-		if c.Auth.Rauthy.Audience == "" {
-			return c, fmt.Errorf("GRANT_JWT_AUDIENCE is required for jwks auth provider")
-		}
-	default:
-		return c, fmt.Errorf("invalid GRANT_AUTH_PROVIDER: only jwks is supported")
+	if c.Auth.JWT.Issuer == "" {
+		return c, fmt.Errorf("GRANT_JWT_ISSUER is required")
+	}
+	if c.Auth.JWT.Audience == "" {
+		return c, fmt.Errorf("GRANT_JWT_AUDIENCE is required")
 	}
 	c.Database = DatabaseConfig{DataDir: envDefault("GRANT_DATA_DIR", "./rhiza-data"), NodeID: envDefault("GRANT_NODE_ID", "grant-1"), ClusterID: envDefault("GRANT_CLUSTER_ID", "grant"), PeerAddr: envDefault("GRANT_PEER_ADDR", "127.0.0.1:0"), RuntimeMode: envDefault("GRANT_RUNTIME_MODE", "embedded"), LocalNodeRole: envDefault("GRANT_LOCAL_NODE_ROLE", "voter"), DefaultReadConsistency: envDefault("GRANT_READ_CONSISTENCY", ReadLocal), LegacyDataDir: os.Getenv("HQL_DATA_DIR"), BackupDir: envDefault("GRANT_BACKUP_DIR", "./grant-backups")}
 	c.Database.ClusterRestoreSnapshot = os.Getenv("GRANT_CLUSTER_RESTORE_SNAPSHOT")

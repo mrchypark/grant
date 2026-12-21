@@ -46,7 +46,7 @@ func newPrincipalHTTPFixture(t *testing.T) *principalHTTPFixture {
 	}))
 	t.Cleanup(server.Close)
 	f.issuer = server.URL
-	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep"}, Auth: AuthConfig{ProviderMode: "goauthy", Goauthy: &GoauthyConfig{Issuer: server.URL, IntrospectionClientID: "introspector", IntrospectionClientSecret: "secret", ExpectedClientID: "login", Resource: "https://grant.example.test/", ApplicationID: "absent-app", RequiredScopes: []string{"openid", "grant"}}}}
+	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep"}, Auth: AuthConfig{JWT: JWTConfig{JWKSURL: server.URL, Issuer: server.URL, Audience: "https://grant.example.test/"}}}
 	ctx := context.Background()
 	store, err := OpenStore(ctx, cfg)
 	if err != nil {
