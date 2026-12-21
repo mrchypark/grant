@@ -227,7 +227,7 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	if c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience {
+	if (r.ProviderCredential.Subject != "" || r.ProviderCredential.Audience != "") && (c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience) {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	if cap.ActionID == nil || cap.Resource == nil {
@@ -316,7 +316,7 @@ func httpCapabilityDecisionResult(r HttpCapabilityDecisionInput, c applicationAu
 }
 
 func (s *Service) decideUserHTTPCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput, pep ProviderPepClient, cap HttpCapability, c applicationAuthorizationContext) (HttpCapabilityDecision, error) {
-	if c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience {
+	if (r.ProviderCredential.Subject != "" || r.ProviderCredential.Audience != "") && (c.ExternalSubject != r.ProviderCredential.Subject || c.ProviderAudience != r.ProviderCredential.Audience) {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	if cap.ActionID == nil || cap.Resource == nil {

@@ -200,7 +200,7 @@ func (s *Service) evaluateGRPCRequest(ctx context.Context, identity ExternalIden
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
-	if p.ExternalSubject != in.ProviderCredential.Subject || p.ProviderAudience != in.ProviderCredential.Audience {
+	if (in.ProviderCredential.Subject != "" || in.ProviderCredential.Audience != "") && (p.ExternalSubject != in.ProviderCredential.Subject || p.ProviderAudience != in.ProviderCredential.Audience) {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
 	}
 	// The active catalog read verified that the action still belongs to this provider.

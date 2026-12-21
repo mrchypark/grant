@@ -212,11 +212,13 @@ func validateHTTPRequestEvidence(c HttpCapability, r HttpCapabilityDecisionInput
 	if len(r.RequestBinding) < 22 || strings.Trim(r.RequestBinding, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != "" {
 		return serviceError(400, "requestBinding must contain at least 128 bits of base64url entropy")
 	}
-	if err = exactValue("providerCredential.subject", r.ProviderCredential.Subject, 512); err != nil {
-		return err
-	}
-	if err = exactValue("providerCredential.audience", r.ProviderCredential.Audience, 512); err != nil {
-		return err
+	if r.ProviderCredential.Subject != "" || r.ProviderCredential.Audience != "" {
+		if err = exactValue("providerCredential.subject", r.ProviderCredential.Subject, 512); err != nil {
+			return err
+		}
+		if err = exactValue("providerCredential.audience", r.ProviderCredential.Audience, 512); err != nil {
+			return err
+		}
 	}
 	if c.Resource == nil {
 		return serviceError(503, "capability resource missing")
