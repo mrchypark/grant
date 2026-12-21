@@ -128,14 +128,14 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt is not yet valid")
 	}
 	cfg := s.cfg.Auth.Rauthy
-	if cfg.Issuer != "" && claims.Iss != cfg.Issuer {
+	if cfg.Issuer == "" || claims.Iss != cfg.Issuer {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt issuer mismatch")
 	}
 	audList, err := parseJWTAudience(claims.Aud)
 	if err != nil {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: invalid jwt audience")
 	}
-	if cfg.Audience != "" && !containsString(audList, cfg.Audience) {
+	if cfg.Audience == "" || !containsString(audList, cfg.Audience) {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt audience mismatch")
 	}
 	sub := strings.TrimSpace(claims.Sub)
@@ -149,12 +149,6 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	clientID := strings.TrimSpace(claims.ClientID)
 	if clientID == "" {
 		clientID = strings.TrimSpace(claims.Azp)
-	}
-	if clientID == "" {
-		clientID = actorID
-	}
-	if clientID == "" && len(audList) == 1 {
-		clientID = strings.TrimSpace(audList[0])
 	}
 	if clientID == "" {
 		clientID = strings.TrimSpace(cfg.ClientID)

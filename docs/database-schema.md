@@ -555,8 +555,9 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
   - `organization_id`, `subject_type`, `subject_id`, `application_id`, `action_id`, `resource_type`, `resource_id`, `allow`, `valid_from`, `valid_until`, `payload_json`: 권한 평가에 필요한 정규화된 필드.
 - **릴레이션**:
   - 쓰기 원본(`service_providers`, `actions`, `role_bindings`, `role_actions`, `organizations`, `users`, `organization_memberships`, `provider_http_capability_active`, `provider_http_capability_sets`, `provider_pep_clients`)에 대한 논리적 읽기 전용 투영이다.
-  - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)가 단일 트랜잭션으로 해당 provider 파티션을 `DELETE` 후 재삽입해 정합성을 맞춘다.
+  - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)가 단일 SQL 트랜잭션 내부에서 `DELETE` + `INSERT INTO ... SELECT` 문으로 해당 provider 파티션을 원자적으로 재구축한다. 이 방식은 읽기-쓰기 경합(TOCTOU)을 제거하고 복제 명령 크기를 상수 크기로 유지한다.
   - `role_grant` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함한다.
+  - Partition learner는 읽기 전용 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`)와 coarse 투영 조회(`POST /partition/check`)만 제공하며, 사용자 JWT·앱·동의·agreement·PEP 정책을 모두 검증하는 Exposure 결정(`/api/v2/http-capabilities/decide`)은 voter PDP에서만 처리한다.
 - **구조의 이유**:
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
   - `provider_authz_projection`과 Rhiza `pkg/partition`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.

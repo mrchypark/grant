@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -84,16 +85,12 @@ func runPartitionLearner(ctx context.Context) error {
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		st := learner.Status()
-		if !st.Ready && st.AppliedSlot == 0 {
-			http.Error(w, "partition projection not yet synced", http.StatusServiceUnavailable)
+		if !st.Ready || st.AppliedSlot == 0 {
+			http.Error(w, "partition projection not ready", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":      "ready",
-			"providerId":  providerID,
-			"appliedSlot": st.AppliedSlot,
-		})
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
 	})
 	mux.HandleFunc("GET /partition/status", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAppAuth(w, r) {
@@ -127,7 +124,13 @@ func runPartitionLearner(ctx context.Context) error {
 			return
 		}
 		var req grant.ProjectionCheckRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
@@ -152,7 +155,10 @@ func runPartitionLearner(ctx context.Context) error {
 			"slot":       slot,
 		})
 	})
-	// Exposure-compatible HTTP capability catalog and decision routes.
+	// Read-only Exposure-compatible HTTP capability catalog route.
+	// Full PEP decision evaluation (/api/v2/http-capabilities/decide) stays on
+	// the voter PDP because it enforces JWT verification, application/consent,
+	// agreements, group bindings, and PEP policy checks.
 	mux.HandleFunc("GET /api/v2/http-capabilities/catalog/{providerId}", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAppAuth(w, r) {
 			return
@@ -175,70 +181,6 @@ func runPartitionLearner(ctx context.Context) error {
 		w.Header().Set("ETag", `"`+cat.CatalogDigest+`"`)
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(cat.CanonicalJSON))
-	})
-	mux.HandleFunc("POST /api/v2/http-capabilities/decide", func(w http.ResponseWriter, r *http.Request) {
-		if !requireAppAuth(w, r) {
-			return
-		}
-		var in struct {
-			ProviderID     string `json:"providerId"`
-			OrganizationID string `json:"organizationId"`
-			SubjectType    string `json:"subjectType"`
-			SubjectID      string `json:"subjectId"`
-			ActionID       string `json:"actionId"`
-			ResourceType   string `json:"resourceType"`
-			ResourceID     string `json:"resourceId"`
-			Consistency    string `json:"consistency"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
-			return
-		}
-		if in.ProviderID == "" || in.OrganizationID == "" || in.SubjectID == "" || in.ActionID == "" {
-			http.Error(w, "missing required decision fields", http.StatusBadRequest)
-			return
-		}
-		if in.ProviderID != providerID {
-			http.Error(w, "forbidden: provider partition mismatch", http.StatusForbidden)
-			return
-		}
-		if !validPartitionConsistency(in.Consistency) {
-			http.Error(w, "invalid consistency", http.StatusBadRequest)
-			return
-		}
-		subjectType := in.SubjectType
-		if subjectType == "" {
-			subjectType = "user"
-		}
-		allowed, slot, err := learner.CheckProjectionPermission(r.Context(), grant.ProjectionCheckRequest{
-			OrganizationID: in.OrganizationID,
-			SubjectType:    subjectType,
-			SubjectID:      in.SubjectID,
-			ActionID:       in.ActionID,
-			ResourceType:   in.ResourceType,
-			ResourceID:     in.ResourceID,
-			Consistency:    in.Consistency,
-		})
-		if err != nil {
-			slog.Warn("partition decision failed", "provider", providerID, "error", err)
-			http.Error(w, "decision unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		decision := "deny"
-		reason := "no_matching_grant"
-		if allowed {
-			decision = "allow"
-			reason = "granted"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"allowed":    allowed,
-			"decision":   decision,
-			"reason":     reason,
-			"providerId": providerID,
-			"slot":       slot,
-		})
 	})
 
 	server := &http.Server{

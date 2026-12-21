@@ -58,7 +58,7 @@ func TestRestoreLocalStorageEntrypoint(t *testing.T) {
 					cmd.Env = append(cmd.Env, v)
 				}
 			}
-			cmd.Env = append(cmd.Env, "GRANT_RECOVERY_TEST_CHILD=1", "GRANT_DATA_DIR="+root, "GRANT_PEER_ADDR=", "GRANT_RHIZA_CONFIG_JSON="+string(raw), "GRANT_BIND_ADDR=invalid-listener-address", "GRANT_MASTER_KEY=test-master-key", "GRANT_APP_AUTH_KEY=test-app-key", "GRANT_JWT_JWKS_URL=http://127.0.0.1:0/jwks")
+			cmd.Env = append(cmd.Env, "GRANT_RECOVERY_TEST_CHILD=1", "GRANT_DATA_DIR="+root, "GRANT_PEER_ADDR=", "GRANT_RHIZA_CONFIG_JSON="+string(raw), "GRANT_BIND_ADDR=invalid-listener-address", "GRANT_MASTER_KEY=test-master-key", "GRANT_APP_AUTH_KEY=test-app-key", "GRANT_JWT_JWKS_URL=http://127.0.0.1:0/jwks", "GRANT_JWT_ISSUER=https://issuer.example.test", "GRANT_JWT_AUDIENCE=grant")
 			if mode == "extra" {
 				cmd.Env = append(cmd.Env, "GRANT_RECOVERY_TEST_EXTRA=1")
 			}

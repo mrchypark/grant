@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mrchypark/rhiza"
@@ -92,11 +93,15 @@ func (s *Store) WaitForManagedReady(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
-	if err := s.VerifySchema(ctx); err == nil {
+	err := s.VerifySchema(ctx)
+	if err == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "no such table") && !strings.Contains(strings.ToLower(err.Error()), "incomplete") {
+		return err
 	}
 	return s.Migrate(ctx)
 }

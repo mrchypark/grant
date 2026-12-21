@@ -12,6 +12,8 @@ func TestConfigManagementOrganizationID(t *testing.T) {
 	t.Setenv("GRANT_MASTER_KEY", "master-key")
 	t.Setenv("GRANT_APP_AUTH_KEY", "app-key")
 	t.Setenv("GRANT_JWT_JWKS_URL", "http://127.0.0.1:9999/jwks")
+	t.Setenv("GRANT_JWT_ISSUER", "https://issuer.example.test")
+	t.Setenv("GRANT_JWT_AUDIENCE", "grant")
 	t.Setenv("GRANT_MANAGEMENT_ORGANIZATION_ID", "ops-org")
 	cfg, err := ConfigFromEnv()
 	if err != nil {
@@ -26,6 +28,8 @@ func TestConfigManagementOrganizationIDUnset(t *testing.T) {
 	t.Setenv("GRANT_MASTER_KEY", "master-key")
 	t.Setenv("GRANT_APP_AUTH_KEY", "app-key")
 	t.Setenv("GRANT_JWT_JWKS_URL", "http://127.0.0.1:9999/jwks")
+	t.Setenv("GRANT_JWT_ISSUER", "https://issuer.example.test")
+	t.Setenv("GRANT_JWT_AUDIENCE", "grant")
 	t.Setenv("GRANT_MANAGEMENT_ORGANIZATION_ID", "")
 	cfg, err := ConfigFromEnv()
 	if err != nil {

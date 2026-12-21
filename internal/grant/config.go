@@ -129,11 +129,23 @@ func ConfigFromEnv() (Config, error) {
 		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return c, fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
 		}
+		if u.Scheme == "http" {
+			host := u.Hostname()
+			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+				return c, fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
+			}
+		}
 	}
 	switch c.Auth.ProviderMode {
 	case "jwks":
 		if c.Auth.Rauthy.JWKSURL == "" {
 			return c, fmt.Errorf("GRANT_JWT_JWKS_URL is required for jwks auth provider")
+		}
+		if c.Auth.Rauthy.Issuer == "" {
+			return c, fmt.Errorf("GRANT_JWT_ISSUER is required for jwks auth provider")
+		}
+		if c.Auth.Rauthy.Audience == "" {
+			return c, fmt.Errorf("GRANT_JWT_AUDIENCE is required for jwks auth provider")
 		}
 	default:
 		return c, fmt.Errorf("invalid GRANT_AUTH_PROVIDER: only jwks is supported")
@@ -361,7 +373,11 @@ func loadOperatorDatabaseConfig(c *Config) error {
 	c.Database.ClusterID = r.ClusterID
 	c.Database.PeerAddr = r.PeerAddr
 	c.Database.RuntimeMode = "embedded"
-	c.Database.LocalNodeRole = "voter"
+	if r.Learner != nil {
+		c.Database.LocalNodeRole = "learner"
+	} else {
+		c.Database.LocalNodeRole = "voter"
+	}
 	c.Database.Rhiza = r
 	c.Database.OperatorBindAddr = r.BindAddr
 	c.Database.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
@@ -396,22 +412,25 @@ func validateOperatorRhizaConfig(r rhiza.Config, security SecurityConfig) error 
 	if !seen[r.NodeID] && r.Learner == nil {
 		return fmt.Errorf("RHIZA_NODE_ID is not in operator voter membership")
 	}
-	if r.Learner == nil && os.Getenv("RHIZA_PEER_TOKENS") == "" {
-		return fmt.Errorf("three-voter operator-managed Rhiza requires RHIZA_PEER_TOKENS")
-	}
-	for _, token := range []struct{ name, value string }{
-		{"RHIZA_PEER_TOKENS/RHIZA_PEER_TOKEN", r.PeerToken},
-		{"RHIZA_ADMIN_TOKEN", r.AdminToken},
-	} {
-		if len(token.value) < 32 {
-			return fmt.Errorf("%s must be at least 32 bytes", token.name)
+	if r.Learner == nil {
+		if os.Getenv("RHIZA_PEER_TOKENS") == "" {
+			return fmt.Errorf("three-voter operator-managed Rhiza requires RHIZA_PEER_TOKENS")
 		}
-		if token.value == security.MasterKey || token.value == security.AppAuthKey {
-			return fmt.Errorf("%s must differ from Grant business credentials", token.name)
+		if len(r.PeerToken) < 32 {
+			return fmt.Errorf("RHIZA_PEER_TOKENS/RHIZA_PEER_TOKEN must be at least 32 bytes")
+		}
+		if r.PeerToken == security.MasterKey || r.PeerToken == security.AppAuthKey {
+			return fmt.Errorf("RHIZA_PEER_TOKENS/RHIZA_PEER_TOKEN must differ from Grant business credentials")
+		}
+		if r.PeerToken == r.AdminToken {
+			return fmt.Errorf("RHIZA peer and admin tokens must differ")
 		}
 	}
-	if r.PeerToken == r.AdminToken {
-		return fmt.Errorf("RHIZA peer and admin tokens must differ")
+	if len(r.AdminToken) < 32 {
+		return fmt.Errorf("RHIZA_ADMIN_TOKEN must be at least 32 bytes")
+	}
+	if r.AdminToken == security.MasterKey || r.AdminToken == security.AppAuthKey {
+		return fmt.Errorf("RHIZA_ADMIN_TOKEN must differ from Grant business credentials")
 	}
 	return nil
 }

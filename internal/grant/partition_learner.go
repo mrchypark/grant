@@ -111,7 +111,7 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		consistency = "local"
 	}
 	res, err := p.Query(ctx, consistency,
-		`SELECT allow FROM provider_authz_projection
+		`SELECT allow, valid_from, valid_until FROM provider_authz_projection
 		 WHERE entry_kind='role_grant'
 		   AND partition_id=?
 		   AND organization_id=?
@@ -132,7 +132,23 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 	if err != nil {
 		return false, 0, err
 	}
-	return len(res.Rows) > 0, res.AppliedSlot, nil
+	if len(res.Rows) == 0 {
+		return false, res.AppliedSlot, nil
+	}
+	now := time.Now().UTC()
+	if vf, ok := res.Rows[0][1].(string); ok && vf != "" {
+		t, parseErr := time.Parse(time.RFC3339Nano, vf)
+		if parseErr != nil || now.Before(t) {
+			return false, res.AppliedSlot, nil
+		}
+	}
+	if vu, ok := res.Rows[0][2].(string); ok && vu != "" {
+		t, parseErr := time.Parse(time.RFC3339Nano, vu)
+		if parseErr != nil || !now.Before(t) {
+			return false, res.AppliedSlot, nil
+		}
+	}
+	return true, res.AppliedSlot, nil
 }
 
 // ProjectedHTTPCatalog represents the active HTTP capability catalog stored in
