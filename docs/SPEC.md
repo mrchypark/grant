@@ -8,7 +8,7 @@
 
 ## 1. System Scope and Core Boundaries
 
-1. **Authorization, Not Identity Provider**: `grant` does not issue user logins or act as an OIDC/OAuth2 IdP. External identity verification is delegated to an external IdP (targeting **`goauthy`**, standard OIDC JWKS/Introspection, or a configurable `external-check` endpoint via `GRANT_AUTH_PROVIDER`) or a Trusted Gateway.
+1. **Authorization, Not Identity Provider**: `grant` does not issue user logins or act as an OIDC/OAuth2 IdP. External identity verification is delegated to local JWT signature verification via a configured JWKS endpoint (`GRANT_JWT_JWKS_URL`, `GRANT_JWT_ISSUER`, `GRANT_JWT_AUDIENCE`, optional `GRANT_JWT_CLIENT_ID`).
 2. **Tenant and Legal Entity Separation**: `organizations.id` is the canonical tenant and authorization key. Legal/business counterparty identifiers live separately in `parties` and `organization_party_links`.
 3. **Coarse Allow/Deny Evaluation**: Public authorization APIs evaluate `(subject, action, provider_id, resource_type, resource_id)` and return binary allow/deny decisions. Requests containing `resource.view` (including `null`) are rejected with `400 Bad Request`.
 4. **No External Resource Ownership or Unbounded List**: `grant` does not store external provider resources or FK-validate external `(resource_type, resource_id)` pairs. External services register their `provider_id` and `actions` through standard admin APIs and pass candidate resource IDs to `filter` endpoints.
@@ -44,14 +44,11 @@
 1. **Key Separation** ([internal/grant/config.go](../internal/grant/config.go)):
    - `GRANT_MASTER_KEY` (`x-grant-master-key`): Required (placeholder `"dev-only-master-key"` rejected). Protects `/api/v1/admin/*`, `/api/v1/authz/*`, and `/ops/*`.
    - `GRANT_APP_AUTH_KEY` (`x-grant-app-auth-key`): Required, must differ from `GRANT_MASTER_KEY`. Protects `/api/v1/application-authz/*`, `/api/v2/providers/{providerId}/authz/{batch-check,filter}`, `/api/v2/http-capabilities/catalog/{providerId}`, and `/api/v2/http-capabilities/decide`.
-   - `GRANT_TRUSTED_GATEWAY_KEY` (`x-grant-gateway-key`): Optional (≥32 bytes, distinct from master/app keys). When enabled, an internal gateway that already authenticated the caller may pass `x-grant-gateway-key` + `x-grant-subject` (plus optional `x-grant-client-id`, `x-grant-email`, `x-grant-display-name`). Disabled (fail-closed) when unset.
    - `GRANT_REMOTE_API_SECRET` / `GRANT_READ_FENCE_KEY`: ≥32 bytes, protecting voter runtime transport and learner read-fence checks.
-2. **IdP Verification Modes (`GRANT_AUTH_PROVIDER`)** ([internal/grant/auth_external.go](../internal/grant/auth_external.go), [internal/grant/auth_goauthy.go](../internal/grant/auth_goauthy.go), [internal/grant/auth_jwks.go](../internal/grant/auth_jwks.go)):
-   - **`goauthy`**: Audience/resource/scope-enforced OAuth 2.0 introspection against `GRANT_GOAUTHY_ISSUER`.
-   - **`jwks`** (or `oidc`/`rauthy` with `GRANT_OIDC_JWKS_URL`): Local JWT signature verification (`RS256`, `ES256`, `EdDSA`) against `GRANT_OIDC_JWKS_URL` validating `exp`, `nbf`, `iss` (`GRANT_OIDC_ISSUER`), `aud` (`GRANT_OIDC_AUDIENCE`), `sub`, and `client_id`/`azp`.
-   - **`oidc` / `rauthy`**: Standard OAuth 2.0 Token Introspection + UserInfo with `auth_identity_cache`.
-   - **`pocketbase`**: Online `POST /api/collections/{collection}/auth-refresh` against the configured PocketBase origin bound to `GRANT_POCKETBASE_APPLICATION_ID`.
-   - **`external-check`**: Configurable HTTP verification endpoint (`GRANT_EXTERNAL_CHECK_URL`, `GRANT_EXTERNAL_CHECK_METHOD`) with dot-separated JSON response field mappings (`GRANT_EXTERNAL_CHECK_SUBJECT_PATH`, `EMAIL_PATH`, `EMAIL_VERIFIED_PATH`, `NAME_PATH`, `TOKEN_PATH`, `EXPECTED_FIELD`/`EXPECTED_VALUE`) bound to `GRANT_EXTERNAL_CHECK_APPLICATION_ID`.
+2. **JWT/JWKS Verification** ([internal/grant/config.go](../internal/grant/config.go), [internal/grant/auth_external.go](../internal/grant/auth_external.go), [internal/grant/auth_jwks.go](../internal/grant/auth_jwks.go)):
+   - Grant verifies `Authorization: Bearer <jwt>` tokens locally against `GRANT_JWT_JWKS_URL` (`RS256`, `ES256`, `EdDSA`), validating `exp`, `nbf`, `iss` (`GRANT_JWT_ISSUER`), `aud` (`GRANT_JWT_AUDIENCE`), `sub`, and `client_id`/`azp` (optional default `GRANT_JWT_CLIENT_ID`).
+   - `GRANT_JWT_JWKS_URL` requires HTTPS for non-loopback hosts. `GRANT_JWT_JWKS_CACHE_TTL_SECONDS` controls the JWKS cache TTL (default `300`).
+   - `GRANT_TRUSTED_GATEWAY_KEY` and legacy `GRANT_AUTH_PROVIDER` modes (`goauthy`, `oidc`/`rauthy` introspection, `pocketbase`, `external-check`) are not supported in the current codebase.
 
 ---
 

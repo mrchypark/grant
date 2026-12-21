@@ -39,7 +39,7 @@ The protobuf envelope carries JSON bytes using the existing typed Grant DTOs. Pr
 
 If malformed wire bytes fail decoding before the Grant handler runs, grpc-go determines the status. The PEP still fails closed.
 
-The catalog response, decision evidence and USER batch request are each limited to 2 MiB of JSON; decision and batch responses are limited to 64 KiB of JSON. The server's gRPC send and receive message limit is 2 MiB + 1,024 bytes (2,098,176 bytes), including protobuf overhead. This is a message limit, separate from the JSON limits. Each RPC handler caps processing at 10 seconds; a shorter caller deadline still applies. The transport deadline does not extend any catalog lease or decision receipt.
+The catalog response, decision evidence and USER batch request are each limited to 2 MiB of JSON; decision and batch responses are limited to 64 KiB of JSON. The server's gRPC send and receive message limit is 2 MiB + 1,024 bytes (2,098,176 bytes), including protobuf overhead. This is a PDP control-plane message limit, separate from both the JSON limits and the `maxMessageBytes` (up to 16 MiB) business-message limit that the PEP enforces on outbound unary RPCs; Grant never receives or parses business message bodies. Each RPC handler caps processing at 10 seconds; a shorter caller deadline still applies. The transport deadline does not extend any catalog lease or decision receipt.
 
 ## Opt in to provider USER batch checks
 

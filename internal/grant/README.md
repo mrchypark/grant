@@ -12,6 +12,6 @@
 - **Authorization & Reverse Lookup**: [store_authz.sql](store_authz.sql), [store_lookup_resources.sql](store_lookup_resources.sql), [store_authz.go](store_authz.go), [service_core.go](service_core.go), [service_lookup_resources.go](service_lookup_resources.go), [service_user_authz.go](service_user_authz.go), [service_decisions.go](service_decisions.go)
   - `EvaluateUserActions` batches checks in 90-row `VALUES` chunks.
   - `LookupResources` performs bounded, cursor-paginated reverse lookup (`limit` `1..1000`, default `100`) using `idx_role_bindings_active_lookup`.
-- **External Identity Verification**: [auth_external.go](auth_external.go), [auth_jwks.go](auth_jwks.go), [auth_goauthy.go](auth_goauthy.go), [auth_cache.go](auth_cache.go)
-  - Supports `jwks`, `rauthy`, `oidc`, `external-check`, `pocketbase`, and `goauthy` modes with bounded (`4096`) identity caching and `refreshMu`-serialized JWKS updates.
+- **External Identity Verification**: [auth_external.go](auth_external.go), [auth_jwks.go](auth_jwks.go)
+  - Performs local JWT/JWKS signature verification (`RS256`, `ES256`, `EdDSA`) with `refreshMu`-serialized JWKS updates.
 - **Backups**: [store_backup.go](store_backup.go)

@@ -111,7 +111,7 @@ Implemented in `internal/grant/store_authz.go`:
 
 ### 4.1 Caller & Mode Pre-Checks
 - **`v1/authz`**: No pre-auth lookup; if `users`, `service_providers`, `organizations`, or `actions` gates fail in SQL, returns `200 {"resource_ids": []}` (does not support `allow_inactive_self_reactivation`).
-- **`v1/application-authz`**: Resolves caller identity (`Bearer` or `TrustedGateway`), verifies active local `users` + `organizations` + `applications` (`rauthy_client_id`, or `ExternalCheck.ApplicationID` / `Goauthy.ApplicationID`), failing closed (`401`/`403`) on invalid/inactive user, org, or app.
+- **`v1/application-authz`**: Resolves caller identity via `Bearer` JWT/JWKS verification, verifies active local `users` + `organizations` + `applications` (`rauthy_client_id`), failing closed (`401`/`403`) on invalid/inactive user, org, or app.
 - **`v2/providers/{providerId}/authz`**: Requires `AuthProviderMode() == "goauthy"` (`403`), validates `configuredPEP` (`authorization_mode = 'user'`, active/unexpired, `policy_revision > 0`), pre-validates `SELECT id, provider_id FROM actions WHERE id = ?` (`404` if missing, `400` if `action.ProviderID != providerId`), and verifies final `SELECT 1` `readScope` proof (`scope.pinned && !scope.changed && scope.slot >= scope.fence`, `503` otherwise).
 
 ### 4.2 SQL Query & Guards
