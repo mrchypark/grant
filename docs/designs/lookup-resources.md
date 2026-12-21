@@ -98,7 +98,7 @@ This specification extends the existing **`/filter` endpoints** to support **pag
   "pepPolicyRevision": 12
 }
 ```
-- Matches `UserLookupResourcesResult` (`json:"resource_ids"`, `next_cursor`, `pepPolicyRevision`).
+- Matches `UserLookupResourcesResult` (`resource_ids`, `next_cursor`, `pepPolicyRevision`).
 - `resource_ids` is always a JSON array (`[]` when empty, never `null`), sorted ascending in SQLite `BINARY` order.
 - `next_cursor` has `omitempty` and is omitted when `<= limit` rows are returned (last/empty page) on both v1 and v2.
 - On v2, if `out.PEPPolicyRevision <= 0 || out.ResourceIDs == nil`, the handler returns `503` (`"incomplete provider user authorization result"`).

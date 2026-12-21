@@ -20,7 +20,7 @@
 
 `grant` uses Rhiza's consensus and replicated object-store architecture:
 - **`voter`**: Consensus-voting node with full read, write, migration, and admin capabilities.
-- **`learner`**: Non-voting read-only replica that syncs from voters/object store and serves only `/healthz`, `/readyz`, `/api/v2/http-capabilities/catalog/{providerId}`, `/api/v2/http-capabilities/decide`, `/api/v2/grpc-capabilities/catalog/{providerId}`, `/api/v2/grpc-capabilities/decide`, `/api/v2/delegated/check`, `/api/v1/authz/{check,batch-check,filter}`, `/api/v1/application-authz/{check,batch-check,filter}`, and `/api/v2/providers/{providerId}/authz/{batch-check,filter}` (returning `503` for voter-only routes). Passive learners may also enable the optional native gRPC PDP listener (`GRANT_PDP_GRPC_LISTEN_ADDR`); see [learner-pdp-grpc.md](learner-pdp-grpc.md).
+- **`learner`**: Non-voting read-only replica that syncs from voters/object store and serves only `/healthz`, `/readyz`, `/api/v2/http-capabilities/catalog/{providerId}`, `/api/v2/http-capabilities/decide`, `/api/v2/grpc-capabilities/catalog/{providerId}`, `/api/v2/grpc-capabilities/decide`, `/api/v1/authz/{check,batch-check,filter}`, `/api/v1/application-authz/{check,batch-check,filter}`, and `/api/v2/providers/{providerId}/authz/{batch-check,filter,delegated-check}` (returning `503` for voter-only routes). Passive learners may also enable the native gRPC PDP listener (`GRANT_PDP_GRPC_LISTEN_ADDR`); see [learner-pdp-grpc.md](learner-pdp-grpc.md).
 
 ### 2.1 Binaries (`cmd/`)
 
@@ -34,7 +34,7 @@
 
 - **`GRANT_RUNTIME_MODE`**: `embedded` | `remote` | `split`
 - **`GRANT_LOCAL_NODE_ROLE`**: `voter` | `learner`
-- **`GRANT_READ_CONSISTENCY`**: `local` (default), `strong` (linearizable), `prefer-strong` (linearizable with fallback to `local` strictly on `rhiza.ErrNotReady`, `rhiza.ErrQuorumUnavailable`, or `"unavailable:"`). HTTP `?consistency=strong` is supported on `GET` routes and `/api/v1/authz/*` (with `local`/`prefer-strong` only on `/api/v1/me`); application, provider-user, and capability decision routes always use `strong`.
+- **`GRANT_READ_CONSISTENCY`**: `local` (default), `strong` (linearizable), `prefer-strong` (linearizable with fallback to `local` on `rhiza.ErrNotReady`, `rhiza.ErrQuorumUnavailable`, `rhiza.ErrDurabilityUnavailable`, `context.DeadlineExceeded`, or `"unavailable:"` prefix). HTTP `?consistency=strong` is supported on `GET` routes and `/api/v1/authz/*`; `/api/v1/me` additionally accepts `?consistency=local` and `?consistency=prefer-strong`. Application, provider-user, and capability decision routes always use `strong`.
 - **Cluster Peer Identity**: `rhiza.Member` carries public `PublicKey` (base64); each voter's private `PeerToken` is loaded separately via `RHIZA_PEER_TOKEN` / `GRANT_RHIZA_CONFIG_JSON` and forbidden on learners.
 
 ---
@@ -43,7 +43,7 @@
 
 1. **Key Separation** ([internal/grant/config.go](../internal/grant/config.go)):
    - `GRANT_MASTER_KEY` (`x-grant-master-key`): Required (placeholder `"dev-only-master-key"` rejected). Protects `/api/v1/admin/*`, `/api/v1/authz/*`, and `/ops/*`.
-   - `GRANT_APP_AUTH_KEY` (`x-grant-app-auth-key`): Required, must differ from `GRANT_MASTER_KEY`. Protects `/api/v1/application-authz/*`, `/api/v2/providers/{providerId}/authz/{batch-check,filter}`, `/api/v2/http-capabilities/catalog/{providerId}`, `/api/v2/http-capabilities/decide`, `/api/v2/grpc-capabilities/catalog/{providerId}`, `/api/v2/grpc-capabilities/decide`, and `/api/v2/delegated/check`.
+   - `GRANT_APP_AUTH_KEY` (`x-grant-app-auth-key`): Required, must differ from `GRANT_MASTER_KEY`. Protects `/api/v1/application-authz/*`, `/api/v2/providers/{providerId}/authz/{batch-check,filter,delegated-check}`, `/api/v2/http-capabilities/catalog/{providerId}`, `/api/v2/http-capabilities/decide`, `/api/v2/grpc-capabilities/catalog/{providerId}`, and `/api/v2/grpc-capabilities/decide`.
    - `GRANT_REMOTE_API_SECRET` / `GRANT_READ_FENCE_KEY`: ≥32 bytes, protecting voter runtime transport and learner read-fence checks.
 2. **JWT/JWKS Verification** ([internal/grant/config.go](../internal/grant/config.go), [internal/grant/auth_external.go](../internal/grant/auth_external.go), [internal/grant/auth_jwks.go](../internal/grant/auth_jwks.go)):
    - `grant` verifies `Authorization: Bearer <jwt>` tokens locally against `GRANT_JWT_JWKS_URL` (`RS256`, `ES256`, `EdDSA`), validating `exp`, `nbf`, `iss` (`GRANT_JWT_ISSUER`), `aud` (`GRANT_JWT_AUDIENCE`), `sub`, and `client_id`/`azp` (using `GRANT_JWT_CLIENT_ID` as an optional fallback when both `client_id` and `azp` are empty).
@@ -58,7 +58,8 @@ Canonical schema ([store_schema.sql](../internal/grant/store_schema.sql), [store
 - Base canonical tables, indexes, and restore activation (`v1`–`v3`)
 - Qualified Goauthy identities (`v4`), independent Policy Enforcement Point (PEP) identities (`v5`), PEP authorization policy (`v6`)
 - Authz lookup indexes (`v7`: `idx_organization_memberships_user_org_status`, `idx_group_memberships_member_group`, `idx_role_bindings_resource_lookup`, `idx_role_actions_action_role`)
-- Drop retired `patch_data_authority` tables (`v8`), gRPC capability catalogs (`v9`), task delegations (`v10`), and provider authz projection (`v11`)
+- Drop retired `patch_data_authority` tables (`v8`)
+- Add gRPC capability catalogs (`v9`), task delegations (`v10`), and provider authz projection (`v11`)
 
 ---
 
