@@ -38,8 +38,8 @@ func pdpGRPCFromEnv(db grant.DatabaseConfig) (pdpGRPCConfig, error) {
 		}
 		return pdpGRPCConfig{}, nil
 	}
-	if db.LocalNodeRole != "learner" || db.Rhiza.Learner != nil || db.RuntimeMode == "remote" {
-		return pdpGRPCConfig{}, errors.New("PDP gRPC listener requires a passive Grant learner")
+	if db.RuntimeMode == "remote" {
+		return pdpGRPCConfig{}, errors.New("PDP gRPC listener requires a local Grant voter")
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || port == "" {

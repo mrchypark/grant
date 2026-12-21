@@ -108,7 +108,6 @@ func run() (result error) {
 		}
 	}()
 	service := grant.NewService(cfg, store)
-	passiveLearner := cfg.Database.LocalNodeRole == "learner"
 	if managedMode {
 		if e = store.WaitForManagedReady(ctx); e != nil {
 			return fmt.Errorf("wait for managed Grant readiness: %w", e)
@@ -116,12 +115,12 @@ func run() (result error) {
 		if e = service.Bootstrap(ctx); e != nil {
 			return fmt.Errorf("initialize Grant catalog: %w", e)
 		}
-	} else if !passiveLearner && cfg.Database.Rhiza.Learner == nil {
+	} else if cfg.Database.Rhiza.Learner == nil {
 		if e = service.Bootstrap(ctx); e != nil {
 			return fmt.Errorf("initialize Grant catalog: %w", e)
 		}
 	}
-	publicHandler := store.WrapRecoveryProbe(mountVoterPartitionRoutes(api.New(service, passiveLearner), store, cfg.Security.MasterKey))
+	publicHandler := store.WrapRecoveryProbe(mountVoterPartitionRoutes(api.New(service, false), store, cfg.Security.MasterKey))
 	runtimeHandler := store.RuntimeHandler()
 	server := &http.Server{Addr: cfg.Server.BindAddr, Handler: publicHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { done <- server.Serve(public) }()

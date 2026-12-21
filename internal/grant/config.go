@@ -155,7 +155,9 @@ func loadDatabaseConfig(c *Config) error {
 		return fmt.Errorf("remote/split needs GRANT_REMOTE_NODES")
 	}
 	switch d.LocalNodeRole {
-	case "voter", "learner":
+	case "voter":
+	case "learner":
+		return fmt.Errorf("legacy GRANT_LOCAL_NODE_ROLE=learner has been removed; use voter gRPC PDP or GRANT_RUNTIME_MODE=partition-learner")
 	default:
 		return fmt.Errorf("invalid local node role")
 	}

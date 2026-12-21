@@ -53,17 +53,7 @@ func normalizeLookupResourcesInput(subject AuthorizationSubject, providerID, res
 	}, nil
 }
 
-func verifyLearnerReadProof(ctx context.Context, s *Service) error {
-	if s.cfg.Database.LocalNodeRole != "learner" {
-		return nil
-	}
-	if _, err := s.store.Query(ctx, ReadStrong, "SELECT 1"); err != nil {
-		return err
-	}
-	scope := readScope(ctx)
-	if ctx.Err() != nil || scope == nil || !scope.pinned || scope.changed || scope.slot < scope.fence {
-		return serviceError(503, "unavailable: replica authorization read proof expired")
-	}
+func verifyLearnerReadProof(_ context.Context, _ *Service) error {
 	return nil
 }
 

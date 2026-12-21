@@ -77,26 +77,8 @@ func applicationAuthorizationRead(r *http.Request) bool {
 	return false
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	grpcRead := grpcCapabilityRead(r)
-	if grpcRead {
+	if grpcCapabilityRead(r) {
 		w.Header().Set("Cache-Control", "no-store")
-	}
-	if s.learner && masterAuthorizationRead(r) && len(r.Header.Values("X-Grant-Master-Key")) > 1 {
-		writeError(w, failure(400, "multiple X-Grant-Master-Key headers"))
-		return
-	}
-	if s.learner && !masterAuthorizationRead(r) && !applicationAuthorizationRead(r) && !s.providerUserAuthorizationRead(r) && !grpcRead && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/api/v2/http-capabilities/decide" && !strings.HasPrefix(r.URL.Path, "/api/v2/http-capabilities/catalog/") {
-		_, pattern := s.mux.Handler(r)
-		switch pattern {
-		case "":
-			http.NotFound(w, r)
-		case "POST " + grpcGenerationPath, "POST " + grpcActivationPath:
-			// Let the route bound any unread body before rejecting the write.
-			s.mux.ServeHTTP(w, r)
-		default:
-			writeError(w, failure(503, "read replica only serves capability decisions and catalogs"))
-		}
-		return
 	}
 	s.mux.ServeHTTP(w, r)
 }
