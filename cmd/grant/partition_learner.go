@@ -134,6 +134,10 @@ func runPartitionLearner(ctx context.Context) error {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
+		if req.OrganizationID == "" || req.SubjectID == "" || req.ActionID == "" || req.ResourceType == "" || req.ResourceID == "" {
+			http.Error(w, "missing required check fields", http.StatusBadRequest)
+			return
+		}
 		if !validPartitionConsistency(req.Consistency) {
 			http.Error(w, "invalid consistency", http.StatusBadRequest)
 			return

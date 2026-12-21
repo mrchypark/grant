@@ -210,8 +210,18 @@ type ProjectedPEPClient struct {
 // marking expired valid_until entries inactive.
 func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
 	res, err := p.Query(ctx, "local",
-		"SELECT allow, valid_until, payload_json FROM provider_authz_projection WHERE entry_kind='pep_client' AND partition_id=? AND subject_id=? LIMIT 1",
-		p.providerID, pepClientID)
+		`SELECT allow, valid_until, payload_json FROM provider_authz_projection
+		 WHERE entry_kind='pep_client'
+		   AND partition_id=?
+		   AND subject_id=?
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection ps
+		     WHERE ps.entry_kind='provider_status'
+		       AND ps.partition_id=?
+		       AND ps.allow=1
+		   )
+		 LIMIT 1`,
+		p.providerID, pepClientID, p.providerID)
 	if err != nil {
 		return nil, 0, err
 	}

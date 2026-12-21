@@ -92,7 +92,7 @@ Grant는 capability에 provider origin을 저장하지 않는다. catalog에는 
 
 The canonical JSON uses compact UTF-8, lexicographically sorted object keys, decimal integers, and no trailing newline. `contractDigest` hashes the capability object without its own digest; `catalogDigest` hashes the object with `schemaVersion` (1), `providerId`, `generation`, and `capabilities`. It includes each entry's contract digest and preserves capability array order; an empty array is `[]`. The digest format is `sha256:` plus 64 lowercase hex digits. The descriptor digest pins the exact serialized descriptor bytes. CAS inputs and timestamps are outside both hashes.
 
-Logical snapshot envelope version 1 remains unchanged. The v7 schema digest identifies 33 tables, including both gRPC tables. Accepted v3–v6 inputs keep their original digest and 31-table inventory. Restore checks all 31 source tables and verifies the two new tables are empty for a legacy input; v6 PEP policy values are preserved, while v3–v5 still receive the v6 defaults. The restore receipt keeps the source snapshot digest.
+Logical snapshot envelope version 1 remains unchanged. The v7 schema digest identifies 31 tables, including both gRPC tables. Accepted v3–v6 inputs keep their original digest and 31-table inventory. Restore checks all 31 source tables and verifies the two new tables are empty for a legacy input; v6 PEP policy values are preserved, while v3–v5 still receive the v6 defaults. The restore receipt keeps the source snapshot digest.
 
 ### `provider_pep_clients`, `provider_pep_client_receipts`
 

@@ -203,13 +203,13 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, er
 	fresh := !s.jwks.fetchedAt.IsZero() && age < ttl
 	withinStaleWindow := !s.jwks.fetchedAt.IsZero() && age < maxStale
 	entry, ok := s.jwks.keys[kid]
-	canRefresh := time.Since(s.jwks.lastRefresh) >= 5*time.Second
+	canRefresh := s.jwks.lastRefresh.IsZero() || time.Since(s.jwks.lastRefresh) >= 5*time.Second
 	s.jwks.mu.RUnlock()
 
 	if fresh && ok {
 		return entry, nil
 	}
-	if !fresh || (!ok && canRefresh) {
+	if (!fresh || !ok) && canRefresh {
 		if err := s.refreshJWKS(ctx, kid, ttl); err != nil {
 			if ok && withinStaleWindow {
 				log.Printf("jwks: refresh failed for kid=%s, using stale cached key (age=%s): %v", kid, age.Round(time.Second), err)
@@ -220,6 +220,10 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, er
 		s.jwks.mu.RLock()
 		entry, ok = s.jwks.keys[kid]
 		s.jwks.mu.RUnlock()
+	} else if !fresh && ok && withinStaleWindow {
+		return entry, nil
+	} else if !fresh {
+		return jwksEntry{}, serviceError(503, "unavailable: jwks refresh in backoff")
 	}
 	if !ok {
 		return jwksEntry{}, serviceError(401, "unauthorized: unknown jwt key id")
@@ -234,10 +238,13 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 	s.jwks.mu.RLock()
 	fresh := !s.jwks.fetchedAt.IsZero() && time.Since(s.jwks.fetchedAt) < ttl
 	_, ok := s.jwks.keys[kid]
-	recentlyRefreshed := time.Since(s.jwks.lastRefresh) < 5*time.Second
+	recentlyRefreshed := !s.jwks.lastRefresh.IsZero() && time.Since(s.jwks.lastRefresh) < 5*time.Second
 	s.jwks.mu.RUnlock()
-	if fresh && (ok || recentlyRefreshed) {
+	if fresh && ok {
 		return nil
+	}
+	if recentlyRefreshed {
+		return serviceError(503, "unavailable: jwks refresh in backoff")
 	}
 
 	s.jwks.mu.Lock()

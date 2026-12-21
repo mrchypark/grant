@@ -154,6 +154,8 @@ func retryNativeOutcome(ctx context.Context, call func(context.Context) error) e
 func (s *Store) VerifySchema(ctx context.Context) error {
 	return s.verifySchemaAt(ctx, ReadStrong)
 }
+var errSchemaIncomplete = errors.New("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
+
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	rows, err := s.Query(ctx, consistency, `SELECT
  (SELECT COUNT(*) FROM actions WHERE visibility_granting<>0)+(SELECT COUNT(*) FROM role_action_field_views)+(SELECT COUNT(*) FROM field_view_policy_audit_outbox) AS invalid,
@@ -167,7 +169,7 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 		return fmt.Errorf("active legacy field authorization is incompatible with coarse deployment")
 	}
 	if rowInt(rows[0], "grpc_objects") != 5 {
-		return fmt.Errorf("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
+		return errSchemaIncomplete
 	}
 	return s.coarsePreflight(ctx, consistency)
 }

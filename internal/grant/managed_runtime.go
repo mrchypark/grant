@@ -100,7 +100,7 @@ func (s *Store) WaitForManagedReady(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !strings.Contains(strings.ToLower(err.Error()), "no such table") && !strings.Contains(strings.ToLower(err.Error()), "incomplete") {
+	if !errors.Is(err, errSchemaIncomplete) && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
 		return err
 	}
 	return s.Migrate(ctx)

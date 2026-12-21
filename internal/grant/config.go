@@ -383,7 +383,11 @@ func loadOperatorDatabaseConfig(c *Config) error {
 	c.Database.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
 	c.Database.ReadFenceKey = os.Getenv("GRANT_READ_FENCE_KEY")
 	c.Database.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
-	if err := validateRuntimeConfig(c.Database, c.Security); err != nil {
+	if r.Learner != nil {
+		if c.Database.RuntimeBindAddr != "" || c.Database.RemoteAPISecret != "" {
+			return fmt.Errorf("operator-managed learner must not set runtime writer credentials/listener")
+		}
+	} else if err := validateRuntimeConfig(c.Database, c.Security); err != nil {
 		return err
 	}
 	for _, token := range []string{c.Database.RemoteAPISecret, c.Database.ReadFenceKey} {

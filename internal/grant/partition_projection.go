@@ -114,8 +114,11 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		return 0, fmt.Errorf("commit provider authz projection: %w", err)
 	}
 	rows, err := s.Query(ctx, ReadStrong, "SELECT COUNT(*) AS cnt FROM provider_authz_projection WHERE partition_id=?", providerID)
-	if err != nil || len(rows) == 0 {
-		return 0, nil
+	if err != nil {
+		return 0, fmt.Errorf("count committed provider authz projection: %w", err)
+	}
+	if len(rows) == 0 {
+		return 0, fmt.Errorf("count committed provider authz projection returned no rows")
 	}
 	return int(rowInt(rows[0], "cnt")), nil
 }
