@@ -19,27 +19,21 @@ type partitionDirtyTracker struct {
 	wg          sync.WaitGroup
 }
 
-var storeDirtyTrackers sync.Map // map[*Store]*partitionDirtyTracker
-
-func dirtyTrackerFor(s *Store) *partitionDirtyTracker {
-	v, ok := storeDirtyTrackers.Load(s)
-	if ok {
-		return v.(*partitionDirtyTracker)
-	}
-	t := &partitionDirtyTracker{providers: make(map[string]bool), stopCh: make(chan struct{})}
-	actual, _ := storeDirtyTrackers.LoadOrStore(s, t)
-	return actual.(*partitionDirtyTracker)
+func (s *Store) dirtyTrackerFor() *partitionDirtyTracker {
+	s.dirtyInitOnce.Do(func() {
+		s.dirtyTracker = &partitionDirtyTracker{
+			providers: make(map[string]bool),
+			stopCh:    make(chan struct{}),
+		}
+	})
+	return s.dirtyTracker
 }
 
 func (s *Store) stopPartitionReconciler() {
-	if s == nil {
+	if s == nil || s.dirtyTracker == nil {
 		return
 	}
-	v, ok := storeDirtyTrackers.LoadAndDelete(s)
-	if !ok {
-		return
-	}
-	t := v.(*partitionDirtyTracker)
+	t := s.dirtyTracker
 	t.mu.Lock()
 	t.closed = true
 	t.mu.Unlock()
@@ -48,7 +42,7 @@ func (s *Store) stopPartitionReconciler() {
 }
 
 func (s *Store) markPartitionDirty(providerID string, all bool) {
-	t := dirtyTrackerFor(s)
+	t := s.dirtyTrackerFor()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -326,14 +320,16 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 	if err := s.Transaction(ctx, stmts); err != nil {
 		return 0, fmt.Errorf("commit provider authz projection: %w", err)
 	}
-	rows, err := s.Query(ctx, ReadStrong, "SELECT COUNT(*) AS cnt FROM provider_authz_projection WHERE partition_id=?", providerID)
+	raw, err := s.QueryRaw(ctx, ReadStrong, "SELECT COUNT(*) AS cnt FROM provider_authz_projection WHERE partition_id=?", providerID)
 	if err != nil {
 		return 0, fmt.Errorf("count committed provider authz projection: %w", err)
 	}
-	if len(rows) == 0 {
+	if len(raw.Rows) == 0 || len(raw.Rows[0]) == 0 {
 		return 0, fmt.Errorf("count committed provider authz projection returned no rows")
 	}
-	return int(rowInt(rows[0], "cnt")), nil
+	s.notifyFeedHint(providerID, raw.AppliedSlot)
+	count, _ := raw.Rows[0][0].(int64)
+	return int(count), nil
 }
 
 // RefreshAllActiveProviderAuthzProjections rebuilds provider_authz_projection

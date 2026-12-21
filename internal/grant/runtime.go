@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/mrchypark/rhiza"
 	"github.com/mrchypark/rhiza/pkg/managedruntime"
+	"github.com/mrchypark/rhiza/pkg/partition"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +33,11 @@ type Store struct {
 	lastFenceNode atomic.Uint64
 	syncMu        sync.Mutex
 	syncCall      *replicaSyncCall
+	dirtyTracker  *partitionDirtyTracker
+	dirtyInitOnce sync.Once
+	feedMu        sync.Mutex
+	feedStore     *partition.FeedStore
+	feedScopes    map[string]partition.Scope
 	// Optional observer used by package tests to coordinate real replica queries
 	// with concurrent authority mutations. It cannot replace query results.
 	afterReplicaQuery func(context.Context, string)

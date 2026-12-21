@@ -87,24 +87,8 @@ func ConfigFromEnv() (Config, error) {
 		ClientID:            strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
 		JWKSCacheTTLSeconds: ttl,
 	}
-	if c.Auth.JWT.JWKSURL == "" {
-		return c, fmt.Errorf("GRANT_JWT_JWKS_URL is required")
-	}
-	u, e := url.Parse(c.Auth.JWT.JWKSURL)
-	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return c, fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
-	}
-	if u.Scheme == "http" {
-		host := u.Hostname()
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			return c, fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
-		}
-	}
-	if c.Auth.JWT.Issuer == "" {
-		return c, fmt.Errorf("GRANT_JWT_ISSUER is required")
-	}
-	if c.Auth.JWT.Audience == "" {
-		return c, fmt.Errorf("GRANT_JWT_AUDIENCE is required")
+	if err := ValidateJWTConfig(c.Auth.JWT); err != nil {
+		return c, err
 	}
 	c.Database = DatabaseConfig{DataDir: envDefault("GRANT_DATA_DIR", "./rhiza-data"), NodeID: envDefault("GRANT_NODE_ID", "grant-1"), ClusterID: envDefault("GRANT_CLUSTER_ID", "grant"), PeerAddr: envDefault("GRANT_PEER_ADDR", "127.0.0.1:0"), RuntimeMode: envDefault("GRANT_RUNTIME_MODE", "embedded"), LocalNodeRole: envDefault("GRANT_LOCAL_NODE_ROLE", "voter"), DefaultReadConsistency: envDefault("GRANT_READ_CONSISTENCY", ReadLocal), LegacyDataDir: os.Getenv("HQL_DATA_DIR"), BackupDir: envDefault("GRANT_BACKUP_DIR", "./grant-backups")}
 	c.Database.ClusterRestoreSnapshot = os.Getenv("GRANT_CLUSTER_RESTORE_SNAPSHOT")
@@ -426,4 +410,29 @@ func publicMembers(input []configuredMember, clusterID, localID, peerToken strin
 		members = append(members, member)
 	}
 	return members, peerToken, nil
+}
+
+// ValidateJWTConfig validates GRANT_JWT_* settings and enforces HTTPS for
+// non-loopback JWKS endpoints. Shared by voter and partition-learner startup.
+func ValidateJWTConfig(cfg JWTConfig) error {
+	if cfg.JWKSURL == "" {
+		return fmt.Errorf("GRANT_JWT_JWKS_URL is required")
+	}
+	u, e := url.Parse(cfg.JWKSURL)
+	if e != nil || u.Host == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
+	}
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			return fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
+		}
+	}
+	if cfg.Issuer == "" {
+		return fmt.Errorf("GRANT_JWT_ISSUER is required")
+	}
+	if cfg.Audience == "" {
+		return fmt.Errorf("GRANT_JWT_AUDIENCE is required")
+	}
+	return nil
 }

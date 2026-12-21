@@ -156,63 +156,93 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 		return false, serviceError(503, "unavailable: authorization projection query failed")
 	}
 	for _, row := range res.Rows {
-		if row[0] != nil {
-			vf, ok := row[0].(string)
-			if !ok {
-				continue
-			}
-			if vf != "" {
-				t, parseErr := time.Parse(time.RFC3339Nano, vf)
-				if parseErr != nil || now.Before(t) {
-					continue
-				}
-			}
+		if rowWindowValid(row[0], row[1], now) {
+			return true, nil
 		}
-		if row[1] != nil {
-			vu, ok := row[1].(string)
-			if !ok {
-				continue
-			}
-			if vu != "" {
-				t, parseErr := time.Parse(time.RFC3339Nano, vu)
-				if parseErr != nil || !now.Before(t) {
-					continue
-				}
-			}
-		}
-		return true, nil
 	}
 	return false, nil
 }
 
-func (p *PartitionPDP) httpCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient) (ActiveHttpCapabilityCatalog, error) {
-	cat, _, err := p.learner.GetActiveHTTPCapabilityCatalog(ctx, "local")
+func pepLease(provider string, pep ProjectedPEPClient, ttl time.Duration) (time.Time, time.Time, error) {
+	now := time.Now().UTC()
+	var validUntil *string
+	if pep.ValidUntil != nil && *pep.ValidUntil != "" {
+		validUntil = pep.ValidUntil
+	}
+	exp, err := grpcPEPLeaseExpiry(ProviderPepClient{
+		ProviderID: provider, PepClientID: pep.PepClientID,
+		AuthorizationMode: pep.AuthorizationMode, Lifecycle: pep.Lifecycle,
+		PolicyRevision: pep.PolicyRevision, ValidUntil: validUntil,
+	}, now, ttl)
+	return now, exp, err
+}
+
+func decodeProjectedCatalog[T any](ctx context.Context, learner *PartitionLearner, entryKind, provider string, pep ProjectedPEPClient) (*ProjectedHTTPCatalog, []T, time.Time, time.Time, error) {
+	cat, _, err := learner.getActiveCatalog(ctx, entryKind, "local")
 	if err != nil {
-		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: HTTP capability catalog read failed")
+		return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: capability catalog read failed")
 	}
 	if cat == nil {
-		return ActiveHttpCapabilityCatalog{}, serviceError(404, "active HTTP capability catalog not found")
+		return nil, nil, time.Time{}, time.Time{}, serviceError(404, "active capability catalog not found")
 	}
-	var caps []HttpCapability
+	if cat.Generation <= 0 || cat.CatalogDigest == "" {
+		return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog metadata")
+	}
+	var caps []T
 	if err := json.Unmarshal([]byte(cat.CanonicalJSON), &caps); err != nil {
 		var wrapped struct {
-			Capabilities []HttpCapability `json:"capabilities"`
+			Capabilities *[]T `json:"capabilities"`
 		}
-		if err2 := json.Unmarshal([]byte(cat.CanonicalJSON), &wrapped); err2 != nil {
-			return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: invalid projected HTTP capability catalog")
+		if err2 := json.Unmarshal([]byte(cat.CanonicalJSON), &wrapped); err2 != nil || wrapped.Capabilities == nil {
+			return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog")
 		}
-		caps = wrapped.Capabilities
+		caps = *wrapped.Capabilities
+	}
+	now, exp, err := pepLease(provider, pep, 30*time.Second)
+	if err != nil {
+		return nil, nil, time.Time{}, time.Time{}, err
+	}
+	return cat, caps, now, exp, nil
+}
+
+func (p *PartitionPDP) httpCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient) (ActiveHttpCapabilityCatalog, error) {
+	return buildActiveHTTPCatalogWithPEP(ctx, p.learner, provider, pep)
+}
+
+func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearner, provider string, pep ProjectedPEPClient) (ActiveHttpCapabilityCatalog, error) {
+	cat, caps, now, exp, err := decodeProjectedCatalog[HttpCapability](ctx, learner, "http_capability_active", provider, pep)
+	if err != nil {
+		return ActiveHttpCapabilityCatalog{}, err
 	}
 	return ActiveHttpCapabilityCatalog{
-		SchemaVersion:     1,
-		ProviderID:        provider,
-		PepClientID:       pep.PepClientID,
-		AuthorizationMode: pep.AuthorizationMode,
-		PEPPolicyRevision: pep.PolicyRevision,
-		Generation:        uint64(cat.Generation),
-		CatalogDigest:     cat.CatalogDigest,
-		Capabilities:      caps,
+		SchemaVersion: 1, ProviderID: provider, PepClientID: pep.PepClientID,
+		AuthorizationMode: pep.AuthorizationMode, PEPPolicyRevision: pep.PolicyRevision,
+		Generation: uint64(cat.Generation), CatalogDigest: cat.CatalogDigest,
+		Capabilities: caps, IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: exp.Format(time.RFC3339Nano),
 	}, nil
+}
+
+// BuildActiveHTTPCatalog returns the active user-mode HTTP capability catalog
+// envelope (with PEP metadata and lease bounds) for this learner's provider.
+func (p *PartitionLearner) BuildActiveHTTPCatalog(ctx context.Context, pepClientID string) (ActiveHttpCapabilityCatalog, error) {
+	pepID := strings.TrimSpace(pepClientID)
+	if pepID == "" {
+		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: PEP client ID is not configured")
+	}
+	pep, _, err := p.GetPEPClient(ctx, pepID)
+	if err != nil {
+		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: PEP client lookup failed")
+	}
+	if pep == nil || !pep.Active {
+		return ActiveHttpCapabilityCatalog{}, serviceError(403, "forbidden: PEP client is not active")
+	}
+	if pep.AuthorizationMode != "user" {
+		return ActiveHttpCapabilityCatalog{}, serviceError(412, "precondition failed: partition learner only supports user authorization mode")
+	}
+	if pep.PolicyRevision <= 0 {
+		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: invalid PEP policy revision")
+	}
+	return buildActiveHTTPCatalogWithPEP(ctx, p, p.providerID, *pep)
 }
 
 func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
@@ -227,51 +257,46 @@ func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider
 }
 
 func (p *PartitionPDP) grpcCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient) (ActiveGRPCCatalog, error) {
-	cat, _, err := p.learner.GetActiveGRPCCapabilityCatalog(ctx, "local")
-	if err != nil {
-		return ActiveGRPCCatalog{}, serviceError(503, "unavailable: gRPC capability catalog read failed")
-	}
-	if cat == nil {
-		return ActiveGRPCCatalog{}, serviceError(404, "active gRPC capability catalog not found")
-	}
-	var caps []GRPCCapability
-	if err := json.Unmarshal([]byte(cat.CanonicalJSON), &caps); err != nil {
-		var wrapped struct {
-			Capabilities []GRPCCapability `json:"capabilities"`
-		}
-		if err2 := json.Unmarshal([]byte(cat.CanonicalJSON), &wrapped); err2 != nil {
-			return ActiveGRPCCatalog{}, serviceError(503, "unavailable: invalid projected gRPC capability catalog")
-		}
-		caps = wrapped.Capabilities
-	}
-	now := time.Now().UTC()
-	var validUntil *string
-	if pep.ValidUntil != nil && *pep.ValidUntil != "" {
-		validUntil = pep.ValidUntil
-	}
-	expires, err := grpcPEPLeaseExpiry(ProviderPepClient{
-		ProviderID:        provider,
-		PepClientID:       pep.PepClientID,
-		AuthorizationMode: pep.AuthorizationMode,
-		Lifecycle:         pep.Lifecycle,
-		PolicyRevision:    pep.PolicyRevision,
-		ValidUntil:        validUntil,
-	}, now, 30*time.Second)
+	cat, caps, now, exp, err := decodeProjectedCatalog[GRPCCapability](ctx, p.learner, "grpc_capability_active", provider, pep)
 	if err != nil {
 		return ActiveGRPCCatalog{}, err
 	}
 	return ActiveGRPCCatalog{
-		SchemaVersion:     1,
-		ProviderID:        provider,
-		PEPClientID:       pep.PepClientID,
-		AuthorizationMode: pep.AuthorizationMode,
-		PEPPolicyRevision: pep.PolicyRevision,
-		Generation:        uint64(cat.Generation),
-		CatalogDigest:     cat.CatalogDigest,
-		IssuedAt:          now.Format(time.RFC3339Nano),
-		ExpiresAt:         expires.Format(time.RFC3339Nano),
-		Capabilities:      caps,
+		SchemaVersion: 1, ProviderID: provider, PEPClientID: pep.PepClientID,
+		AuthorizationMode: pep.AuthorizationMode, PEPPolicyRevision: pep.PolicyRevision,
+		Generation: uint64(cat.Generation), CatalogDigest: cat.CatalogDigest,
+		IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: exp.Format(time.RFC3339Nano), Capabilities: caps,
 	}, nil
+}
+
+func (p *PartitionPDP) verifyTokenAndResolve(ctx context.Context, token, org, provider string, pep ProjectedPEPClient, credSub, credAud string) (ExternalIdentity, string, string, time.Time, time.Time, error) {
+	identity, err := p.verifier.Verify(ctx, token)
+	if err != nil {
+		return ExternalIdentity{}, "", "", time.Time{}, time.Time{}, err
+	}
+	audience := identity.TokenAudience
+	if audience == "" {
+		audience = identity.TokenClientID
+	}
+	if (credSub != "" || credAud != "") && (identity.ExternalUserID != credSub || audience != credAud) {
+		return ExternalIdentity{}, "", "", time.Time{}, time.Time{}, serviceError(403, "forbidden: provider credential principal mismatch")
+	}
+	userID, err := p.resolveLocalUser(ctx, identity, org)
+	if err != nil {
+		return ExternalIdentity{}, "", "", time.Time{}, time.Time{}, err
+	}
+	now, expires, err := pepLease(provider, pep, 5*time.Second)
+	if err != nil {
+		return ExternalIdentity{}, "", "", time.Time{}, time.Time{}, err
+	}
+	return identity, audience, userID, now, expires, nil
+}
+
+func decisionReason(allowed bool) string {
+	if allowed {
+		return "granted"
+	}
+	return "no_matching_binding"
 }
 
 func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {
@@ -336,19 +361,7 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	if err := validateHTTPRequestEvidence(*matched, in); err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	identity, err := p.verifier.Verify(ctx, token)
-	if err != nil {
-		return HttpCapabilityDecision{}, err
-	}
-	audience := identity.TokenAudience
-	if audience == "" {
-		audience = identity.TokenClientID
-	}
-	if (in.ProviderCredential.Subject != "" || in.ProviderCredential.Audience != "") &&
-		(identity.ExternalUserID != in.ProviderCredential.Subject || audience != in.ProviderCredential.Audience) {
-		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
-	}
-	userID, err := p.resolveLocalUser(ctx, identity, org)
+	identity, audience, userID, now, expires, err := p.verifyTokenAndResolve(ctx, token, org, in.ProviderID, pep, in.ProviderCredential.Subject, in.ProviderCredential.Audience)
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
@@ -356,21 +369,7 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	if err != nil {
 		return HttpCapabilityDecision{}, err
 	}
-	reason := "no_matching_binding"
-	if allowed {
-		reason = "granted"
-	}
-	now := time.Now().UTC()
-	expires := now.Add(5 * time.Second)
-	if pep.ValidUntil != nil && *pep.ValidUntil != "" {
-		t, parseErr := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
-		if parseErr != nil || !now.Before(t) {
-			return HttpCapabilityDecision{}, serviceError(403, "forbidden: PEP client is expired")
-		}
-		if t.Before(expires) {
-			expires = t
-		}
-	}
+	reason := decisionReason(allowed)
 	return HttpCapabilityDecision{
 		WireVersion:              in.WireVersion,
 		PEPPolicyRevision:        pep.PolicyRevision,
@@ -449,19 +448,7 @@ func (p *PartitionPDP) DecideGRPCCapability(ctx context.Context, token, org stri
 		in.ResourceID != matched.ResourceID || matched.MaxMessageBytes == 0 || in.MessageLength > matched.MaxMessageBytes {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: gRPC capability evidence mismatch")
 	}
-	identity, err := p.verifier.Verify(ctx, token)
-	if err != nil {
-		return GRPCCapabilityDecision{}, err
-	}
-	audience := identity.TokenAudience
-	if audience == "" {
-		audience = identity.TokenClientID
-	}
-	if (in.ProviderCredential.Subject != "" || in.ProviderCredential.Audience != "") &&
-		(identity.ExternalUserID != in.ProviderCredential.Subject || audience != in.ProviderCredential.Audience) {
-		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: provider credential principal mismatch")
-	}
-	userID, err := p.resolveLocalUser(ctx, identity, org)
+	identity, audience, userID, now, expires, err := p.verifyTokenAndResolve(ctx, token, org, in.ProviderID, pep, in.ProviderCredential.Subject, in.ProviderCredential.Audience)
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
@@ -469,21 +456,7 @@ func (p *PartitionPDP) DecideGRPCCapability(ctx context.Context, token, org stri
 	if err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
-	reason := "no_matching_binding"
-	if allowed {
-		reason = "granted"
-	}
-	now := time.Now().UTC()
-	expires := now.Add(5 * time.Second)
-	if pep.ValidUntil != nil && *pep.ValidUntil != "" {
-		t, parseErr := time.Parse(time.RFC3339Nano, *pep.ValidUntil)
-		if parseErr != nil || !now.Before(t) {
-			return GRPCCapabilityDecision{}, serviceError(403, "forbidden: PEP client is expired")
-		}
-		if t.Before(expires) {
-			expires = t
-		}
-	}
+	reason := decisionReason(allowed)
 	in.ProviderCredential = GRPCCredentialEvidence{Subject: identity.ExternalUserID, Audience: audience}
 	return GRPCCapabilityDecision{
 		GRPCCapabilityDecisionInput: in,

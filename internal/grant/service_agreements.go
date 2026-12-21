@@ -62,7 +62,11 @@ func (s *Service) agreement(ctx context.Context, user, org string, in UpsertAgre
 	}
 	stmts := []Statement{assertion("SELECT 1 FROM organizations WHERE id=?", a.GrantorOrganizationID), assertion("SELECT 1 FROM organizations WHERE id=?", a.GranteeOrganizationID), {SQL: query, Args: []any{a.ID, a.AgreementType, a.GrantorOrganizationID, a.GranteeOrganizationID, a.Status, a.Title, a.ReferenceNo, a.StartsAt, a.EndsAt, nowString(), nowString()}}}
 	stmts = append([]Statement{lifecycleActorGuard(user, org, "organization.permission.manage")}, append(guards, stmts...)...)
-	return a, lifecycleError(s.store.Transaction(ctx, stmts))
+	if err = lifecycleError(s.store.Transaction(ctx, stmts)); err != nil {
+		return a, err
+	}
+	s.notifyAllPartitionsRefresh(ctx)
+	return a, nil
 }
 func (s *Service) CreateAgreementAuthorized(ctx context.Context, user, org string, in UpsertAgreementInput) (Agreement, error) {
 	if in.GrantorOrganizationID != org {

@@ -2,6 +2,7 @@ package grant
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -25,27 +26,44 @@ type PartitionLearnerConfig struct {
 	Token           string
 	ProviderID      string
 	RefreshInterval time.Duration
+	// LongPollWait enables Rhiza RemoteFeedSource (since=<slot>&wait=<ms>,
+	// ETag/304, singleflight, delta, and instant wakeup on voter mutations).
+	LongPollWait time.Duration
 }
 
 // PartitionLearner wraps Rhiza's partition.Learner for one provider's CQRS
 // authorization projection.
 type PartitionLearner struct {
-	providerID string
-	learner    *partition.Learner
-	lastSyncNS atomic.Int64
+	providerID   string
+	learner      *partition.Learner
+	lastSyncNS   atomic.Int64
+	longPollWait time.Duration
 }
 
 // OpenPartitionLearner creates a single-provider partition learner backed by a
-// voter's /partition endpoint.
+// voter's /partition endpoint (using RemoteFeedSource when LongPollWait > 0).
 func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error) {
 	if cfg.ProviderID == "" {
 		return nil, fmt.Errorf("provider ID is required for partition learner")
 	}
-	source, err := partition.RemoteSource(cfg.Endpoint, cfg.Token)
+	var (
+		source partition.Source
+		err    error
+	)
+	if cfg.LongPollWait > 0 {
+		source, err = partition.RemoteFeedSource(cfg.Endpoint, cfg.Token, cfg.LongPollWait)
+	} else {
+		source, err = partition.RemoteSource(cfg.Endpoint, cfg.Token)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open remote partition source: %w", err)
 	}
-	return newPartitionLearner(cfg.ProviderID, source)
+	p, err := newPartitionLearner(cfg.ProviderID, source)
+	if err != nil {
+		return nil, err
+	}
+	p.longPollWait = cfg.LongPollWait
+	return p, nil
 }
 
 func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
@@ -86,33 +104,68 @@ func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
 }
 
 // IsFresh reports whether the learner has synced within maxStaleness.
+// Fails closed when maxStaleness <= 0 or no sync has succeeded.
 func (p *PartitionLearner) IsFresh(maxStaleness time.Duration) bool {
+	if maxStaleness <= 0 {
+		return false
+	}
 	age, ok := p.LastSyncAge()
 	if !ok {
 		return false
 	}
-	if maxStaleness <= 0 {
-		return true
-	}
 	return age <= maxStaleness
 }
 
+func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
+	if vfRaw != nil {
+		vf, ok := vfRaw.(string)
+		if !ok {
+			return false
+		}
+		if vf != "" {
+			if t, err := time.Parse(time.RFC3339Nano, vf); err != nil || now.Before(t) {
+				return false
+			}
+		}
+	}
+	if vuRaw != nil {
+		vu, ok := vuRaw.(string)
+		if !ok {
+			return false
+		}
+		if vu != "" {
+			if t, err := time.Parse(time.RFC3339Nano, vu); err != nil || !now.Before(t) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // RunRefresh periodically refreshes the projection until ctx is canceled.
+// When using RemoteFeedSource (long-poll), each Sync blocks up to LongPollWait
+// and wakes up immediately when the voter calls NotifyHint.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	perSyncTimeout := 10 * time.Second
+	if p.longPollWait > 0 {
+		perSyncTimeout = p.longPollWait + 10*time.Second
+	}
 	for {
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-ticker.C:
-			if err := p.Sync(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
-			}
+		case <-timer.C:
 		}
+		sctx, cancel := context.WithTimeout(ctx, perSyncTimeout)
+		if err := p.Sync(sctx); err != nil && ctx.Err() == nil {
+			slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
+		}
+		cancel()
 	}
 }
 
@@ -181,31 +234,12 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		return false, res.AppliedSlot, nil
 	}
 	now := time.Now().UTC()
-	if res.Rows[0][1] != nil {
-		vf, ok := res.Rows[0][1].(string)
-		if !ok {
-			return false, res.AppliedSlot, nil
-		}
-		if vf != "" {
-			t, parseErr := time.Parse(time.RFC3339Nano, vf)
-			if parseErr != nil || now.Before(t) {
-				return false, res.AppliedSlot, nil
-			}
+	for _, row := range res.Rows {
+		if rowWindowValid(row[0], row[1], now) {
+			return true, res.AppliedSlot, nil
 		}
 	}
-	if res.Rows[0][2] != nil {
-		vu, ok := res.Rows[0][2].(string)
-		if !ok {
-			return false, res.AppliedSlot, nil
-		}
-		if vu != "" {
-			t, parseErr := time.Parse(time.RFC3339Nano, vu)
-			if parseErr != nil || !now.Before(t) {
-				return false, res.AppliedSlot, nil
-			}
-		}
-	}
-	return true, res.AppliedSlot, nil
+	return false, res.AppliedSlot, nil
 }
 
 // ProjectedHTTPCatalog represents the active HTTP capability catalog stored in
@@ -217,24 +251,19 @@ type ProjectedHTTPCatalog struct {
 	CanonicalJSON string `json:"canonicalJson"`
 }
 
-// GetActiveHTTPCapabilityCatalog returns the active HTTP capability catalog
-// for this learner's provider from the in-memory projection.
-func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
+func (p *PartitionLearner) getActiveCatalog(ctx context.Context, entryKind, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
 	if consistency == "" {
 		consistency = "local"
 	}
 	res, err := p.Query(ctx, consistency,
 		`SELECT payload_json FROM provider_authz_projection
-		 WHERE entry_kind='http_capability_active'
-		   AND partition_id=?
+		 WHERE entry_kind=? AND partition_id=?
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status'
-		       AND ps.partition_id=?
-		       AND ps.allow=1
+		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
 		   )
 		 LIMIT 1`,
-		p.providerID, p.providerID)
+		entryKind, p.providerID, p.providerID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -243,49 +272,23 @@ func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, c
 	}
 	raw, ok := res.Rows[0][0].(string)
 	if !ok {
-		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected HTTP capability catalog payload type")
+		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected %s payload type", entryKind)
 	}
 	var cat ProjectedHTTPCatalog
 	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
-		return nil, res.AppliedSlot, fmt.Errorf("decode projected HTTP capability catalog: %w", err)
+		return nil, res.AppliedSlot, fmt.Errorf("decode projected %s: %w", entryKind, err)
 	}
 	return &cat, res.AppliedSlot, nil
 }
 
-// GetActiveGRPCCapabilityCatalog returns the active gRPC capability catalog
-// for this learner's provider from the in-memory projection when the provider
-// is active.
+// GetActiveHTTPCapabilityCatalog returns the active HTTP capability catalog.
+func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
+	return p.getActiveCatalog(ctx, "http_capability_active", consistency)
+}
+
+// GetActiveGRPCCapabilityCatalog returns the active gRPC capability catalog.
 func (p *PartitionLearner) GetActiveGRPCCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
-	if consistency == "" {
-		consistency = "local"
-	}
-	res, err := p.Query(ctx, consistency,
-		`SELECT payload_json FROM provider_authz_projection
-		 WHERE entry_kind='grpc_capability_active'
-		   AND partition_id=?
-		   AND EXISTS (
-		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status'
-		       AND ps.partition_id=?
-		       AND ps.allow=1
-		   )
-		 LIMIT 1`,
-		p.providerID, p.providerID)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(res.Rows) == 0 {
-		return nil, res.AppliedSlot, nil
-	}
-	raw, ok := res.Rows[0][0].(string)
-	if !ok {
-		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected gRPC capability catalog payload type")
-	}
-	var cat ProjectedHTTPCatalog
-	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
-		return nil, res.AppliedSlot, fmt.Errorf("decode projected gRPC capability catalog: %w", err)
-	}
-	return &cat, res.AppliedSlot, nil
+	return p.getActiveCatalog(ctx, "grpc_capability_active", consistency)
 }
 
 // ProjectedPEPClient represents a provider PEP enforcer client row stored in
@@ -345,18 +348,106 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 	return &client, res.AppliedSlot, nil
 }
 
+func (s *Store) notifyFeedHint(providerID string, slot uint64) {
+	if s == nil || providerID == "" || slot == 0 {
+		return
+	}
+	s.feedMu.Lock()
+	fs := s.feedStore
+	scope, ok := s.feedScopes[providerID]
+	s.feedMu.Unlock()
+	if fs != nil && ok {
+		fs.NotifyHint(scope, slot)
+	}
+}
+
 // PartitionHandler exposes one provider's CQRS authorization projection from
-// an Operator-managed voter via Rhiza's pkg/partition SnapshotHandler.
+// a local Rhiza voter (Operator-managed via ManagedSource, or embedded via a
+// linearizable QueryRaw snapshot source) using Rhiza's pkg/partition
+// FeedHandler (singleflight, ETag/304, s2 compression, delta, and long-poll).
 func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error) {
-	if s == nil || s.managed == nil {
-		return nil, fmt.Errorf("managed Rhiza voter runtime required for partition handler")
+	if s == nil {
+		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}
 	if token == "" {
 		return nil, fmt.Errorf("partition read token is required")
 	}
-	source, err := partition.ManagedSource(s.managed.Host(), providerID, AuthzProjectionTable)
-	if err != nil {
-		return nil, fmt.Errorf("create managed partition source: %w", err)
+	if providerID == "" {
+		return nil, fmt.Errorf("provider ID is required for partition handler")
 	}
-	return partition.SnapshotHandler(token, source), nil
+	var (
+		source   partition.Source
+		sourceID string
+		err      error
+	)
+	if s.managed != nil {
+		sourceID, err = s.managed.Host().PartitionSourceID()
+		if err != nil {
+			return nil, fmt.Errorf("read managed partition source ID: %w", err)
+		}
+		source, err = partition.ManagedSource(s.managed.Host(), providerID, AuthzProjectionTable)
+		if err != nil {
+			return nil, fmt.Errorf("create managed partition source: %w", err)
+		}
+	} else if s.db != nil {
+		clusterID := s.cfg.Database.ClusterID
+		nodeID := s.cfg.Database.NodeID
+		switch {
+		case clusterID != "" && nodeID != "":
+			sourceID = clusterID + "/" + nodeID
+		case clusterID != "":
+			sourceID = clusterID
+		case nodeID != "":
+			sourceID = nodeID
+		default:
+			sourceID = "grant-embedded-voter"
+		}
+		const sql = "SELECT * FROM \"" + AuthzProjectionTable + "\" WHERE partition_id COLLATE BINARY = ? ORDER BY rowid"
+		source = func(ctx context.Context) (partition.Snapshot, error) {
+			result, err := s.QueryRaw(ctx, ReadStrong, sql, providerID)
+			if err != nil {
+				return partition.Snapshot{}, err
+			}
+			return partition.Snapshot{
+				SourceID:  sourceID,
+				Partition: providerID,
+				Table:     AuthzProjectionTable,
+				Slot:      result.AppliedSlot,
+				Columns:   result.Columns,
+				Rows:      result.Rows,
+			}, nil
+		}
+	} else {
+		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
+	}
+
+	scope := partition.Scope{
+		SourceID:  sourceID,
+		Table:     AuthzProjectionTable,
+		Partition: providerID,
+	}
+	s.feedMu.Lock()
+	if s.feedStore == nil {
+		s.feedStore = partition.NewFeedStore(partition.FeedConfig{})
+	}
+	if s.feedScopes == nil {
+		s.feedScopes = make(map[string]partition.Scope)
+	}
+	s.feedScopes[providerID] = scope
+	fs := s.feedStore
+	s.feedMu.Unlock()
+
+	expectedAuth := []byte("Bearer " + token)
+	resolver := func(r *http.Request) (partition.ResolvedSource, error) {
+		if len(r.Header.Values("Authorization")) != 1 ||
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expectedAuth) != 1 {
+			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
+		}
+		return partition.ResolvedSource{
+			Scope:  scope,
+			Source: source,
+			Key:    token,
+		}, nil
+	}
+	return partition.FeedHandler(resolver, fs), nil
 }
