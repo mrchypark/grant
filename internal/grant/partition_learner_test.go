@@ -87,7 +87,7 @@ func TestPartitionLearnerRejectsEmptyProviderAndUnmanagedVoter(t *testing.T) {
 
 func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 	const token = "partition-test-token-0123456789abcdef"
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "allow", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "allow", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		return partition.Snapshot{
 			SourceID:  "src-cat-1",
@@ -96,8 +96,8 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 			Slot:      10,
 			Columns:   cols,
 			Rows: [][]any{
-				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", int64(1), `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
-				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", int64(1), `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
+				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
+				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
 			},
 		}, nil
 	}

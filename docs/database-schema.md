@@ -551,11 +551,13 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
 - **주요 컬럼**:
   - `partition_id` (`TEXT NOT NULL`): `provider_id` 값이며, `partition.ManagedSource`가 `WHERE partition_id COLLATE BINARY = ? ORDER BY rowid` 조건으로 파티션을 분리하는 기준 키다.
   - `entry_key` (`TEXT NOT NULL`): 파티션 내부의 결정론적 복합 키. `PRIMARY KEY (partition_id, entry_key)`로 중복을 방지한다.
-  - `entry_kind` (`TEXT NOT NULL`): `role_grant`, `user_status`, `org_status`, `membership`, `capability` 등 투영 행의 유형.
+  - `entry_kind` (`TEXT NOT NULL`): `provider_status`, `action`, `role_grant`, `http_capability_active`, `pep_client` 5가지 투영 행 유형을 사용한다.
   - `organization_id`, `subject_type`, `subject_id`, `application_id`, `action_id`, `resource_type`, `resource_id`, `allow`, `valid_from`, `valid_until`, `payload_json`: 권한 평가에 필요한 정규화된 필드.
 - **릴레이션**:
-  - 쓰기 원본(`users`, `organizations`, `organization_memberships`, `groups`, `roles`, `role_bindings`, `actions`, `service_providers`, `agreements`)에 대한 논리적 읽기 전용 투영이며, 외래 키 제약 대신 동일 트랜잭션 갱신을 통해 정합성을 유지한다.
+  - 쓰기 원본(`service_providers`, `actions`, `role_bindings`, `role_actions`, `organizations`, `users`, `organization_memberships`, `provider_http_capability_active`, `provider_http_capability_sets`, `provider_pep_clients`)에 대한 논리적 읽기 전용 투영이다.
+  - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)가 단일 트랜잭션으로 해당 provider 파티션을 `DELETE` 후 재삽입해 정합성을 맞춘다.
+  - `role_grant` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함한다.
 - **구조의 이유**:
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
   - `provider_authz_projection`과 Rhiza `pkg/partition`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.
-  - 현재 기존 논리 snapshot 대상(33개 테이블) 검증과는 별도로 유지한다.
+  - `provider_authz_projection`은 V8 논리 snapshot 대상(33개 테이블)의 digest 검증 범위에 포함되지 않는 별도 파생 투영 테이블이며, 복원 후 `POST /ops/partition/refresh`로 재구축한다.

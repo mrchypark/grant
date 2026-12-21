@@ -102,24 +102,15 @@ type ProjectionCheckRequest struct {
 	Consistency    string `json:"consistency,omitempty"`
 }
 
-// CheckProjectionPermission evaluates whether the requested action is allowed
-// using only this learner's in-memory provider_authz_projection rows.
+// CheckProjectionPermission evaluates whether the requested exact tuple is
+// allowed using a single atomic query against this learner's in-memory
+// provider_authz_projection rows.
 func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
 	consistency := req.Consistency
 	if consistency == "" {
 		consistency = "local"
 	}
-	prov, err := p.Query(ctx, consistency,
-		"SELECT allow FROM provider_authz_projection WHERE entry_kind='provider_status' AND partition_id=?",
-		p.providerID)
-	if err != nil {
-		return false, 0, err
-	}
-	if len(prov.Rows) == 0 || prov.Rows[0][0] != int64(1) {
-		return false, prov.AppliedSlot, nil
-	}
-	// After the initial check/refresh, evaluate the matching grant from the same view.
-	res, err := p.Query(ctx, "local",
+	res, err := p.Query(ctx, consistency,
 		`SELECT allow FROM provider_authz_projection
 		 WHERE entry_kind='role_grant'
 		   AND partition_id=?
@@ -127,11 +118,17 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		   AND subject_type=?
 		   AND subject_id=?
 		   AND action_id=?
-		   AND (resource_type=? OR resource_type='*')
-		   AND (resource_id=? OR resource_id='*')
+		   AND resource_type=?
+		   AND resource_id=?
 		   AND allow=1
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection ps
+		     WHERE ps.entry_kind='provider_status'
+		       AND ps.partition_id=?
+		       AND ps.allow=1
+		   )
 		 LIMIT 1`,
-		p.providerID, req.OrganizationID, req.SubjectType, req.SubjectID, req.ActionID, req.ResourceType, req.ResourceID)
+		p.providerID, req.OrganizationID, req.SubjectType, req.SubjectID, req.ActionID, req.ResourceType, req.ResourceID, p.providerID)
 	if err != nil {
 		return false, 0, err
 	}
@@ -162,7 +159,10 @@ func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, c
 	if len(res.Rows) == 0 {
 		return nil, res.AppliedSlot, nil
 	}
-	raw, _ := res.Rows[0][0].(string)
+	raw, ok := res.Rows[0][0].(string)
+	if !ok {
+		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected HTTP capability catalog payload type")
+	}
 	var cat ProjectedHTTPCatalog
 	if err := json.Unmarshal([]byte(raw), &cat); err != nil {
 		return nil, res.AppliedSlot, fmt.Errorf("decode projected HTTP capability catalog: %w", err)
@@ -173,17 +173,19 @@ func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, c
 // ProjectedPEPClient represents a provider PEP enforcer client row stored in
 // the partition projection.
 type ProjectedPEPClient struct {
-	PepClientID       string `json:"pepClientId"`
-	AuthorizationMode string `json:"authorizationMode"`
-	Lifecycle         string `json:"lifecycle"`
-	PolicyRevision    int64  `json:"policyRevision"`
-	Active            bool   `json:"active"`
+	PepClientID       string  `json:"pepClientId"`
+	AuthorizationMode string  `json:"authorizationMode"`
+	Lifecycle         string  `json:"lifecycle"`
+	PolicyRevision    int64   `json:"policyRevision"`
+	ValidUntil        *string `json:"validUntil,omitempty"`
+	Active            bool    `json:"active"`
 }
 
-// GetPEPClient returns a PEP client's projected status for this provider.
+// GetPEPClient returns a PEP client's projected status for this provider,
+// marking expired valid_until entries inactive.
 func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
 	res, err := p.Query(ctx, "local",
-		"SELECT allow, payload_json FROM provider_authz_projection WHERE entry_kind='pep_client' AND partition_id=? AND subject_id=? LIMIT 1",
+		"SELECT allow, valid_until, payload_json FROM provider_authz_projection WHERE entry_kind='pep_client' AND partition_id=? AND subject_id=? LIMIT 1",
 		p.providerID, pepClientID)
 	if err != nil {
 		return nil, 0, err
@@ -191,12 +193,21 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 	if len(res.Rows) == 0 {
 		return nil, res.AppliedSlot, nil
 	}
-	raw, _ := res.Rows[0][1].(string)
+	raw, ok := res.Rows[0][2].(string)
+	if !ok {
+		return nil, res.AppliedSlot, fmt.Errorf("unexpected projected PEP client payload type")
+	}
 	var client ProjectedPEPClient
 	if err := json.Unmarshal([]byte(raw), &client); err != nil {
 		return nil, res.AppliedSlot, fmt.Errorf("decode projected PEP client: %w", err)
 	}
 	client.Active = res.Rows[0][0] == int64(1)
+	if vu, ok := res.Rows[0][1].(string); ok && vu != "" {
+		client.ValidUntil = &vu
+		if t, parseErr := time.Parse(time.RFC3339Nano, vu); parseErr == nil && !time.Now().UTC().Before(t) {
+			client.Active = false
+		}
+	}
 	return &client, res.AppliedSlot, nil
 }
 

@@ -120,14 +120,14 @@ func ConfigFromEnv() (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	c.Auth.Rauthy.JWKSCacheTTLSeconds, err = strconv.ParseUint(envDefault("GRANT_OIDC_JWKS_CACHE_TTL_SECONDS", "300"), 10, 64)
+	c.Auth.Rauthy.JWKSCacheTTLSeconds, err = strconv.ParseUint(envFirst("300", "GRANT_JWT_JWKS_CACHE_TTL_SECONDS", "GRANT_OIDC_JWKS_CACHE_TTL_SECONDS"), 10, 64)
 	if err != nil {
 		return c, err
 	}
 	if c.Auth.Rauthy.JWKSURL != "" {
 		u, e := url.Parse(c.Auth.Rauthy.JWKSURL)
 		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return c, fmt.Errorf("invalid GRANT_OIDC_JWKS_URL")
+			return c, fmt.Errorf("invalid GRANT_JWT_JWKS_URL")
 		}
 	}
 	switch c.Auth.ProviderMode {

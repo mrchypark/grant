@@ -3,7 +3,9 @@ package grant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,9 +43,16 @@ func OpenManagedStore(ctx context.Context, cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open managed Rhiza runtime: %w", err)
 	}
-	if data, readErr := os.ReadFile(managedRuntimeProfilePath); readErr == nil {
+	data, readErr := os.ReadFile(managedRuntimeProfilePath)
+	if readErr != nil {
+		if !errors.Is(readErr, os.ErrNotExist) {
+			slog.Warn("failed to read managed runtime profile for S3 backup config", "path", managedRuntimeProfilePath, "error", readErr)
+		}
+	} else {
 		var profile managedProfileFile
-		if unmarshalErr := json.Unmarshal(data, &profile); unmarshalErr == nil {
+		if unmarshalErr := json.Unmarshal(data, &profile); unmarshalErr != nil {
+			slog.Warn("failed to decode managed runtime profile for S3 backup config", "path", managedRuntimeProfilePath, "error", unmarshalErr)
+		} else {
 			r := &cfg.Database.Rhiza
 			if r.ObjStoreProvider == "" && profile.Storage.ObjStoreProvider != "" {
 				r.ObjStoreProvider = profile.Storage.ObjStoreProvider
@@ -85,6 +94,9 @@ func (s *Store) WaitForManagedReady(ctx context.Context) error {
 	}
 	if err := s.VerifySchema(ctx); err == nil {
 		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return s.Migrate(ctx)
 }

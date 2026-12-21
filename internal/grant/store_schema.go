@@ -158,7 +158,7 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	rows, err := s.Query(ctx, consistency, `SELECT
  (SELECT COUNT(*) FROM actions WHERE visibility_granting<>0)+(SELECT COUNT(*) FROM role_action_field_views)+(SELECT COUNT(*) FROM field_view_policy_audit_outbox) AS invalid,
  (SELECT COUNT(*) FROM sqlite_schema WHERE
- (type='table' AND name IN ('provider_grpc_capability_sets','provider_grpc_capability_active')) OR
+ (type='table' AND name IN ('provider_grpc_capability_sets','provider_grpc_capability_active','provider_authz_projection')) OR
  (type='trigger' AND tbl_name='actions' AND name IN ('provider_grpc_active_action_delete','provider_grpc_active_action_rekey'))) AS grpc_objects`)
 	if err != nil {
 		return err
@@ -166,7 +166,7 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	if rowInt(rows[0], "invalid") != 0 {
 		return fmt.Errorf("active legacy field authorization is incompatible with coarse deployment")
 	}
-	if rowInt(rows[0], "grpc_objects") != 4 {
+	if rowInt(rows[0], "grpc_objects") != 5 {
 		return fmt.Errorf("gRPC capability schema is incomplete")
 	}
 	return s.coarsePreflight(ctx, consistency)

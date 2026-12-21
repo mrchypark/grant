@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,19 @@ import (
 
 	"github.com/mrchypark/grant/internal/grant"
 )
+
+func secureKeyEqual(got, want string) bool {
+	if want == "" {
+		return false
+	}
+	g := sha256.Sum256([]byte(got))
+	w := sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(g[:], w[:]) == 1
+}
+
+func validPartitionConsistency(c string) bool {
+	return c == "" || c == "local" || c == "linearizable"
+}
 
 func runPartitionLearner(ctx context.Context) error {
 	bindAddr := os.Getenv("GRANT_BIND_ADDR")
@@ -51,6 +65,18 @@ func runPartitionLearner(ctx context.Context) error {
 		}
 	}()
 
+	requireAppAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if appAuthKey == "" {
+			http.Error(w, "app auth key not configured", http.StatusServiceUnavailable)
+			return false
+		}
+		if !secureKeyEqual(r.Header.Get("X-Grant-App-Auth-Key"), appAuthKey) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -58,7 +84,7 @@ func runPartitionLearner(ctx context.Context) error {
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		st := learner.Status()
-		if st.AppliedSlot == 0 && st.LastRefresh.IsZero() {
+		if !st.Ready && st.AppliedSlot == 0 {
 			http.Error(w, "partition projection not yet synced", http.StatusServiceUnavailable)
 			return
 		}
@@ -70,35 +96,56 @@ func runPartitionLearner(ctx context.Context) error {
 		})
 	})
 	mux.HandleFunc("GET /partition/status", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAppAuth(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"providerId": providerID,
 			"status":     learner.Status(),
 		})
 	})
 	mux.HandleFunc("POST /partition/sync", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAppAuth(w, r) {
+			return
+		}
 		if err := learner.Sync(r.Context()); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			slog.Warn("manual partition sync failed", "provider", providerID, "error", err)
+			http.Error(w, "partition sync unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"providerId": providerID,
 			"status":     learner.Status(),
 		})
 	})
 	mux.HandleFunc("POST /partition/check", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAppAuth(w, r) {
+			return
+		}
 		var req grant.ProjectionCheckRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
+		if !validPartitionConsistency(req.Consistency) {
+			http.Error(w, "invalid consistency", http.StatusBadRequest)
+			return
+		}
+		if req.SubjectType == "" {
+			req.SubjectType = "user"
+		}
 		allowed, slot, err := learner.CheckProjectionPermission(r.Context(), req)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			slog.Warn("partition check failed", "provider", providerID, "error", err)
+			http.Error(w, "partition check unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"providerId": providerID,
 			"allowed":    allowed,
@@ -106,17 +153,6 @@ func runPartitionLearner(ctx context.Context) error {
 		})
 	})
 	// Exposure-compatible HTTP capability catalog and decision routes.
-	requireAppAuth := func(w http.ResponseWriter, r *http.Request) bool {
-		if appAuthKey == "" {
-			http.Error(w, "app auth key not configured", http.StatusServiceUnavailable)
-			return false
-		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Grant-App-Auth-Key")), []byte(appAuthKey)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return false
-		}
-		return true
-	}
 	mux.HandleFunc("GET /api/v2/http-capabilities/catalog/{providerId}", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAppAuth(w, r) {
 			return
@@ -127,7 +163,8 @@ func runPartitionLearner(ctx context.Context) error {
 		}
 		cat, _, err := learner.GetActiveHTTPCapabilityCatalog(r.Context(), "linearizable")
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			slog.Warn("partition catalog read failed", "provider", providerID, "error", err)
+			http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if cat == nil {
@@ -157,8 +194,16 @@ func runPartitionLearner(ctx context.Context) error {
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
-		if in.ProviderID != "" && in.ProviderID != providerID {
+		if in.ProviderID == "" || in.OrganizationID == "" || in.SubjectID == "" || in.ActionID == "" {
+			http.Error(w, "missing required decision fields", http.StatusBadRequest)
+			return
+		}
+		if in.ProviderID != providerID {
 			http.Error(w, "forbidden: provider partition mismatch", http.StatusForbidden)
+			return
+		}
+		if !validPartitionConsistency(in.Consistency) {
+			http.Error(w, "invalid consistency", http.StatusBadRequest)
 			return
 		}
 		subjectType := in.SubjectType
@@ -175,7 +220,8 @@ func runPartitionLearner(ctx context.Context) error {
 			Consistency:    in.Consistency,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			slog.Warn("partition decision failed", "provider", providerID, "error", err)
+			http.Error(w, "decision unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		decision := "deny"
@@ -221,7 +267,15 @@ func runPartitionLearner(ctx context.Context) error {
 func mountVoterPartitionRoutes(base http.Handler, store *grant.Store, masterKey string) http.Handler {
 	providerID := os.Getenv("GRANT_PARTITION_PROVIDER")
 	token := os.Getenv("GRANT_PARTITION_TOKEN")
-	if providerID == "" || token == "" || !store.IsManaged() {
+	if providerID == "" && token == "" {
+		return base
+	}
+	if providerID == "" || token == "" {
+		slog.Warn("partition routes disabled: both GRANT_PARTITION_PROVIDER and GRANT_PARTITION_TOKEN are required")
+		return base
+	}
+	if !store.IsManaged() {
+		slog.Warn("partition routes disabled: managed Rhiza runtime is required", "provider", providerID)
 		return base
 	}
 	partHandler, err := store.PartitionHandler(providerID, token)
@@ -235,17 +289,22 @@ func mountVoterPartitionRoutes(base http.Handler, store *grant.Store, masterKey 
 			return
 		}
 		if r.URL.Path == "/ops/partition/refresh" && r.Method == http.MethodPost {
-			key := r.Header.Get("X-Grant-Master-Key")
-			if subtle.ConstantTimeCompare([]byte(key), []byte(masterKey)) != 1 {
+			if masterKey == "" {
+				http.Error(w, "master key not configured", http.StatusServiceUnavailable)
+				return
+			}
+			if !secureKeyEqual(r.Header.Get("X-Grant-Master-Key"), masterKey) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 			count, err := store.RefreshProviderAuthzProjection(r.Context(), providerID)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				slog.Warn("partition projection refresh failed", "provider", providerID, "error", err)
+				http.Error(w, "projection refresh failed", http.StatusInternalServerError)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
 			_ = json.NewEncoder(w).Encode(map[string]any{"providerId": providerID, "rows": count})
 			return
 		}

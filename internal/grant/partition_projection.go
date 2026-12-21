@@ -9,7 +9,9 @@ import (
 
 // RefreshProviderAuthzProjection atomically rebuilds the CQRS
 // provider_authz_projection rows for one provider inside a single SQL
-// transaction. Only rows belonging to providerID are written under
+// transaction. Only active providers, active organizations, active users and
+// memberships (for user bindings), active HTTP capability catalogs, and PEP
+// client records belonging to providerID are written under
 // partition_id = providerID.
 func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID string) (int, error) {
 	if s == nil || !s.hasLocalDB() {
@@ -33,7 +35,14 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		FROM role_bindings rb
 		JOIN role_actions ra ON ra.role_id = rb.role_id
 		JOIN actions a ON a.id = ra.action_id AND a.provider_id = rb.provider_id
-		WHERE rb.provider_id = ? AND rb.state = 'active'
+		LEFT JOIN organizations o ON o.id = rb.subject_organization_id
+		LEFT JOIN users u ON rb.subject_type = 'user' AND u.id = rb.subject_id
+		LEFT JOIN organization_memberships om
+		  ON rb.subject_type = 'user' AND om.organization_id = rb.subject_organization_id AND om.user_id = rb.subject_id
+		WHERE rb.provider_id = ?
+		  AND rb.state = 'active'
+		  AND (rb.subject_organization_id = '' OR (o.id IS NOT NULL AND o.inactivated_at IS NULL))
+		  AND (rb.subject_type != 'user' OR (u.active = 1 AND (rb.subject_organization_id = '' OR om.status = 'active')))
 		ORDER BY rb.id, ra.action_id
 	`, providerID)
 	if err != nil {
@@ -67,7 +76,10 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		Args: []any{providerID},
 	})
 	for _, p := range providers {
-		payload, _ := json.Marshal(map[string]any{"name": rowString(p, "name"), "refreshedAt": now})
+		payload, err := json.Marshal(map[string]any{"name": rowString(p, "name"), "refreshedAt": now})
+		if err != nil {
+			return 0, fmt.Errorf("marshal provider status: %w", err)
+		}
 		allow := int64(0)
 		if rowInt(p, "active") != 0 {
 			allow = 1
@@ -81,12 +93,15 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 	}
 	for _, a := range actions {
 		aid := rowString(a, "id")
-		payload, _ := json.Marshal(map[string]any{
+		payload, err := json.Marshal(map[string]any{
 			"code":      rowString(a, "code"),
 			"name":      rowString(a, "name"),
 			"riskLevel": rowString(a, "risk_level"),
 			"grantable": rowInt(a, "grantable_to_applications") != 0,
 		})
+		if err != nil {
+			return 0, fmt.Errorf("marshal action projection: %w", err)
+		}
 		stmts = append(stmts, Statement{
 			SQL: `INSERT INTO provider_authz_projection
 				(partition_id, entry_key, entry_kind, action_id, allow, payload_json)
@@ -97,7 +112,10 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 	for _, g := range grants {
 		bid := rowString(g, "binding_id")
 		aid := rowString(g, "action_id")
-		payload, _ := json.Marshal(map[string]any{"roleId": rowString(g, "role_id"), "bindingId": bid})
+		payload, err := json.Marshal(map[string]any{"roleId": rowString(g, "role_id"), "bindingId": bid})
+		if err != nil {
+			return 0, fmt.Errorf("marshal role grant projection: %w", err)
+		}
 		stmts = append(stmts, Statement{
 			SQL: `INSERT INTO provider_authz_projection
 				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, action_id, resource_type, resource_id, allow, payload_json)
@@ -116,12 +134,15 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		})
 	}
 	for _, c := range catalogs {
-		payload, _ := json.Marshal(map[string]any{
+		payload, err := json.Marshal(map[string]any{
 			"generation":    rowInt(c, "generation"),
 			"catalogDigest": rowString(c, "catalog_digest"),
 			"activatedAt":   rowString(c, "activated_at"),
 			"canonicalJson": rowString(c, "canonical_json"),
 		})
+		if err != nil {
+			return 0, fmt.Errorf("marshal HTTP capability catalog projection: %w", err)
+		}
 		stmts = append(stmts, Statement{
 			SQL: `INSERT INTO provider_authz_projection
 				(partition_id, entry_key, entry_kind, allow, payload_json)
@@ -135,12 +156,15 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		if rowString(p, "lifecycle") == "active" {
 			allow = 1
 		}
-		payload, _ := json.Marshal(map[string]any{
+		payload, err := json.Marshal(map[string]any{
 			"pepClientId":       pepID,
 			"authorizationMode": rowString(p, "authorization_mode"),
 			"lifecycle":         rowString(p, "lifecycle"),
 			"policyRevision":    rowInt(p, "policy_revision"),
 		})
+		if err != nil {
+			return 0, fmt.Errorf("marshal PEP client projection: %w", err)
+		}
 		stmts = append(stmts, Statement{
 			SQL: `INSERT INTO provider_authz_projection
 				(partition_id, entry_key, entry_kind, subject_type, subject_id, allow, valid_until, payload_json)

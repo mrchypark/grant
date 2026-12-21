@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"strings"
@@ -19,10 +20,15 @@ import (
 	"time"
 )
 
+type jwksEntry struct {
+	pub crypto.PublicKey
+	alg string
+}
+
 type jwksCache struct {
 	mu          sync.RWMutex
 	refreshMu   sync.Mutex
-	keys        map[string]crypto.PublicKey
+	keys        map[string]jwksEntry
 	fetchedAt   time.Time
 	lastRefresh time.Time
 }
@@ -73,16 +79,19 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	if strings.TrimSpace(hdr.Kid) == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt header missing kid")
 	}
-	pub, err := s.resolveJWKSKey(ctx, hdr.Kid)
+	entry, err := s.resolveJWKSKey(ctx, hdr.Kid)
 	if err != nil {
 		return ExternalIdentity{}, err
+	}
+	if entry.alg != "" && entry.alg != hdr.Alg {
+		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt algorithm mismatch with jwk")
 	}
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: invalid jwt signature encoding")
 	}
 	signingInput := []byte(parts[0] + "." + parts[1])
-	if err := verifyJWSSignature(hdr.Alg, pub, signingInput, sigBytes); err != nil {
+	if err := verifyJWSSignature(hdr.Alg, entry.pub, signingInput, sigBytes); err != nil {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: invalid jwt signature")
 	}
 
@@ -182,7 +191,7 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 	}, nil
 }
 
-func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (crypto.PublicKey, error) {
+func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (jwksEntry, error) {
 	if s.jwks == nil {
 		s.jwks = &jwksCache{}
 	}
@@ -190,31 +199,38 @@ func (s *Service) resolveJWKSKey(ctx context.Context, kid string) (crypto.Public
 	if ttl <= 0 {
 		ttl = 300 * time.Second
 	}
+	maxStale := 3 * ttl
+	if maxStale < 15*time.Minute {
+		maxStale = 15 * time.Minute
+	}
 
 	s.jwks.mu.RLock()
-	fresh := !s.jwks.fetchedAt.IsZero() && time.Since(s.jwks.fetchedAt) < ttl
-	pub, ok := s.jwks.keys[kid]
+	age := time.Since(s.jwks.fetchedAt)
+	fresh := !s.jwks.fetchedAt.IsZero() && age < ttl
+	withinStaleWindow := !s.jwks.fetchedAt.IsZero() && age < maxStale
+	entry, ok := s.jwks.keys[kid]
 	canRefresh := time.Since(s.jwks.lastRefresh) >= 5*time.Second
 	s.jwks.mu.RUnlock()
 
 	if fresh && ok {
-		return pub, nil
+		return entry, nil
 	}
 	if !fresh || (!ok && canRefresh) {
 		if err := s.refreshJWKS(ctx, kid, ttl); err != nil {
-			if ok {
-				return pub, nil
+			if ok && withinStaleWindow {
+				log.Printf("jwks: refresh failed for kid=%s, using stale cached key (age=%s): %v", kid, age.Round(time.Second), err)
+				return entry, nil
 			}
-			return nil, err
+			return jwksEntry{}, err
 		}
 		s.jwks.mu.RLock()
-		pub, ok = s.jwks.keys[kid]
+		entry, ok = s.jwks.keys[kid]
 		s.jwks.mu.RUnlock()
 	}
 	if !ok {
-		return nil, serviceError(401, "unauthorized: unknown jwt key id")
+		return jwksEntry{}, serviceError(401, "unauthorized: unknown jwt key id")
 	}
-	return pub, nil
+	return entry, nil
 }
 
 func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration) error {
@@ -250,13 +266,23 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return serviceError(503, "unavailable: jwks response was invalid")
 	}
-	parsed := make(map[string]crypto.PublicKey, len(doc.Keys))
+	parsed := make(map[string]jwksEntry, len(doc.Keys))
+	duplicateKids := make(map[string]bool)
 	for _, k := range doc.Keys {
 		if k.Kid == "" || (k.Use != "" && k.Use != "sig") {
 			continue
 		}
+		if duplicateKids[k.Kid] {
+			continue
+		}
+		if _, exists := parsed[k.Kid]; exists {
+			delete(parsed, k.Kid)
+			duplicateKids[k.Kid] = true
+			log.Printf("jwks: ignoring duplicate kid=%s", k.Kid)
+			continue
+		}
 		if pub, err := parseJWK(k); err == nil {
-			parsed[k.Kid] = pub
+			parsed[k.Kid] = jwksEntry{pub: pub, alg: strings.TrimSpace(k.Alg)}
 		}
 	}
 	s.jwks.mu.Lock()
@@ -269,8 +295,12 @@ func (s *Service) refreshJWKS(ctx context.Context, kid string, ttl time.Duration
 }
 
 func parseJWK(k jwkKey) (crypto.PublicKey, error) {
+	alg := strings.TrimSpace(k.Alg)
 	switch k.Kty {
 	case "RSA":
+		if alg != "" && alg != "RS256" {
+			return nil, fmt.Errorf("unsupported rsa jwk alg")
+		}
 		nb, err := base64.RawURLEncoding.DecodeString(k.N)
 		if err != nil || len(nb) == 0 {
 			return nil, fmt.Errorf("invalid rsa modulus")
@@ -280,12 +310,19 @@ func parseJWK(k jwkKey) (crypto.PublicKey, error) {
 			return nil, fmt.Errorf("invalid rsa exponent")
 		}
 		n := new(big.Int).SetBytes(nb)
-		e := int(new(big.Int).SetBytes(eb).Int64())
-		if e <= 1 || n.BitLen() < 2048 {
+		eBig := new(big.Int).SetBytes(eb)
+		if !eBig.IsInt64() {
+			return nil, fmt.Errorf("invalid rsa exponent")
+		}
+		e := eBig.Int64()
+		if e <= 1 || e%2 == 0 || n.BitLen() < 2048 {
 			return nil, fmt.Errorf("unsafe rsa key")
 		}
-		return &rsa.PublicKey{N: n, E: e}, nil
+		return &rsa.PublicKey{N: n, E: int(e)}, nil
 	case "EC":
+		if alg != "" && alg != "ES256" {
+			return nil, fmt.Errorf("unsupported ec jwk alg")
+		}
 		if k.Crv != "P-256" {
 			return nil, fmt.Errorf("unsupported ec curve")
 		}
@@ -304,6 +341,9 @@ func parseJWK(k jwkKey) (crypto.PublicKey, error) {
 		}
 		return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
 	case "OKP":
+		if alg != "" && alg != "EdDSA" {
+			return nil, fmt.Errorf("unsupported okp jwk alg")
+		}
 		if k.Crv != "Ed25519" {
 			return nil, fmt.Errorf("unsupported okp curve")
 		}
