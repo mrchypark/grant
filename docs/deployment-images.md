@@ -41,11 +41,61 @@ GRANT_PARTITION_TOKEN=<32-byte-or-longer-partition-token>
 
 # 또는 여러 provider를 단일 voter에서 동시에 서빙 (위 두 변수와 동시 사용 불가)
 # GRANT_PARTITION_PROVIDERS_JSON='{"operable":"<tok1-32+>","compos":"<tok2-32+>","yeoul":"<tok3-32+>"}'
+
+# 권장: Kubernetes Secret 파일 마운트로 무중단 핫리로드 (위 변수들과 동시 사용 불가)
+# GRANT_PARTITION_PROVIDERS_FILE=/etc/grant/partition-tokens.json
 ```
 
+- `GRANT_PARTITION_PROVIDERS_FILE`을 사용하면 2초 주기로 파일 내용의 SHA-256 해시를 확인하므로, Kubernetes Secret의 `..data` 심볼릭 링크 교체(레이지 마운트)를 안정적으로 감지해 **voter 재시작 없이** provider 추가·토큰 회전을 반영합니다.
+- 잘못된 JSON이나 중복 토큰이 감지되면 경고 로그만 남기고 **이전 정상 설정을 그대로 유지**합니다.
 - `GET /partition`은 `Authorization: Bearer <token>`으로 보호되며 `since=<slot>&wait=<ms>` 롱폴링, `ETag/304`, `s2` 압축, `singleflight`를 지원합니다. 여러 provider를 등록할 경우 각 토큰은 서로 달라야 하며(`>= 32`바이트), 다른 provider의 `?partition=` 요청은 `403`으로 거부됩니다.
 - `POST /ops/partition/refresh` (`X-Grant-Master-Key`)로 등록된 전체 provider 투영을 재구축하거나, `?providerId=<id>`로 특정 provider만 재구축할 수 있습니다.
 - `grant-management` 플랫폼 provider는 파티션 피드 대상으로 지정할 수 없습니다.
+
+### Kubernetes Secret 마운트 및 핫리로드 (`GRANT_PARTITION_PROVIDERS_FILE`)
+
+voter를 재시작하지 않고 provider를 추가하거나 토큰을 회전하려면 `GRANT_PARTITION_PROVIDERS_FILE`로 Secret 파일을 마운트하는 방식을 권장합니다.
+
+#### 1) Secret 생성
+`partition-tokens.json` 키에 provider별 고유 토큰(32바이트 이상)을 JSON 맵으로 넣습니다.
+
+```sh
+kubectl -n operable create secret generic grant-partition-tokens \
+  --from-literal=partition-tokens.json='{
+    "operable": "<tok1-32bytes-or-more>",
+    "compos": "<tok2-32bytes-or-more>",
+    "yeoul": "<tok3-32bytes-or-more>"
+  }'
+```
+
+#### 2) 디렉터리 마운트 (중요: `subPath` 사용 금지)
+
+```yaml
+env:
+  - name: GRANT_PARTITION_PROVIDERS_FILE
+    value: /etc/grant/partition-tokens.json
+volumeMounts:
+  - name: partition-tokens
+    mountPath: /etc/grant
+    readOnly: true
+volumes:
+  - name: partition-tokens
+    secret:
+      secretName: grant-partition-tokens
+```
+
+> **주의:** `volumeMounts.subPath`를 사용하면 Kubernetes kubelet이 Secret 변경분을 컨테이너에 반영하지 않습니다. 반드시 위처럼 **디렉터리 전체(`/etc/grant`)를 마운트**해야 합니다.
+
+#### 3) 핫리로드 동작 방식
+- voter는 **2초 주기**로 `GRANT_PARTITION_PROVIDERS_FILE` 파일 내용의 **SHA-256 해시**를 확인합니다.
+- Kubernetes가 Secret 업데이트를 볼륨의 `..data` 심볼릭 링크로 원자 교체(lazy mount)하면 해시 변화로 즉시 감지합니다.
+- 검증(비어 있지 않음, `grant-management` 제외, 토큰 32바이트 이상, 토큰 중복 없음)을 통과하면 `atomic.Pointer`로 활성 토큰 맵을 **무중단 교체**하고, 새로 추가된 provider는 `RefreshProviderAuthzProjection`으로 초기 투영을 자동 시딩합니다.
+- 파일 읽기 실패·잘못된 JSON·검증 오류가 발생하면 경고 로그만 남기고 **이전 정상 설정을 그대로 유지**합니다.
+
+#### 4) provider 추가 / 토큰 회전 절차
+- **provider 추가**: Secret의 `partition-tokens.json`에 새 provider와 고유 토큰을 추가합니다. voter 재시작 없이 수십 초(kubelet 동기화 지연 + 최대 2초) 안에 반영되며, 새 `partition-learner`를 해당 토큰으로 띄우면 됩니다.
+- **토큰 회전**: Secret의 해당 provider 토큰을 새 값으로 갱신하고, 해당 `partition-learner`의 Secret도 갱신해 learner만 재시작합니다. (무중단이 필요하면 voter에서 먼저 반영된 뒤 learner를 롤링 재시작합니다.)
+- **반영 확인**: voter 로그의 `partition providers file reloaded` 메시지와 `POST /ops/partition/refresh?providerId=<id>` 응답으로 확인합니다.
 
 ## 3. Replica Learner (`grant-learner:<ver>`, `-s3`, `-gcs`, `-az`)
 

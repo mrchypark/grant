@@ -514,21 +514,61 @@ func (s *Store) buildPartitionSource(providerID string) (partition.Scope, partit
 // projections over a single /partition FeedHandler endpoint, strictly isolating
 // each provider with its own distinct bearer token (>= 32 bytes).
 func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler, error) {
+	reg, err := s.NewPartitionTokenRegistry(providers)
+	if err != nil {
+		return nil, err
+	}
+	return reg.Handler(), nil
+}
+
+type partitionEntry struct {
+	providerID   string
+	token        string
+	expectedAuth []byte
+	scope        partition.Scope
+	source       partition.Source
+}
+
+// PartitionTokenRegistry holds a live, atomically swappable map of provider
+// partition bearer tokens backed by a single Rhiza FeedStore/FeedHandler.
+type PartitionTokenRegistry struct {
+	store   *Store
+	fs      *partition.FeedStore
+	entries atomic.Pointer[[]partitionEntry]
+}
+
+// NewPartitionTokenRegistry creates a PartitionTokenRegistry initialized with
+// initial provider tokens.
+func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*PartitionTokenRegistry, error) {
 	if s == nil {
 		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}
+	s.feedMu.Lock()
+	if s.feedStore == nil {
+		s.feedStore = partition.NewFeedStore(partition.FeedConfig{})
+	}
+	if s.feedScopes == nil {
+		s.feedScopes = make(map[string]partition.Scope)
+	}
+	fs := s.feedStore
+	s.feedMu.Unlock()
+
+	reg := &PartitionTokenRegistry{store: s, fs: fs}
+	if _, err := reg.Update(initial); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// Update atomically replaces the active provider token mapping, returning the
+// IDs of any newly added providers. Existing entries remain active if Update
+// returns an error.
+func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, error) {
 	if len(providers) == 0 {
 		return nil, fmt.Errorf("at least one provider is required for partition handler")
 	}
-	type entry struct {
-		providerID   string
-		token        string
-		expectedAuth []byte
-		scope        partition.Scope
-		source       partition.Source
-	}
 	seenTokens := make(map[string]string, len(providers))
-	entries := make([]entry, 0, len(providers))
+	next := make([]partitionEntry, 0, len(providers))
 	for providerID, token := range providers {
 		if providerID == "" {
 			return nil, fmt.Errorf("provider ID is required for partition handler")
@@ -543,11 +583,11 @@ func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler
 			return nil, fmt.Errorf("partition read tokens must be distinct (%q and %q share a token)", prev, providerID)
 		}
 		seenTokens[token] = providerID
-		scope, source, err := s.buildPartitionSource(providerID)
+		scope, source, err := r.store.buildPartitionSource(providerID)
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, entry{
+		next = append(next, partitionEntry{
 			providerID:   providerID,
 			token:        token,
 			expectedAuth: []byte("Bearer " + token),
@@ -556,24 +596,76 @@ func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler
 		})
 	}
 
-	s.feedMu.Lock()
-	if s.feedStore == nil {
-		s.feedStore = partition.NewFeedStore(partition.FeedConfig{})
+	prevPtr := r.entries.Load()
+	prevSet := make(map[string]struct{})
+	if prevPtr != nil {
+		for _, e := range *prevPtr {
+			prevSet[e.providerID] = struct{}{}
+		}
 	}
-	if s.feedScopes == nil {
-		s.feedScopes = make(map[string]partition.Scope)
+	var added []string
+	nextSet := make(map[string]struct{}, len(next))
+	for _, e := range next {
+		nextSet[e.providerID] = struct{}{}
+		if _, ok := prevSet[e.providerID]; !ok {
+			added = append(added, e.providerID)
+		}
 	}
-	for _, e := range entries {
-		s.feedScopes[e.providerID] = e.scope
-	}
-	fs := s.feedStore
-	s.feedMu.Unlock()
 
-	resolver := func(r *http.Request) (partition.ResolvedSource, error) {
-		authVals := r.Header.Values("Authorization")
+	r.store.feedMu.Lock()
+	for _, e := range next {
+		r.store.feedScopes[e.providerID] = e.scope
+	}
+	for id := range prevSet {
+		if _, stillPresent := nextSet[id]; !stillPresent {
+			delete(r.store.feedScopes, id)
+		}
+	}
+	r.store.feedMu.Unlock()
+
+	r.entries.Store(&next)
+	return added, nil
+}
+
+// Providers returns the currently registered provider IDs.
+func (r *PartitionTokenRegistry) Providers() []string {
+	ptr := r.entries.Load()
+	if ptr == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(*ptr))
+	for _, e := range *ptr {
+		ids = append(ids, e.providerID)
+	}
+	return ids
+}
+
+// Has reports whether providerID is currently registered.
+func (r *PartitionTokenRegistry) Has(providerID string) bool {
+	ptr := r.entries.Load()
+	if ptr == nil {
+		return false
+	}
+	for _, e := range *ptr {
+		if e.providerID == providerID {
+			return true
+		}
+	}
+	return false
+}
+
+// Handler returns the HTTP FeedHandler backed by this live registry.
+func (r *PartitionTokenRegistry) Handler() http.Handler {
+	resolver := func(req *http.Request) (partition.ResolvedSource, error) {
+		authVals := req.Header.Values("Authorization")
 		if len(authVals) != 1 {
 			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
 		}
+		ptr := r.entries.Load()
+		if ptr == nil {
+			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
+		}
+		entries := *ptr
 		got := []byte(authVals[0])
 		matchedIdx := -1
 		for i := range entries {
@@ -585,7 +677,7 @@ func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler
 			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
 		}
 		m := entries[matchedIdx]
-		if reqPart := r.URL.Query().Get("partition"); reqPart != "" && reqPart != m.providerID {
+		if reqPart := req.URL.Query().Get("partition"); reqPart != "" && reqPart != m.providerID {
 			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusForbidden}
 		}
 		return partition.ResolvedSource{
@@ -594,5 +686,5 @@ func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler
 			Key:    m.token,
 		}, nil
 	}
-	return partition.FeedHandler(resolver, fs), nil
+	return partition.FeedHandler(resolver, r.fs)
 }
