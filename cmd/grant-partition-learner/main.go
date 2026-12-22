@@ -221,10 +221,14 @@ func run(ctx context.Context) error {
 	if err != nil || eu.Host == "" || eu.User != nil || eu.RawQuery != "" || eu.Fragment != "" || (eu.Scheme != "http" && eu.Scheme != "https") {
 		return fmt.Errorf("invalid GRANT_PARTITION_ENDPOINT")
 	}
+	allowInsecureHTTP := strings.TrimSpace(os.Getenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP")) == "true"
 	if eu.Scheme == "http" {
 		host := eu.Hostname()
 		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			return fmt.Errorf("GRANT_PARTITION_ENDPOINT must use https for non-loopback hosts")
+			if !allowInsecureHTTP {
+				return fmt.Errorf("GRANT_PARTITION_ENDPOINT must use https for non-loopback hosts (set GRANT_PARTITION_ALLOW_INSECURE_HTTP=true to allow plain http)")
+			}
+			slog.Warn("using plain HTTP for non-loopback GRANT_PARTITION_ENDPOINT", "endpoint", endpoint)
 		}
 	}
 	token := os.Getenv("GRANT_PARTITION_TOKEN")
@@ -236,7 +240,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("GRANT_PARTITION_TOKEN must differ from GRANT_APP_AUTH_KEY")
 	}
 	pepClientID := strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID"))
-	maxStaleness, err := parseDurationEnv("GRANT_PARTITION_MAX_STALENESS", 30*time.Second, false)
+	maxStaleness, err := parseDurationEnv("GRANT_PARTITION_MAX_STALENESS", 45*time.Second, false)
 	if err != nil {
 		return err
 	}
@@ -244,7 +248,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	longPollWait, err := parseDurationEnv("GRANT_PARTITION_LONG_POLL_WAIT", 5*time.Second, true)
+	longPollWait, err := parseDurationEnv("GRANT_PARTITION_LONG_POLL_WAIT", 15*time.Second, true)
 	if err != nil {
 		return err
 	}

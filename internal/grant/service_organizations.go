@@ -44,7 +44,7 @@ func (s *Service) DeactivateOrganization(ctx context.Context, user, org, target 
 	if err != nil {
 		return Organization{}, err
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, target)
 	return serviceRow[Organization](ctx, s, ReadStrong, "SELECT * FROM organizations WHERE id=?", target)
 }
 func (s *Service) ReactivateOrganization(ctx context.Context, user, org, target string) (Organization, error) {
@@ -65,6 +65,6 @@ func (s *Service) ReactivateOrganization(ctx context.Context, user, org, target 
 	if err != nil {
 		return Organization{}, err
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, target)
 	return serviceRow[Organization](ctx, s, ReadStrong, "SELECT * FROM organizations WHERE id=?", target)
 }

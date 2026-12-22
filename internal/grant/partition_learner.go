@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -133,6 +135,9 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 			return false
 		}
 		if vf != "" {
+			if !strings.HasSuffix(vf, "Z") {
+				return false
+			}
 			if t, err := time.Parse(time.RFC3339Nano, vf); err != nil || now.Before(t) {
 				return false
 			}
@@ -144,6 +149,9 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 			return false
 		}
 		if vu != "" {
+			if !strings.HasSuffix(vu, "Z") {
+				return false
+			}
 			if t, err := time.Parse(time.RFC3339Nano, vu); err != nil || now.After(t) {
 				return false
 			}
@@ -155,34 +163,55 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 // RunRefresh periodically refreshes the projection until ctx is canceled.
 // When using RemoteFeedSource (long-poll), each Sync blocks up to LongPollWait
 // and wakes up immediately when the voter calls NotifyHint.
+// Failures use bounded exponential backoff with jitter to avoid thundering herds.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
 		interval = 2 * time.Second
+	}
+	maxBackoff := interval * 4
+	if maxBackoff < 30*time.Second {
+		maxBackoff = 30 * time.Second
 	}
 	perSyncTimeout := 10 * time.Second
 	if p.longPollWait > 0 {
 		perSyncTimeout = p.longPollWait + 10*time.Second
 	}
+	consecutiveFailures := 0
 	for {
 		start := time.Now()
 		sctx, cancel := context.WithTimeout(ctx, perSyncTimeout)
 		err := p.Sync(sctx)
 		cancel()
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
-		}
 		delay := interval
-		// When using RemoteFeedSource long-poll, avoid sleeping a full interval
-		// after a healthy wakeup, while keeping a small floor to prevent tight loops
-		// if an intermediary strips wait=.
-		if p.longPollWait > 0 && err == nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
 			}
-			if time.Since(start) >= 50*time.Millisecond {
-				continue
+			consecutiveFailures++
+			backoff := interval
+			for i := 1; i < consecutiveFailures && backoff < maxBackoff; i++ {
+				backoff *= 2
 			}
-			delay = 50 * time.Millisecond
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			// Apply ±25% jitter.
+			jitter := time.Duration(float64(backoff) * (0.75 + 0.5*rand.Float64()))
+			delay = jitter
+		} else {
+			consecutiveFailures = 0
+			// When using RemoteFeedSource long-poll, avoid sleeping a full interval
+			// after a healthy wakeup, while keeping a small floor to prevent tight loops
+			// if an intermediary strips wait=.
+			if p.longPollWait > 0 {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if time.Since(start) >= 50*time.Millisecond {
+					continue
+				}
+				delay = 50 * time.Millisecond
+			}
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -225,32 +254,67 @@ type ProjectionCheckRequest struct {
 	Consistency    string `json:"consistency,omitempty"`
 }
 
-// CheckProjectionPermission evaluates whether the requested exact tuple is
-// allowed using a single atomic query against this learner's in-memory
-// provider_authz_projection rows.
+// CheckProjectionPermission evaluates whether the requested tuple is allowed
+// using a single atomic query against this learner's provider_authz_projection,
+// enforcing provider_status, org_status, and (for user subjects) org_membership
+// and group_membership grants consistently with PartitionPDP.
 func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
 	consistency := req.Consistency
 	if consistency == "" {
 		consistency = "local"
 	}
 	res, err := p.Query(ctx, consistency,
-		`SELECT valid_from, valid_until FROM provider_authz_projection
-		 WHERE entry_kind='role_grant'
-		   AND partition_id=?
-		   AND organization_id=?
-		   AND subject_type=?
-		   AND subject_id=?
-		   AND action_id=?
-		   AND resource_type=?
-		   AND resource_id=?
-		   AND allow=1
+		`SELECT rb.valid_from, rb.valid_until FROM provider_authz_projection rb
+		 WHERE rb.entry_kind='role_grant'
+		   AND rb.partition_id=?
+		   AND rb.organization_id=?
+		   AND rb.action_id=?
+		   AND rb.resource_type=?
+		   AND rb.resource_id=?
+		   AND rb.allow=1
+		   AND (
+		     (rb.subject_type=? AND rb.subject_id=?) OR
+		     (?='user' AND rb.subject_type='organization' AND rb.subject_id=?) OR
+		     (?='user' AND rb.subject_type='group' AND EXISTS (
+		       SELECT 1 FROM provider_authz_projection gm
+		       WHERE gm.entry_kind='group_membership'
+		         AND gm.partition_id=?
+		         AND gm.organization_id=?
+		         AND gm.subject_type=rb.subject_id
+		         AND gm.subject_id=?
+		         AND gm.allow=1
+		     ))
+		   )
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
 		     WHERE ps.entry_kind='provider_status'
 		       AND ps.partition_id=?
 		       AND ps.allow=1
+		   )
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection o
+		     WHERE o.entry_kind='org_status'
+		       AND o.partition_id=?
+		       AND o.organization_id=?
+		       AND o.allow=1
+		   )
+		   AND (
+		     ?<>'user' OR EXISTS (
+		       SELECT 1 FROM provider_authz_projection om
+		       WHERE om.entry_kind='org_membership'
+		         AND om.partition_id=?
+		         AND om.organization_id=?
+		         AND om.subject_id=?
+		         AND om.allow=1
+		     )
 		   )`,
-		p.providerID, req.OrganizationID, req.SubjectType, req.SubjectID, req.ActionID, req.ResourceType, req.ResourceID, p.providerID)
+		p.providerID, req.OrganizationID, req.ActionID, req.ResourceType, req.ResourceID,
+		req.SubjectType, req.SubjectID,
+		req.SubjectType, req.OrganizationID,
+		req.SubjectType, p.providerID, req.OrganizationID, req.SubjectID,
+		p.providerID,
+		p.providerID, req.OrganizationID,
+		req.SubjectType, p.providerID, req.OrganizationID, req.SubjectID)
 	if err != nil {
 		return false, 0, err
 	}
@@ -385,22 +449,15 @@ func (s *Store) notifyFeedHint(providerID string, slot uint64) {
 }
 
 // PartitionHandler exposes one provider's CQRS authorization projection from
-// a local Rhiza voter (Operator-managed via ManagedSource, or embedded via a
-// linearizable QueryRaw snapshot source) using Rhiza's pkg/partition
-// FeedHandler (singleflight, ETag/304, s2 compression, delta, and long-poll).
+// a local Rhiza voter using Rhiza's pkg/partitionclient FeedHandler.
 func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error) {
-	if s == nil {
-		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
-	}
-	if len(token) < 32 {
-		return nil, fmt.Errorf("partition read token must be at least 32 bytes")
-	}
 	if providerID == "" {
 		return nil, fmt.Errorf("provider ID is required for partition handler")
 	}
-	if providerID == "grant-management" {
-		return nil, fmt.Errorf("partition handler does not support grant-management platform provider")
-	}
+	return s.MultiPartitionHandler(map[string]string{providerID: token})
+}
+
+func (s *Store) buildPartitionSource(providerID string) (partition.Scope, partition.Source, error) {
 	var (
 		source   partition.Source
 		sourceID string
@@ -409,11 +466,11 @@ func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error)
 	if s.managed != nil {
 		sourceID, err = s.managed.Host().PartitionSourceID()
 		if err != nil {
-			return nil, fmt.Errorf("read managed partition source ID: %w", err)
+			return partition.Scope{}, nil, fmt.Errorf("read managed partition source ID: %w", err)
 		}
 		source, err = managedPartitionSource(s.managed.Host(), providerID, AuthzProjectionTable)
 		if err != nil {
-			return nil, fmt.Errorf("create managed partition source: %w", err)
+			return partition.Scope{}, nil, fmt.Errorf("create managed partition source: %w", err)
 		}
 	} else if s.db != nil {
 		clusterID := s.cfg.Database.ClusterID
@@ -444,14 +501,61 @@ func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error)
 			}, nil
 		}
 	} else {
-		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
+		return partition.Scope{}, nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}
-
-	scope := partition.Scope{
+	return partition.Scope{
 		SourceID:  sourceID,
 		Table:     AuthzProjectionTable,
 		Partition: providerID,
+	}, source, nil
+}
+
+// MultiPartitionHandler exposes multiple providers' CQRS authorization
+// projections over a single /partition FeedHandler endpoint, strictly isolating
+// each provider with its own distinct bearer token (>= 32 bytes).
+func (s *Store) MultiPartitionHandler(providers map[string]string) (http.Handler, error) {
+	if s == nil {
+		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}
+	if len(providers) == 0 {
+		return nil, fmt.Errorf("at least one provider is required for partition handler")
+	}
+	type entry struct {
+		providerID   string
+		token        string
+		expectedAuth []byte
+		scope        partition.Scope
+		source       partition.Source
+	}
+	seenTokens := make(map[string]string, len(providers))
+	entries := make([]entry, 0, len(providers))
+	for providerID, token := range providers {
+		if providerID == "" {
+			return nil, fmt.Errorf("provider ID is required for partition handler")
+		}
+		if providerID == "grant-management" {
+			return nil, fmt.Errorf("partition handler does not support grant-management platform provider")
+		}
+		if len(token) < 32 {
+			return nil, fmt.Errorf("partition read token for provider %q must be at least 32 bytes", providerID)
+		}
+		if prev, dup := seenTokens[token]; dup {
+			return nil, fmt.Errorf("partition read tokens must be distinct (%q and %q share a token)", prev, providerID)
+		}
+		seenTokens[token] = providerID
+		scope, source, err := s.buildPartitionSource(providerID)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry{
+			providerID:   providerID,
+			token:        token,
+			expectedAuth: []byte("Bearer " + token),
+			scope:        scope,
+			source:       source,
+		})
+	}
+
 	s.feedMu.Lock()
 	if s.feedStore == nil {
 		s.feedStore = partition.NewFeedStore(partition.FeedConfig{})
@@ -459,20 +563,35 @@ func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error)
 	if s.feedScopes == nil {
 		s.feedScopes = make(map[string]partition.Scope)
 	}
-	s.feedScopes[providerID] = scope
+	for _, e := range entries {
+		s.feedScopes[e.providerID] = e.scope
+	}
 	fs := s.feedStore
 	s.feedMu.Unlock()
 
-	expectedAuth := []byte("Bearer " + token)
 	resolver := func(r *http.Request) (partition.ResolvedSource, error) {
-		if len(r.Header.Values("Authorization")) != 1 ||
-			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expectedAuth) != 1 {
+		authVals := r.Header.Values("Authorization")
+		if len(authVals) != 1 {
 			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
 		}
+		got := []byte(authVals[0])
+		matchedIdx := -1
+		for i := range entries {
+			if subtle.ConstantTimeCompare(got, entries[i].expectedAuth) == 1 {
+				matchedIdx = i
+			}
+		}
+		if matchedIdx < 0 {
+			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusUnauthorized}
+		}
+		m := entries[matchedIdx]
+		if reqPart := r.URL.Query().Get("partition"); reqPart != "" && reqPart != m.providerID {
+			return partition.ResolvedSource{}, &partition.HTTPError{Code: http.StatusForbidden}
+		}
 		return partition.ResolvedSource{
-			Scope:  scope,
-			Source: source,
-			Key:    token,
+			Scope:  m.scope,
+			Source: m.source,
+			Key:    m.token,
 		}, nil
 	}
 	return partition.FeedHandler(resolver, fs), nil

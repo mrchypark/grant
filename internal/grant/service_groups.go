@@ -89,7 +89,7 @@ func (s *Service) DeleteGroupAuthorized(ctx context.Context, user, org, id strin
 	if err := lifecycleError(s.store.Transaction(ctx, []Statement{lifecycleActorGuard(user, org, "organization.group.manage"), assertion("SELECT 1 FROM groups WHERE id=? AND organization_id=?", id, org), assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM role_bindings WHERE subject_type='group' AND subject_id=?)", id), {SQL: "DELETE FROM group_memberships WHERE group_id=?", Args: []any{id}}, {SQL: "DELETE FROM groups WHERE id=? AND organization_id=?", Args: []any{id, org}, ExpectedRowsAffected: requireOne()}})); err != nil {
 		return err
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, org)
 	return nil
 }
 func (s *Service) ListGroupMembersAuthorized(ctx context.Context, user, org, id string, c ReadConsistency) ([]GroupMember, error) {
@@ -118,7 +118,7 @@ func (s *Service) AddGroupMemberAuthorized(ctx context.Context, user, org, id, t
 	if err != nil {
 		return GroupMember{}, lifecycleError(err)
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, org)
 	return GroupMember{GroupID: id, OrganizationMembershipID: membership, UserID: target}, nil
 }
 func (s *Service) RemoveGroupMemberAuthorized(ctx context.Context, user, org, id, target string) error {
@@ -128,7 +128,7 @@ func (s *Service) RemoveGroupMemberAuthorized(ctx context.Context, user, org, id
 	if err := lifecycleError(s.store.Transaction(ctx, []Statement{lifecycleActorGuard(user, org, "organization.group.manage"), assertion("SELECT 1 FROM groups WHERE id=? AND organization_id=?", id, org), {SQL: "DELETE FROM group_memberships WHERE group_id=? AND organization_membership_id IN(SELECT id FROM organization_memberships WHERE organization_id=? AND user_id=?)", Args: []any{id, org, target}}})); err != nil {
 		return err
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, org)
 	return nil
 }
 func (s *Service) EnrollOrganizationMemberAuthorized(ctx context.Context, user, org, target string) (OrganizationMembership, error) {
@@ -141,7 +141,7 @@ func (s *Service) EnrollOrganizationMemberAuthorized(ctx context.Context, user, 
 	}
 	m, err := s.store.EnrollActiveMember(ctx, org, target)
 	if err == nil {
-		s.notifyAllPartitionsRefresh(ctx)
+		s.notifyOrgPartitionsRefresh(ctx, org)
 	}
 	return m, err
 }

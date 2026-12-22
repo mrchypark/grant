@@ -29,7 +29,7 @@ func (s *Service) BootstrapOwner(ctx context.Context, token, org string) (Authen
 	}
 	v, err := s.store.BootstrapOwnerAtomic(ctx, cmd)
 	if err == nil {
-		s.notifyAllPartitionsRefresh(ctx)
+		s.notifyOrgPartitionsRefresh(ctx, org)
 	}
 	return AuthenticatedPrincipal{UserID: v.UserID, OrganizationID: v.OrganizationID}, err
 }

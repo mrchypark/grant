@@ -123,7 +123,7 @@ func (s *Service) ChangeOrganizationOwnerAuthorized(ctx context.Context, user, o
 		}
 		return OrganizationOwnerSnapshot{}, lifecycleError(err)
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, org)
 	return s.organizationOwnerSnapshot(ctx, org)
 }
 
@@ -199,7 +199,7 @@ func (s *Service) TransferOrganizationOwnerAuthorized(ctx context.Context, user,
 		}
 		return OrganizationOwnerTransferSnapshot{}, lifecycleError(err)
 	}
-	s.notifyAllPartitionsRefresh(ctx)
+	s.notifyOrgPartitionsRefresh(ctx, org)
 	updated, err := s.organizationOwnerSnapshot(ctx, org)
 	if err != nil {
 		return OrganizationOwnerTransferSnapshot{}, err

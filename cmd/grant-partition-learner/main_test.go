@@ -292,6 +292,8 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 			Columns:   cols,
 			Rows: [][]any{
 				{provider, "provider:" + provider, "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"Files"}`},
+				{provider, "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
+				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", "", "", "", int64(1), nil, nil, nil},
 				{provider, "grant:direct", "role_grant", "org-1", "user", "u1", "files.read", "file", "f1", int64(1), nil, nil, nil},
 			},
 		}, nil
@@ -381,6 +383,7 @@ func TestRunEntrypointValidationRejectsBadConfig(t *testing.T) {
 		t.Setenv("GRANT_PARTITION_MAX_STALENESS", "30s")
 		t.Setenv("GRANT_PARTITION_REFRESH_INTERVAL", "2s")
 		t.Setenv("GRANT_PARTITION_LONG_POLL_WAIT", "5s")
+		t.Setenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP", "")
 	}
 	cases := []struct {
 		name string
@@ -390,6 +393,7 @@ func TestRunEntrypointValidationRejectsBadConfig(t *testing.T) {
 		{"empty provider", map[string]string{"GRANT_PARTITION_PROVIDER": ""}, "GRANT_PARTITION_PROVIDER is required"},
 		{"grant-management rejected", map[string]string{"GRANT_PARTITION_PROVIDER": "grant-management"}, "does not support grant-management"},
 		{"non-loopback http rejected", map[string]string{"GRANT_PARTITION_ENDPOINT": "http://remote.example.com/partition"}, "must use https for non-loopback"},
+		{"non-loopback http allowed with opt-in", map[string]string{"GRANT_PARTITION_ENDPOINT": "http://grant-voter.internal:8080/partition", "GRANT_PARTITION_ALLOW_INSECURE_HTTP": "true", "GRANT_PARTITION_TOKEN": "short"}, "at least 32 bytes"},
 		{"short token rejected", map[string]string{"GRANT_PARTITION_TOKEN": "short"}, "at least 32 bytes"},
 		{"token equals app auth key", map[string]string{"GRANT_APP_AUTH_KEY": "0123456789abcdef0123456789abcdef"}, "must differ from GRANT_APP_AUTH_KEY"},
 		{"refresh >= maxStaleness", map[string]string{"GRANT_PARTITION_REFRESH_INTERVAL": "30s", "GRANT_PARTITION_MAX_STALENESS": "30s"}, "less than GRANT_PARTITION_MAX_STALENESS"},

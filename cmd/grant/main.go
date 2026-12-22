@@ -120,7 +120,7 @@ func run() (result error) {
 			return fmt.Errorf("initialize Grant catalog: %w", e)
 		}
 	}
-	apiHandler, err := mountVoterPartitionRoutes(api.New(service, false), store, cfg.Security.MasterKey)
+	apiHandler, err := mountVoterPartitionRoutes(ctx, api.New(service, false), store, cfg.Security.MasterKey)
 	if err != nil {
 		return err
 	}

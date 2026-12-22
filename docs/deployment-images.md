@@ -35,13 +35,16 @@ GRANT_JWT_ISSUER=https://idp.example.com
 GRANT_JWT_AUDIENCE=grant
 GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID=pep-items
 
-# /partition 피드 활성화 (provider 1개, 토큰 32바이트 이상)
+# /partition 피드 활성화 (단일 provider, 토큰 32바이트 이상)
 GRANT_PARTITION_PROVIDER=items
 GRANT_PARTITION_TOKEN=<32-byte-or-longer-partition-token>
+
+# 또는 여러 provider를 단일 voter에서 동시에 서빙 (위 두 변수와 동시 사용 불가)
+# GRANT_PARTITION_PROVIDERS_JSON='{"operable":"<tok1-32+>","compos":"<tok2-32+>","yeoul":"<tok3-32+>"}'
 ```
 
-- `GET /partition`은 `Authorization: Bearer <GRANT_PARTITION_TOKEN>`으로 보호되며 `since=<slot>&wait=<ms>` 롱폴링, `ETag/304`, `s2` 압축, `singleflight`를 지원합니다.
-- `POST /ops/partition/refresh` (`X-Grant-Master-Key`)로 해당 provider의 투영을 수동 재구축할 수 있습니다.
+- `GET /partition`은 `Authorization: Bearer <token>`으로 보호되며 `since=<slot>&wait=<ms>` 롱폴링, `ETag/304`, `s2` 압축, `singleflight`를 지원합니다. 여러 provider를 등록할 경우 각 토큰은 서로 달라야 하며(`>= 32`바이트), 다른 provider의 `?partition=` 요청은 `403`으로 거부됩니다.
+- `POST /ops/partition/refresh` (`X-Grant-Master-Key`)로 등록된 전체 provider 투영을 재구축하거나, `?providerId=<id>`로 특정 provider만 재구축할 수 있습니다.
 - `grant-management` 플랫폼 provider는 파티션 피드 대상으로 지정할 수 없습니다.
 
 ## 3. Replica Learner (`grant-learner:<ver>`, `-s3`, `-gcs`, `-az`)
@@ -66,15 +69,17 @@ GRANT_PDP_GRPC_TLS_KEY_FILE=/etc/grant/tls.key
 GRANT_BIND_ADDR=127.0.0.1:8080
 GRANT_PDP_GRPC_LISTEN_ADDR=127.0.0.1:9090
 
-# Voter /partition 피드 연결 (비-루프백은 https:// 필수)
+# Voter /partition 피드 연결 (기본은 비-루프백 https:// 필수)
 GRANT_PARTITION_ENDPOINT=https://grant-voter.internal:8080/partition
+# 클러스터 내부 평문 http://를 명시적으로 허용할 때만 설정 (기본 false)
+# GRANT_PARTITION_ALLOW_INSECURE_HTTP=true
 GRANT_PARTITION_PROVIDER=items
 GRANT_PARTITION_TOKEN=<32-byte-or-longer-partition-token>
 
 # 동기화 및 신선도 가드 (refresh + longPollWait < maxStaleness)
-GRANT_PARTITION_REFRESH_INTERVAL=5s
-GRANT_PARTITION_LONG_POLL_WAIT=3s
-GRANT_PARTITION_MAX_STALENESS=30s
+GRANT_PARTITION_REFRESH_INTERVAL=2s
+GRANT_PARTITION_LONG_POLL_WAIT=15s
+GRANT_PARTITION_MAX_STALENESS=45s
 
 # 선택: 파일 기반 SQLite 뷰 DB 경로 (비우면 :memory:)
 GRANT_PARTITION_DATA_DIR=/var/lib/grant/partition-view

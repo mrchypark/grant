@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -8,6 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
 )
@@ -21,19 +25,60 @@ func secureKeyEqual(got, want string) bool {
 	return subtle.ConstantTimeCompare(g[:], w[:]) == 1
 }
 
-func mountVoterPartitionRoutes(base http.Handler, store *grant.Store, masterKey string) (http.Handler, error) {
-	providerID := os.Getenv("GRANT_PARTITION_PROVIDER")
+func loadPartitionProvidersFromEnv() (map[string]string, error) {
+	multiRaw := strings.TrimSpace(os.Getenv("GRANT_PARTITION_PROVIDERS_JSON"))
+	providerID := strings.TrimSpace(os.Getenv("GRANT_PARTITION_PROVIDER"))
 	token := os.Getenv("GRANT_PARTITION_TOKEN")
+	if multiRaw != "" {
+		if providerID != "" || token != "" {
+			return nil, fmt.Errorf("GRANT_PARTITION_PROVIDERS_JSON cannot be combined with GRANT_PARTITION_PROVIDER or GRANT_PARTITION_TOKEN")
+		}
+		var providers map[string]string
+		if err := json.Unmarshal([]byte(multiRaw), &providers); err != nil {
+			return nil, fmt.Errorf("invalid GRANT_PARTITION_PROVIDERS_JSON: %w", err)
+		}
+		if len(providers) == 0 {
+			return nil, fmt.Errorf("GRANT_PARTITION_PROVIDERS_JSON must contain at least one provider")
+		}
+		return providers, nil
+	}
 	if providerID == "" && token == "" {
-		return base, nil
+		return nil, nil
 	}
 	if providerID == "" || token == "" {
 		return nil, fmt.Errorf("both GRANT_PARTITION_PROVIDER and GRANT_PARTITION_TOKEN are required when either is set")
 	}
-	partHandler, err := store.PartitionHandler(providerID, token)
+	return map[string]string{providerID: token}, nil
+}
+
+func mountVoterPartitionRoutes(ctx context.Context, base http.Handler, store *grant.Store, masterKey string) (http.Handler, error) {
+	providers, err := loadPartitionProvidersFromEnv()
 	if err != nil {
-		return nil, fmt.Errorf("mount partition handler for provider %q: %w", providerID, err)
+		return nil, err
 	}
+	if len(providers) == 0 {
+		return base, nil
+	}
+	partHandler, err := store.MultiPartitionHandler(providers)
+	if err != nil {
+		return nil, fmt.Errorf("mount partition handler: %w", err)
+	}
+	providerIDs := make([]string, 0, len(providers))
+	for id := range providers {
+		providerIDs = append(providerIDs, id)
+	}
+	sort.Strings(providerIDs)
+
+	// Seed projections on voter boot so restarting after a crash or restore
+	// never leaves /partition permanently stale until the next mutation.
+	for _, id := range providerIDs {
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if _, err := store.RefreshProviderAuthzProjection(rctx, id); err != nil {
+			slog.Warn("initial partition projection refresh skipped; run POST /ops/partition/refresh after provisioning", "provider", id, "error", err)
+		}
+		cancel()
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/partition" {
 			partHandler.ServeHTTP(w, r)
@@ -48,15 +93,33 @@ func mountVoterPartitionRoutes(base http.Handler, store *grant.Store, masterKey 
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			count, err := store.RefreshProviderAuthzProjection(r.Context(), providerID)
-			if err != nil {
-				slog.Warn("partition projection refresh failed", "provider", providerID, "error", err)
-				http.Error(w, "projection refresh failed", http.StatusInternalServerError)
-				return
+			targets := providerIDs
+			if requested := strings.TrimSpace(r.URL.Query().Get("providerId")); requested != "" {
+				if _, ok := providers[requested]; !ok {
+					http.Error(w, "unknown partition provider", http.StatusNotFound)
+					return
+				}
+				targets = []string{requested}
+			}
+			total := 0
+			refreshed := make(map[string]int, len(targets))
+			for _, id := range targets {
+				count, err := store.RefreshProviderAuthzProjection(r.Context(), id)
+				if err != nil {
+					slog.Warn("partition projection refresh failed", "provider", id, "error", err)
+					http.Error(w, "projection refresh failed", http.StatusInternalServerError)
+					return
+				}
+				refreshed[id] = count
+				total += count
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
-			_ = json.NewEncoder(w).Encode(map[string]any{"providerId": providerID, "rows": count})
+			resp := map[string]any{"rows": total, "providers": refreshed}
+			if len(targets) == 1 {
+				resp["providerId"] = targets[0]
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 			return
 		}
 		base.ServeHTTP(w, r)

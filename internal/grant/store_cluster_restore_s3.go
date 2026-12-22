@@ -182,6 +182,9 @@ func (s *Store) activateClusterRestore(ctx context.Context, snap StoreSnapshot) 
 	if e = s.restoreCanonicalAtomic(ctx, snap, a.ClusterID); e != nil {
 		return e
 	}
+	if s.hasLocalDB() {
+		_, _ = s.RefreshAllActiveProviderAuthzProjections(ctx)
+	}
 	client, e := s.backupS3()
 	if e != nil {
 		return e
