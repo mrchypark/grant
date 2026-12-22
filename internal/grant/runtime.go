@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"github.com/mrchypark/rhiza"
 	"github.com/mrchypark/rhiza/pkg/managedruntime"
-	"github.com/mrchypark/rhiza/pkg/partition"
+	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -139,7 +139,7 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 	if cfg.Database.RuntimeMode == "remote" {
 		return s, nil
 	}
-	if cfg.Database.LocalNodeRole == "learner" || cfg.Database.RuntimeMode == "split" {
+	if cfg.Database.RuntimeMode == "replica" || cfg.Database.RuntimeMode == "split" {
 		r := cfg.Database.Replica
 		if r.ObjStoreProvider == "" {
 			r.ObjStoreProvider = c.ObjStoreProvider
@@ -456,6 +456,21 @@ func (s *Store) Health(ctx context.Context) HealthStatus {
 	localCtx, cancelLocal := context.WithTimeout(ctx, time.Second)
 	re := s.verifySchemaAt(localCtx, ReadLocal)
 	cancelLocal()
+	mode := s.cfg.Database.RuntimeMode
+	if mode == "" {
+		mode = "embedded"
+	}
+	cons := s.cfg.Database.DefaultReadConsistency
+	if cons == "" {
+		cons = ReadLocal
+	}
+	if mode == "replica" && len(s.cfg.Database.RemoteNodes) == 0 {
+		status := "ok"
+		if re != nil {
+			status = "down"
+		}
+		return HealthStatus{Status: status, ReadReady: re == nil, WriteReady: false, RuntimeMode: mode, DefaultReadConsistency: cons}
+	}
 	strongCtx, cancelStrong := context.WithTimeout(ctx, time.Second)
 	we := s.verifySchemaAt(strongCtx, ReadStrong)
 	cancelStrong()
@@ -464,14 +479,6 @@ func (s *Store) Health(ctx context.Context) HealthStatus {
 		status = "down"
 	} else if re != nil || we != nil {
 		status = "degraded"
-	}
-	mode := s.cfg.Database.RuntimeMode
-	if mode == "" {
-		mode = "embedded"
-	}
-	cons := s.cfg.Database.DefaultReadConsistency
-	if cons == "" {
-		cons = ReadLocal
 	}
 	return HealthStatus{Status: status, ReadReady: re == nil, WriteReady: we == nil, RuntimeMode: mode, DefaultReadConsistency: cons}
 }

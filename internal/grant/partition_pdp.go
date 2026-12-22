@@ -51,12 +51,12 @@ func (p *PartitionPDP) checkFreshAndProvider(provider string) error {
 	return nil
 }
 
-func (p *PartitionPDP) activeUserPEP(ctx context.Context) (ProjectedPEPClient, error) {
-	pepID := strings.TrimSpace(p.cfg.PEPClientID)
+func activeUserPEP(ctx context.Context, learner *PartitionLearner, pepClientID string) (ProjectedPEPClient, error) {
+	pepID := strings.TrimSpace(pepClientID)
 	if pepID == "" {
 		return ProjectedPEPClient{}, serviceError(503, "unavailable: PEP client ID is not configured")
 	}
-	pep, _, err := p.learner.GetPEPClient(ctx, pepID)
+	pep, _, err := learner.GetPEPClient(ctx, pepID)
 	if err != nil {
 		return ProjectedPEPClient{}, serviceError(503, "unavailable: PEP client lookup failed")
 	}
@@ -64,12 +64,16 @@ func (p *PartitionPDP) activeUserPEP(ctx context.Context) (ProjectedPEPClient, e
 		return ProjectedPEPClient{}, serviceError(403, "forbidden: PEP client is not active")
 	}
 	if pep.AuthorizationMode != "user" {
-		return ProjectedPEPClient{}, serviceError(412, "precondition failed: partition PDP only supports user authorization mode")
+		return ProjectedPEPClient{}, serviceError(412, "precondition failed: partition learner only supports user authorization mode")
 	}
 	if pep.PolicyRevision <= 0 {
 		return ProjectedPEPClient{}, serviceError(503, "unavailable: invalid PEP policy revision")
 	}
 	return *pep, nil
+}
+
+func (p *PartitionPDP) activeUserPEP(ctx context.Context) (ProjectedPEPClient, error) {
+	return activeUserPEP(ctx, p.learner, p.cfg.PEPClientID)
 }
 
 func (p *PartitionPDP) resolveLocalUser(ctx context.Context, identity ExternalIdentity, org string) (string, error) {
@@ -225,24 +229,11 @@ func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearne
 // BuildActiveHTTPCatalog returns the active user-mode HTTP capability catalog
 // envelope (with PEP metadata and lease bounds) for this learner's provider.
 func (p *PartitionLearner) BuildActiveHTTPCatalog(ctx context.Context, pepClientID string) (ActiveHttpCapabilityCatalog, error) {
-	pepID := strings.TrimSpace(pepClientID)
-	if pepID == "" {
-		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: PEP client ID is not configured")
-	}
-	pep, _, err := p.GetPEPClient(ctx, pepID)
+	pep, err := activeUserPEP(ctx, p, pepClientID)
 	if err != nil {
-		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: PEP client lookup failed")
+		return ActiveHttpCapabilityCatalog{}, err
 	}
-	if pep == nil || !pep.Active {
-		return ActiveHttpCapabilityCatalog{}, serviceError(403, "forbidden: PEP client is not active")
-	}
-	if pep.AuthorizationMode != "user" {
-		return ActiveHttpCapabilityCatalog{}, serviceError(412, "precondition failed: partition learner only supports user authorization mode")
-	}
-	if pep.PolicyRevision <= 0 {
-		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: invalid PEP policy revision")
-	}
-	return buildActiveHTTPCatalogWithPEP(ctx, p, p.providerID, *pep)
+	return buildActiveHTTPCatalogWithPEP(ctx, p, p.providerID, pep)
 }
 
 func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
@@ -512,11 +503,7 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 		if err != nil {
 			return UserBatchCheckResult{}, err
 		}
-		reason := "no_matching_binding"
-		if allowed {
-			reason = "granted"
-		}
-		results[i] = AuthorizationDecision{Allowed: allowed, Reason: reason}
+		results[i] = AuthorizationDecision{Allowed: allowed, Reason: decisionReason(allowed)}
 	}
 	return UserBatchCheckResult{Results: results, PEPPolicyRevision: pep.PolicyRevision}, nil
 }

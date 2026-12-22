@@ -131,7 +131,7 @@ func loadDatabaseConfig(c *Config) error {
 		return err
 	}
 	switch d.RuntimeMode {
-	case "embedded", "remote", "split":
+	case "embedded", "remote", "split", "replica":
 	default:
 		return fmt.Errorf("invalid runtime mode")
 	}
@@ -141,7 +141,7 @@ func loadDatabaseConfig(c *Config) error {
 	switch d.LocalNodeRole {
 	case "voter":
 	case "learner":
-		return fmt.Errorf("legacy GRANT_LOCAL_NODE_ROLE=learner has been removed; use voter gRPC PDP or GRANT_RUNTIME_MODE=partition-learner")
+		return fmt.Errorf("legacy GRANT_LOCAL_NODE_ROLE=learner has been removed; use GRANT_RUNTIME_MODE=replica (grant-learner) or the grant-partition-learner binary")
 	default:
 		return fmt.Errorf("invalid local node role")
 	}
@@ -176,12 +176,12 @@ func loadDatabaseConfig(c *Config) error {
 			return e
 		}
 	}
-	if d.LocalNodeRole == "learner" {
+	if d.RuntimeMode == "replica" {
 		if d.Rhiza.PeerToken != "" || os.Getenv("RHIZA_PEER_TOKEN") != "" {
-			return fmt.Errorf("learner must not receive a voter peer token")
+			return fmt.Errorf("replica must not receive a voter peer token")
 		}
 		if len(d.Replica.Members) == 0 {
-			return fmt.Errorf("learner requires public replica members")
+			return fmt.Errorf("replica requires public replica members")
 		}
 	}
 	effective, err := effectiveRhizaConfig(*d)
@@ -195,17 +195,21 @@ func loadDatabaseConfig(c *Config) error {
 		}
 		peerToken = token
 	}
+	isReplica := d.RuntimeMode == "replica"
 	if clusterMembersSet {
-		d.Members, peerToken, err = publicMembers(clusterMembers, effective.ClusterID, effective.NodeID, peerToken, d.LocalNodeRole == "learner")
+		d.Members, peerToken, err = publicMembers(clusterMembers, effective.ClusterID, effective.NodeID, peerToken, isReplica)
 		if err != nil {
 			return err
 		}
 	}
 	if rhizaMembersSet {
-		d.Rhiza.Members, peerToken, err = publicMembers(rhizaMembers, effective.ClusterID, effective.NodeID, peerToken, d.LocalNodeRole == "learner")
+		d.Rhiza.Members, peerToken, err = publicMembers(rhizaMembers, effective.ClusterID, effective.NodeID, peerToken, isReplica)
 		if err != nil {
 			return err
 		}
+	}
+	if isReplica && peerToken != "" {
+		return fmt.Errorf("replica must not receive a voter peer token")
 	}
 	d.Rhiza.PeerToken = peerToken
 	if _, err := effectiveRhizaConfig(*d); err != nil {

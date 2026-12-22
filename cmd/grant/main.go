@@ -41,7 +41,7 @@ func run() (result error) {
 		return err
 	}
 	if os.Getenv("GRANT_RUNTIME_MODE") == "partition-learner" {
-		return runPartitionLearner(ctx)
+		return errors.New("partition-learner mode moved to the grant-partition-learner binary/image")
 	}
 	cfg, e := grant.ConfigFromEnv()
 	if e != nil {
@@ -120,7 +120,11 @@ func run() (result error) {
 			return fmt.Errorf("initialize Grant catalog: %w", e)
 		}
 	}
-	publicHandler := store.WrapRecoveryProbe(mountVoterPartitionRoutes(api.New(service, false), store, cfg.Security.MasterKey))
+	apiHandler, err := mountVoterPartitionRoutes(api.New(service, false), store, cfg.Security.MasterKey)
+	if err != nil {
+		return err
+	}
+	publicHandler := store.WrapRecoveryProbe(apiHandler)
 	runtimeHandler := store.RuntimeHandler()
 	server := &http.Server{Addr: cfg.Server.BindAddr, Handler: publicHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { done <- server.Serve(public) }()

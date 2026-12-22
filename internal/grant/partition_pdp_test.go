@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mrchypark/rhiza/pkg/partition"
+	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
 func TestPartitionPDPUserModeEndToEnd(t *testing.T) {

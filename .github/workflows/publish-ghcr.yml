@@ -17,6 +17,40 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: grant
+            image_suffix: ""
+            tag_suffix: ""
+            build_tags: ""
+            cache_scope: "grant"
+          - target: grant
+            image_suffix: ""
+            tag_suffix: "-s3"
+            build_tags: "s3"
+            cache_scope: "grant-s3"
+          - target: grant
+            image_suffix: ""
+            tag_suffix: "-gcs"
+            build_tags: "gcs"
+            cache_scope: "grant-gcs"
+          - target: grant
+            image_suffix: ""
+            tag_suffix: "-az"
+            build_tags: "azure"
+            cache_scope: "grant-az"
+          - target: grant-learner
+            image_suffix: "-learner"
+            tag_suffix: ""
+            build_tags: ""
+            cache_scope: "grant-learner"
+          - target: grant-partition-learner
+            image_suffix: "-learner"
+            tag_suffix: "-partition"
+            build_tags: ""
+            cache_scope: "grant-partition-learner"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -60,29 +94,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish grant
+      - name: Build and publish ${{ matrix.cache_scope }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
+          target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ env.IMAGE_TAG }}
+          build-args: |
+            ${{ matrix.build_tags != '' && format('GRANT_BUILD_TAGS={0}', matrix.build_tags) || '' }}
+          tags: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}:${{ env.IMAGE_TAG }}${{ matrix.tag_suffix }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}${{ matrix.tag_suffix }}
             org.opencontainers.image.revision=${{ env.SOURCE_REVISION }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
       - name: Verify published image and public package
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE: ghcr.io/${{ github.repository }}
-          PACKAGE_NAME: ${{ github.event.repository.name }}
+          IMAGE: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}
+          PACKAGE_NAME: ${{ github.event.repository.name }}${{ matrix.image_suffix }}
           PACKAGE_OWNER: ${{ github.repository_owner }}
-          IMAGE_TAG: ${{ env.IMAGE_TAG }}
+          IMAGE_TAG: ${{ env.IMAGE_TAG }}${{ matrix.tag_suffix }}
           SOURCE_REVISION: ${{ env.SOURCE_REVISION }}
           BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -92,7 +129,12 @@ jobs:
           manifest_json="$(docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG" --raw)"
           printf '%s\n' "$manifest_json" | grep -Eq '"architecture":[[:space:]]*"amd64"'
           printf '%s\n' "$manifest_json" | grep -Eq '"architecture":[[:space:]]*"arm64"'
-          visibility="$(gh api "users/$PACKAGE_OWNER/packages/container/$PACKAGE_NAME" --jq .visibility)"
+          owner_type="$(gh api "users/$PACKAGE_OWNER" --jq .type)"
+          owner_api="users"
+          if [ "$owner_type" = "Organization" ]; then
+            owner_api="orgs"
+          fi
+          visibility="$(gh api "$owner_api/$PACKAGE_OWNER/packages/container/$PACKAGE_NAME" --jq .visibility)"
           test "$visibility" = public
           {
             echo '## GHCR publication verified'
@@ -103,6 +145,4 @@ jobs:
             echo "- Tag: $IMAGE_TAG"
             echo "- Digest: \`$BUILD_DIGEST\`"
             echo "- Package visibility: \`$visibility\`"
-            echo "- OCI source: \`https://github.com/$GITHUB_REPOSITORY\`"
-            echo "- OCI revision: $SOURCE_REVISION"
           } >> "$GITHUB_STEP_SUMMARY"

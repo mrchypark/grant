@@ -543,9 +543,9 @@ eligibility behavior. No physical schema migration or rewrite of existing IDs is
 Grant v0.13.3의 V7 백업은 기존 gRPC 카탈로그와 PEP 정책을 그대로 검증하고 복원한다.
 V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어야 한다.
 
-## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partition`)
+## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partitionclient`)
 
-[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.49.2`의 `pkg/partition` 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
+[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.50.0`의 `pkg/partitionclient` 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
 
 - **테이블**: `provider_authz_projection`
 - **주요 컬럼**:
@@ -560,5 +560,5 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
   - Partition learner는 `user` 모드 전용 voter-free gRPC `PolicyDecisionPoint`(`GetHttpCatalog`, `GetGrpcCatalog`, `DecideHttp`, `DecideGrpc`, `BatchCheckProviderUser`), 읽기 전용 HTTP 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`), coarse 투영 조회(`POST /partition/check`)를 로컬 스냅샷(`"local"`)과 `GRANT_PARTITION_MAX_STALENESS` fail-closed 가드로 제공한다. `application` 모드 및 쓰기/관리 경로는 voter에서만 처리한다.
 - **구조의 이유**:
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
-  - `provider_authz_projection`과 Rhiza `pkg/partition`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.
+  - `provider_authz_projection`과 Rhiza `pkg/partitionclient`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.
   - `provider_authz_projection`은 V8 논리 snapshot 대상(33개 테이블)의 digest 검증 범위에 포함되지 않는 별도 파생 투영 테이블이며, 복원 후 `POST /ops/partition/refresh`로 재구축한다.

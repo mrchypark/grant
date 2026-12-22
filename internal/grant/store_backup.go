@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/mrchypark/rhiza"
 	_ "github.com/ncruces/go-sqlite3/driver"
 	"io"
@@ -733,12 +731,7 @@ func (s *Store) TriggerBackup(ctx context.Context) error {
 	}
 	r := s.cfg.Database.Rhiza
 	if r.ObjStoreProvider == "s3" {
-		client, e := s.backupS3()
-		if e != nil {
-			return e
-		}
-		_, e = client.FPutObject(ctx, r.ObjStoreBucket, strings.Trim(r.ObjStorePrefix, "/")+"/grant-backups/"+name, path, minio.PutObjectOptions{ContentType: "application/json"})
-		return e
+		return s.uploadBackupS3(ctx, name, path)
 	}
 	return nil
 }
@@ -764,38 +757,6 @@ func (s *Store) ListBackupsLocal(ctx context.Context) ([]BackupInfo, error) {
 			n := uint64(info.Size())
 			out = append(out, BackupInfo{Name: v.Name(), LastModified: info.ModTime().Unix(), Size: &n, Storage: "local"})
 		}
-	}
-	return out, nil
-}
-func (s *Store) backupS3() (*minio.Client, error) {
-	r := s.cfg.Database.Rhiza
-	endpoint := r.ObjStoreEndpoint
-	if endpoint == "" {
-		endpoint = "s3.amazonaws.com"
-	}
-	secure := !r.ObjStoreInsecure
-	if u, e := url.Parse(endpoint); e == nil && u.Host != "" {
-		endpoint = u.Host
-		secure = u.Scheme == "https"
-	}
-	return minio.New(endpoint, &minio.Options{Creds: credentials.NewStaticV4(r.ObjStoreAccessKey, r.ObjStoreSecretKey, r.ObjStoreSessionToken), Secure: secure, Region: r.ObjStoreRegion})
-}
-func (s *Store) ListBackupsS3(ctx context.Context) ([]BackupInfo, error) {
-	r := s.cfg.Database.Rhiza
-	if r.ObjStoreProvider != "s3" {
-		return []BackupInfo{}, nil
-	}
-	client, e := s.backupS3()
-	if e != nil {
-		return nil, e
-	}
-	out := []BackupInfo{}
-	for v := range client.ListObjects(ctx, r.ObjStoreBucket, minio.ListObjectsOptions{Prefix: strings.Trim(r.ObjStorePrefix, "/") + "/grant-backups/", Recursive: true}) {
-		if v.Err != nil {
-			return nil, v.Err
-		}
-		n := uint64(v.Size)
-		out = append(out, BackupInfo{Name: v.Key, LastModified: v.LastModified.Unix(), Size: &n, Storage: "s3"})
 	}
 	return out, nil
 }

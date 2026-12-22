@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
+	"github.com/mrchypark/grant/internal/pdpserver"
 	"github.com/mrchypark/rhiza"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -71,13 +72,13 @@ func TestPDPGRPCConfiguration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.addr != tc.addr || (cfg.tls != nil) != tc.wantTLS {
+			if cfg.Addr != tc.addr || (cfg.TLS != nil) != tc.wantTLS {
 				t.Fatal("listener or TLS state does not match configuration")
 			}
-			if cfg.tls != nil && (cfg.tls.MinVersion != tls.VersionTLS12 || len(cfg.tls.Certificates) != 1) {
+			if cfg.TLS != nil && (cfg.TLS.MinVersion != tls.VersionTLS12 || len(cfg.TLS.Certificates) != 1) {
 				t.Fatal("TLS must load the pair and require TLS 1.2 or later")
 			}
-			if cfg.addr == "" {
+			if cfg.Addr == "" {
 				listener, err := cfg.listen()
 				if listener != nil {
 					_ = listener.Close()
@@ -122,12 +123,12 @@ func testPDPGRPCKeyPair(t *testing.T) (string, string) {
 }
 
 func TestPDPGRPCListenerCollisionAndShutdown(t *testing.T) {
-	listener, err := (pdpGRPCConfig{addr: "127.0.0.1:0"}).listen()
+	listener, err := (pdpGRPCConfig{Config: pdpserver.Config{Addr: "127.0.0.1:0"}}).listen()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	collision, err := (pdpGRPCConfig{addr: listener.Addr().String()}).listen()
+	collision, err := (pdpGRPCConfig{Config: pdpserver.Config{Addr: listener.Addr().String()}}).listen()
 	if collision != nil {
 		_ = collision.Close()
 	}

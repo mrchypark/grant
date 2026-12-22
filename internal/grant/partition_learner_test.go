@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mrchypark/rhiza/pkg/partition"
+	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
 func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {

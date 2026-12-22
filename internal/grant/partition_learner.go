@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/rhiza/pkg/network"
-	"github.com/mrchypark/rhiza/pkg/partition"
+	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
 // AuthzProjectionTable is the CQRS read-model table partitioned by provider_id
@@ -29,6 +29,9 @@ type PartitionLearnerConfig struct {
 	// LongPollWait enables Rhiza RemoteFeedSource (since=<slot>&wait=<ms>,
 	// ETag/304, singleflight, delta, and instant wakeup on voter mutations).
 	LongPollWait time.Duration
+	// DataDir optionally stores ephemeral file-backed SQLite view databases
+	// on disk instead of :memory: via Rhiza Learner.SetDataDir.
+	DataDir string
 }
 
 // PartitionLearner wraps Rhiza's partition.Learner for one provider's CQRS
@@ -36,7 +39,7 @@ type PartitionLearnerConfig struct {
 type PartitionLearner struct {
 	providerID   string
 	learner      *partition.Learner
-	lastSyncNS   atomic.Int64
+	lastSync     atomic.Pointer[time.Time]
 	longPollWait time.Duration
 }
 
@@ -61,6 +64,12 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 	p, err := newPartitionLearner(cfg.ProviderID, source)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.DataDir != "" {
+		if err := p.learner.SetDataDir(cfg.DataDir); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("configure partition learner data dir: %w", err)
+		}
 	}
 	p.longPollWait = cfg.LongPollWait
 	return p, nil
@@ -89,18 +98,19 @@ func (p *PartitionLearner) Sync(ctx context.Context) error {
 	if err := p.learner.Sync(ctx); err != nil {
 		return err
 	}
-	p.lastSyncNS.Store(time.Now().UTC().UnixNano())
+	now := time.Now()
+	p.lastSync.Store(&now)
 	return nil
 }
 
 // LastSyncAge returns the duration since the last successful projection sync.
 // Returns false if no sync has succeeded yet.
 func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
-	ns := p.lastSyncNS.Load()
-	if ns == 0 {
+	t := p.lastSync.Load()
+	if t == nil {
 		return 0, false
 	}
-	return time.Since(time.Unix(0, ns)), true
+	return time.Since(*t), true
 }
 
 // IsFresh reports whether the learner has synced within maxStaleness.
@@ -134,7 +144,7 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 			return false
 		}
 		if vu != "" {
-			if t, err := time.Parse(time.RFC3339Nano, vu); err != nil || !now.Before(t) {
+			if t, err := time.Parse(time.RFC3339Nano, vu); err != nil || now.After(t) {
 				return false
 			}
 		}
@@ -154,18 +164,33 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 		perSyncTimeout = p.longPollWait + 10*time.Second
 	}
 	for {
-		timer := time.NewTimer(interval)
+		start := time.Now()
+		sctx, cancel := context.WithTimeout(ctx, perSyncTimeout)
+		err := p.Sync(sctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
+		}
+		delay := interval
+		// When using RemoteFeedSource long-poll, avoid sleeping a full interval
+		// after a healthy wakeup, while keeping a small floor to prevent tight loops
+		// if an intermediary strips wait=.
+		if p.longPollWait > 0 && err == nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if time.Since(start) >= 50*time.Millisecond {
+				continue
+			}
+			delay = 50 * time.Millisecond
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
-		sctx, cancel := context.WithTimeout(ctx, perSyncTimeout)
-		if err := p.Sync(sctx); err != nil && ctx.Err() == nil {
-			slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
-		}
-		cancel()
 	}
 }
 
@@ -209,7 +234,7 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		consistency = "local"
 	}
 	res, err := p.Query(ctx, consistency,
-		`SELECT allow, valid_from, valid_until FROM provider_authz_projection
+		`SELECT valid_from, valid_until FROM provider_authz_projection
 		 WHERE entry_kind='role_grant'
 		   AND partition_id=?
 		   AND organization_id=?
@@ -224,8 +249,7 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		     WHERE ps.entry_kind='provider_status'
 		       AND ps.partition_id=?
 		       AND ps.allow=1
-		   )
-		 LIMIT 1`,
+		   )`,
 		p.providerID, req.OrganizationID, req.SubjectType, req.SubjectID, req.ActionID, req.ResourceType, req.ResourceID, p.providerID)
 	if err != nil {
 		return false, 0, err
@@ -315,8 +339,7 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 		     WHERE ps.entry_kind='provider_status'
 		       AND ps.partition_id=?
 		       AND ps.allow=1
-		   )
-		 LIMIT 1`,
+		   )`,
 		p.providerID, pepClientID, p.providerID)
 	if err != nil {
 		return nil, 0, err
@@ -369,11 +392,14 @@ func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error)
 	if s == nil {
 		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}
-	if token == "" {
-		return nil, fmt.Errorf("partition read token is required")
+	if len(token) < 32 {
+		return nil, fmt.Errorf("partition read token must be at least 32 bytes")
 	}
 	if providerID == "" {
 		return nil, fmt.Errorf("provider ID is required for partition handler")
+	}
+	if providerID == "grant-management" {
+		return nil, fmt.Errorf("partition handler does not support grant-management platform provider")
 	}
 	var (
 		source   partition.Source
@@ -385,7 +411,7 @@ func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error)
 		if err != nil {
 			return nil, fmt.Errorf("read managed partition source ID: %w", err)
 		}
-		source, err = partition.ManagedSource(s.managed.Host(), providerID, AuthzProjectionTable)
+		source, err = managedPartitionSource(s.managed.Host(), providerID, AuthzProjectionTable)
 		if err != nil {
 			return nil, fmt.Errorf("create managed partition source: %w", err)
 		}
