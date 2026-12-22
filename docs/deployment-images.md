@@ -11,6 +11,9 @@ Grant는 `Rhiza v0.50.1`의 긍정형 빌드 태그(`s3`, `gcs`, `azure`), `Open
 | `ghcr.io/mrchypark/grant:<ver>-az` | `grant` | `azure` | `56M` | Azure Blob 기반 voter |
 | `ghcr.io/mrchypark/grant:<ver>-gcs` | `grant` | `gcs` | `69M` | GCS 기반 voter |
 | `ghcr.io/mrchypark/grant-learner:<ver>` | `grant-learner` | *(없음)* | `33M` | peer-only 전체 읽기 복제본 (`GRANT_RUNTIME_MODE=replica`) |
+| `ghcr.io/mrchypark/grant-learner:<ver>-s3` | `grant-learner` | `s3` | `39M` | S3 / MinIO / VersityGW 체크포인트 지원 읽기 복제본 |
+| `ghcr.io/mrchypark/grant-learner:<ver>-az` | `grant-learner` | `azure` | `42M` | Azure Blob 체크포인트 지원 읽기 복제본 |
+| `ghcr.io/mrchypark/grant-learner:<ver>-gcs` | `grant-learner` | `gcs` | `55M` | GCS 체크포인트 지원 읽기 복제본 |
 | `ghcr.io/mrchypark/grant-learner:<ver>-partition` | `grant-partition-learner` | *(없음)* | `19M` | 단일 provider 경량 파티션 learner (HTTP 롱폴링 + gRPC PDP) |
 
 - 기본 빌드(태그 없음)에는 클라우드 오브젝트 스토리지 SDK가 포함되지 않습니다.
@@ -41,9 +44,9 @@ GRANT_PARTITION_TOKEN=<32-byte-or-longer-partition-token>
 - `POST /ops/partition/refresh` (`X-Grant-Master-Key`)로 해당 provider의 투영을 수동 재구축할 수 있습니다.
 - `grant-management` 플랫폼 provider는 파티션 피드 대상으로 지정할 수 없습니다.
 
-## 3. Peer-Only Replica Learner (`grant-learner:<ver>`)
+## 3. Replica Learner (`grant-learner:<ver>`, `-s3`, `-gcs`, `-az`)
 
-클러스터 전체 데이터를 peer sync로 복제해 읽기 전용 HTTP/gRPC PDP로 제공합니다. 오브젝트 스토리지 SDK가 빠져 있으므로 **`ObjStore*` 설정을 넣으면 기동 시 거부**됩니다.
+클러스터 전체 데이터를 동기화해 읽기 전용 HTTP/gRPC PDP로 제공합니다. 기본 태그는 peer-only(`ObjStore*` 미사용)이며, 오브젝트 스토리지 체크포인트·아카이브가 필요할 때는 `-s3` / `-gcs` / `-az` 태그를 사용합니다. (빌드 태그에 없는 provider를 지정하면 Rhiza가 기동 시 즉시 오류로 거부합니다.)
 
 ```sh
 GRANT_RUNTIME_MODE=replica

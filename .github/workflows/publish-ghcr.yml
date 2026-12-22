@@ -46,6 +46,21 @@ jobs:
             tag_suffix: ""
             build_tags: ""
             cache_scope: "grant-learner"
+          - target: grant-learner
+            image_suffix: "-learner"
+            tag_suffix: "-s3"
+            build_tags: "s3"
+            cache_scope: "grant-learner-s3"
+          - target: grant-learner
+            image_suffix: "-learner"
+            tag_suffix: "-gcs"
+            build_tags: "gcs"
+            cache_scope: "grant-learner-gcs"
+          - target: grant-learner
+            image_suffix: "-learner"
+            tag_suffix: "-az"
+            build_tags: "azure"
+            cache_scope: "grant-learner-az"
           - target: grant-partition-learner
             image_suffix: "-learner"
             tag_suffix: "-partition"

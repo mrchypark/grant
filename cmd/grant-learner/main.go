@@ -34,9 +34,6 @@ func run() error {
 	if cfg.Database.RuntimeMode != "replica" {
 		return errors.New("grant-learner requires GRANT_RUNTIME_MODE=replica")
 	}
-	if cfg.Database.Replica.EnableObjectStore || cfg.Database.Replica.ObjStoreProvider != "" || cfg.Database.Rhiza.ObjStoreProvider != "" || cfg.Database.Replica.ObjStoreBucket != "" || cfg.Database.Rhiza.ObjStoreBucket != "" || cfg.Database.Replica.ObjStoreEndpoint != "" || cfg.Database.Rhiza.ObjStoreEndpoint != "" || cfg.Database.Replica.ObjStoreDir != "" || cfg.Database.Rhiza.ObjStoreDir != "" {
-		return errors.New("grant-learner is peer-only and does not support object storage configuration")
-	}
 	pdpCfg, err := pdpserver.FromEnv(cfg.Database.RuntimeMode)
 	if err != nil {
 		return err

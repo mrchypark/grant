@@ -19,8 +19,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM builder-base AS builder-grant-learner
 ARG TARGETOS
 ARG TARGETARCH
+ARG GRANT_BUILD_TAGS=""
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' \
+    ${GRANT_BUILD_TAGS:+-tags "$GRANT_BUILD_TAGS"} \
     -o /workspace/grant-learner ./cmd/grant-learner
 
 FROM builder-base AS builder-grant-partition-learner
