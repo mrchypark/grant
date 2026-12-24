@@ -3,7 +3,6 @@ package grant
 import (
 	"context"
 	"math"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -203,77 +202,13 @@ func TestGRPCStoreGenerationCASAndOwnership(t *testing.T) {
 	if _, err := s.ActivateGRPCCapabilityGeneration(ctx, provider, rollback); err == nil || ErrorStatus(err) != 409 {
 		t.Fatalf("retired action could be reactivated: %v", err)
 	}
-	snapshot, err := s.ExportSnapshot(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if err := svc.DeleteProviderAction(ctx, provider, "grpc.write"); err == nil || ErrorStatus(err) != 409 {
+		t.Fatalf("store allowed deletion of its active action: %v", err)
 	}
-	cfg := Config{Database: DatabaseConfig{DataDir: filepath.Join(t.TempDir(), "restore")}}
-	if err = RestoreStoreSnapshot(ctx, cfg, snapshot); err != nil {
-		t.Fatal(err)
+	if _, err := svc.ReplaceProviderActionsAdmin(ctx, provider, nil); err == nil || ErrorStatus(err) != 409 {
+		t.Fatalf("store allowed replacement to remove its active action: %v", err)
 	}
-	restored, err := OpenStore(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = restored.Close() })
-	if got, err := restored.ActiveGRPCCapabilityCatalog(ctx, provider); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("restored active catalog: %+v, %v", got, err)
-	}
-	restoredSvc := &Service{store: restored}
-	if err := restoredSvc.DeleteProviderAction(ctx, provider, "grpc.write"); err == nil || ErrorStatus(err) != 409 {
-		t.Fatalf("restored store allowed deletion of its active action: %v", err)
-	}
-	if _, err := restoredSvc.ReplaceProviderActionsAdmin(ctx, provider, nil); err == nil || ErrorStatus(err) != 409 {
-		t.Fatalf("restored store allowed replacement to remove its active action: %v", err)
-	}
-	if _, err := restored.Exec(ctx, "DELETE FROM actions WHERE id='grpc.write'"); err == nil {
-		t.Fatal("restored schema did not enforce the active action trigger")
-	}
-	if _, err := restored.ActivateGRPCCapabilityGeneration(ctx, provider, rollback); err == nil || ErrorStatus(err) != 409 {
-		t.Fatalf("restored history reactivated a retired action: %v", err)
-	}
-	for i := range snapshot.Tables {
-		table := &snapshot.Tables[i]
-		if table.Name != "provider_grpc_capability_active" {
-			continue
-		}
-		table.Rows[0][2] = first.CatalogDigest // Valid digest for the wrong generation.
-		table.Digest, err = tableDigest(*table)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	snapshot.Digest, err = snapshotDigest(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateStoreSnapshot(snapshot); err == nil || !strings.Contains(err.Error(), "active pointer") {
-		t.Fatalf("snapshot admitted mismatched pointer: %v", err)
-	}
-	for i := range snapshot.Tables {
-		table := &snapshot.Tables[i]
-		switch table.Name {
-		case "provider_grpc_capability_active":
-			table.Rows[0][2] = want.CatalogDigest
-		case "actions":
-			for _, row := range table.Rows {
-				if row[0] == "grpc.write" {
-					row[1] = "other"
-				}
-			}
-		default:
-			continue
-		}
-		table.Digest, err = tableDigest(*table)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	snapshot.Digest, err = snapshotDigest(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateStoreSnapshot(snapshot); err == nil || !strings.Contains(err.Error(), "active action owner") {
-		t.Fatalf("snapshot admitted an active action owned by another provider: %v", err)
+	if _, err := s.Exec(ctx, "DELETE FROM actions WHERE id='grpc.write'"); err == nil {
+		t.Fatal("schema did not enforce the active action trigger")
 	}
 }

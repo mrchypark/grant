@@ -3,10 +3,7 @@ package grant
 import (
 	"context"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,10 +14,8 @@ import (
 // fence fixture. No Local mode, HTTP capability catalog, or application rows.
 type userAuthzFixture struct {
 	voter, learner *Service
-	server         *httptest.Server
 	jwks           *testJWKS
 	bearer         string
-	fences         atomic.Int64
 }
 
 func newUserAuthzFixture(t *testing.T) *userAuthzFixture {
@@ -42,7 +37,7 @@ func newUserAuthzFixture(t *testing.T) *userAuthzFixture {
 	cfg := Config{
 		Security: SecurityConfig{HTTPCapabilityPEPClientID: "user-pep"},
 		Auth:     AuthConfig{JWT: JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}},
-		Database: DatabaseConfig{DataDir: t.TempDir(), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: cluster, NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
+		Database: DatabaseConfig{DataDir: t.TempDir(), Rhiza: rhiza.Config{ClusterID: cluster, NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
 	}
 	ctx := context.Background()
 	voter, err := OpenStore(ctx, cfg)
@@ -76,13 +71,6 @@ func newUserAuthzFixture(t *testing.T) *userAuthzFixture {
 	if _, err := f.voter.SetProviderPepClientAdmin(ctx, "compos", "user-pep", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/read-fence" {
-			f.fences.Add(1)
-		}
-		voter.RuntimeHandler().ServeHTTP(w, r)
-	}))
-	t.Cleanup(f.server.Close)
 	public, err := rhiza.NewReplicaMember(cluster, member)
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +79,6 @@ func newUserAuthzFixture(t *testing.T) *userAuthzFixture {
 	lc.Database.DataDir = t.TempDir()
 	lc.Database.RuntimeMode = "replica"
 	lc.Database.LocalNodeRole = "learner"
-	lc.Database.RemoteAPISecret = ""
-	lc.Database.RemoteNodes = []string{f.server.URL}
 	lc.Database.Replica = rhiza.ReplicaConfig{ClusterID: cluster, ReplicaID: requestID(), AdminToken: "sync-only", Members: []rhiza.ReplicaMember{public}, SyncInterval: time.Hour}
 	replica, err := OpenStore(ctx, lc)
 	if err != nil {
@@ -164,7 +150,6 @@ func TestUserAuthorizationRealVoterAndReplica(t *testing.T) {
 			t.Fatalf("revoked filter=%+v err=%v", filtered, err)
 		}
 	}
-	f.server.Close()
 	for _, filter := range []bool{false, true} {
 		var err error
 		if filter {
@@ -243,7 +228,6 @@ func TestUserAuthorizationSnapshotRetriesAndCutoff(t *testing.T) {
 	// Remote SQL access is configured, but is never a substitute for a local
 	// voter or a passive replica with a fresh fence.
 	remoteCfg := f.voter.cfg
-	remoteCfg.Database.RemoteNodes = []string{f.server.URL}
 	remote := NewService(remoteCfg, &Store{cfg: remoteCfg})
 	if out, err := remote.UserBatchCheck(ctx, f.bearer, "conalog-grant", "compos", userAuthzChecks()); err == nil || ErrorStatus(err) != 503 || out.Results != nil {
 		t.Fatalf("remote SQL fallback: %+v %v", out, err)

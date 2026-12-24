@@ -3,7 +3,6 @@ package grant
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -168,13 +167,6 @@ func TestCapabilityLifecycleAndSnapshot(t *testing.T) {
 	if _, e = s.ActiveHttpCapabilityCatalog(ctx, "grant", "pep"); e != nil {
 		t.Fatal(e)
 	}
-	snap, e := s.ExportSnapshot(ctx)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = RestoreStoreSnapshot(ctx, Config{Database: DatabaseConfig{DataDir: filepath.Join(t.TempDir(), "restored")}}, snap); e != nil {
-		t.Fatal(e)
-	}
 	if _, e = s.UpsertProviderPepClient(ctx, "grant", "pep", "master", UpsertProviderPepClient{Lifecycle: "disabled"}); e != nil {
 		t.Fatal(e)
 	}
@@ -241,14 +233,6 @@ func TestSimplifiedSchemaKeepsCanonicalSnapshotOnly(t *testing.T) {
  'idx_provider_http_activations_provider','idx_provider_http_activations_receipt','idx_provider_http_capabilities_match')`)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("retired physical state remains: %v %v", rows, err)
-	}
-	snapshot, err := s.ExportSnapshot(ctx)
-	if err != nil || len(snapshot.Tables) != 33 {
-		t.Fatalf("canonical snapshot: %d tables, %v", len(snapshot.Tables), err)
-	}
-	snapshot.SchemaDigest = "old-schema"
-	if err := ValidateStoreSnapshot(snapshot); err == nil {
-		t.Fatal("different schema must not be silently restored")
 	}
 }
 

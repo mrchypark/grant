@@ -33,13 +33,11 @@ type AuthConfig struct {
 	JWT JWTConfig
 }
 type DatabaseConfig struct {
-	ClusterRestoreSnapshot                                                                                             string
-	DataDir, NodeID, ClusterID, PeerAddr, RuntimeMode, LocalNodeRole, DefaultReadConsistency, LegacyDataDir, BackupDir string
-	Members                                                                                                            []rhiza.Member
-	Rhiza                                                                                                              rhiza.Config
-	Replica                                                                                                            rhiza.ReplicaConfig
-	RemoteNodes                                                                                                        []string
-	RemoteAPISecret, RuntimeBindAddr, OperatorBindAddr                                                                 string
+	DataDir, NodeID, ClusterID, PeerAddr, RuntimeMode, LocalNodeRole, DefaultReadConsistency, LegacyDataDir string
+	Members                                                                                                 []rhiza.Member
+	Rhiza                                                                                                   rhiza.Config
+	Replica                                                                                                 rhiza.ReplicaConfig
+	OperatorBindAddr                                                                                        string
 }
 type Config struct {
 	Delegation *DelegationConfig
@@ -90,8 +88,7 @@ func ConfigFromEnv() (Config, error) {
 	if err := ValidateJWTConfig(c.Auth.JWT); err != nil {
 		return c, err
 	}
-	c.Database = DatabaseConfig{DataDir: envDefault("GRANT_DATA_DIR", "./rhiza-data"), NodeID: envDefault("GRANT_NODE_ID", "grant-1"), ClusterID: envDefault("GRANT_CLUSTER_ID", "grant"), PeerAddr: envDefault("GRANT_PEER_ADDR", "127.0.0.1:0"), RuntimeMode: envDefault("GRANT_RUNTIME_MODE", "embedded"), LocalNodeRole: envDefault("GRANT_LOCAL_NODE_ROLE", "voter"), DefaultReadConsistency: envDefault("GRANT_READ_CONSISTENCY", ReadLocal), LegacyDataDir: os.Getenv("HQL_DATA_DIR"), BackupDir: envDefault("GRANT_BACKUP_DIR", "./grant-backups")}
-	c.Database.ClusterRestoreSnapshot = os.Getenv("GRANT_CLUSTER_RESTORE_SNAPSHOT")
+	c.Database = DatabaseConfig{DataDir: envDefault("GRANT_DATA_DIR", "./rhiza-data"), NodeID: envDefault("GRANT_NODE_ID", "grant-1"), ClusterID: envDefault("GRANT_CLUSTER_ID", "grant"), PeerAddr: envDefault("GRANT_PEER_ADDR", "127.0.0.1:0"), RuntimeMode: envDefault("GRANT_RUNTIME_MODE", "embedded"), LocalNodeRole: envDefault("GRANT_LOCAL_NODE_ROLE", "voter"), DefaultReadConsistency: envDefault("GRANT_READ_CONSISTENCY", ReadLocal), LegacyDataDir: os.Getenv("HQL_DATA_DIR")}
 	switch c.Database.DefaultReadConsistency {
 	case ReadLocal, ReadStrong, ReadPreferStrong:
 	default:
@@ -112,20 +109,6 @@ func loadDatabaseConfig(c *Config) error {
 	}
 	d := &c.Database
 	d.NodeID = envDefault("GRANT_NODE_ID", envDefault("POD_NAME", "grant-1"))
-	d.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
-	d.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
-	for _, v := range strings.Split(os.Getenv("GRANT_REMOTE_NODES"), ",") {
-		if v = strings.TrimSpace(v); v != "" {
-			if !strings.Contains(v, "://") {
-				v = "http://" + v
-			}
-			u, e := url.Parse(v)
-			if e != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" {
-				return fmt.Errorf("invalid GRANT_REMOTE_NODES")
-			}
-			d.RemoteNodes = append(d.RemoteNodes, strings.TrimRight(v, "/"))
-		}
-	}
 	switch d.LocalNodeRole {
 	case "voter":
 	case "learner":
@@ -133,16 +116,10 @@ func loadDatabaseConfig(c *Config) error {
 	default:
 		return fmt.Errorf("invalid local node role")
 	}
-	if err := validateRuntimeConfig(*d, c.Security); err != nil {
-		return err
-	}
 	switch d.RuntimeMode {
-	case "embedded", "remote", "split", "replica":
+	case "embedded", "replica":
 	default:
 		return fmt.Errorf("invalid runtime mode")
-	}
-	if (d.RuntimeMode == "remote" || d.RuntimeMode == "split") && len(d.RemoteNodes) == 0 {
-		return fmt.Errorf("remote/split needs GRANT_REMOTE_NODES")
 	}
 	var clusterMembers []configuredMember
 	clusterMembersSet := os.Getenv("GRANT_CLUSTER_MEMBERS") != ""
@@ -271,15 +248,6 @@ func loadDatabaseConfig(c *Config) error {
 	return nil
 }
 
-func validateRuntimeConfig(d DatabaseConfig, security SecurityConfig) error {
-	if d.RuntimeBindAddr != "" || (len(d.RemoteNodes) > 0 && d.LocalNodeRole != "learner") {
-		if len(d.RemoteAPISecret) < 32 || d.RemoteAPISecret == security.MasterKey || d.RemoteAPISecret == security.AppAuthKey {
-			return fmt.Errorf("runtime transport needs distinct GRANT_REMOTE_API_SECRET of at least 32 bytes")
-		}
-	}
-	return nil
-}
-
 // loadOperatorDatabaseConfig uses the generation-owned RHIZA_* environment.
 // GRANT's older topology aliases are rejected so a stale Deployment value
 // cannot silently replace a generation written by the Rhiza operator.
@@ -319,18 +287,6 @@ func loadOperatorDatabaseConfig(c *Config) error {
 	}
 	c.Database.Rhiza = r
 	c.Database.OperatorBindAddr = r.BindAddr
-	c.Database.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
-	c.Database.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
-	if r.Learner != nil {
-		if c.Database.RuntimeBindAddr != "" || c.Database.RemoteAPISecret != "" {
-			return fmt.Errorf("operator-managed learner must not set runtime writer credentials/listener")
-		}
-	} else if err := validateRuntimeConfig(c.Database, c.Security); err != nil {
-		return err
-	}
-	if c.Database.RemoteAPISecret != "" && (c.Database.RemoteAPISecret == r.PeerToken || c.Database.RemoteAPISecret == r.AdminToken) {
-		return fmt.Errorf("Grant runtime credentials must differ from Rhiza credentials")
-	}
 	return nil
 }
 

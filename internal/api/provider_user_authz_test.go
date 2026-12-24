@@ -117,7 +117,7 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "provider-pep"},
 		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}},
-		Database: grant.DatabaseConfig{DataDir: t.TempDir(), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-user-authz", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
+		Database: grant.DatabaseConfig{DataDir: t.TempDir(), Rhiza: rhiza.Config{ClusterID: "http-user-authz", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
 	}
 	voter, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
@@ -154,8 +154,6 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	exec("INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('provider-role','conalog-grant','provider-role','Provider role','now','now')")
 	exec("INSERT INTO role_actions(role_id,action_id) VALUES('provider-role','operable.row.read')")
 	exec("INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('provider-binding','user','conalog-grant','conalog-grant','operable','row','allowed','provider-role','active','conalog-grant','now','now')")
-	runtime := httptest.NewServer(voter.RuntimeHandler())
-	t.Cleanup(runtime.Close)
 	public, err := rhiza.NewReplicaMember("http-user-authz", member)
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +162,6 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	lc.Database.DataDir = t.TempDir()
 	lc.Database.RuntimeMode = "replica"
 	lc.Database.LocalNodeRole = "learner"
-	lc.Database.RemoteAPISecret = ""
-	lc.Database.RemoteNodes = []string{runtime.URL}
 	lc.Database.Replica = rhiza.ReplicaConfig{ClusterID: "http-user-authz", ReplicaID: "http-user-learner", AdminToken: "sync-only", Members: []rhiza.ReplicaMember{public}, SyncInterval: time.Hour}
 	replica, err := grant.OpenStore(ctx, lc)
 	if err != nil {
@@ -291,5 +287,4 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("zero-application contract changed: rows=%d err=%v", len(rows), err)
 	}
-	runtime.Close()
 }

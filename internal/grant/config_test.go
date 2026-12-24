@@ -196,7 +196,7 @@ func TestLoadOperatorDatabaseConfig(t *testing.T) {
 	if err := loadDatabaseConfig(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Database.OperatorBindAddr != "127.0.0.1:9091" || cfg.Database.RuntimeBindAddr != "127.0.0.1:9444" || cfg.Database.Rhiza.NodeID != "n2" || !cfg.Database.Rhiza.EnableReconfiguration || len(cfg.Database.Rhiza.Members) != 3 {
+	if cfg.Database.OperatorBindAddr != "127.0.0.1:9091" || cfg.Database.Rhiza.NodeID != "n2" || !cfg.Database.Rhiza.EnableReconfiguration || len(cfg.Database.Rhiza.Members) != 3 {
 		t.Fatalf("operator config was not preserved: %+v", cfg.Database)
 	}
 

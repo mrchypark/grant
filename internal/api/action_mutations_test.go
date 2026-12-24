@@ -99,8 +99,6 @@ func TestProviderActionHTTPPreconditionsAndPatch(t *testing.T) {
 func TestPrivateOpsCannotUseManagementBearer(t *testing.T) {
 	s := managementTestServer(t)
 	for _, endpoint := range []struct{ method, path, body string }{
-		{"GET", "/ops/backups", ""},
-		{"POST", "/ops/backups", ""},
 		{"PUT", "/ops/providers/grant-management/enforcers/pep", `{"lifecycle":"active"}`},
 	} {
 		r := httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader(endpoint.body))

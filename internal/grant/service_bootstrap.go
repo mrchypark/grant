@@ -33,8 +33,3 @@ func (s *Service) BootstrapOwner(ctx context.Context, token, org string) (Authen
 	}
 	return AuthenticatedPrincipal{UserID: v.UserID, OrganizationID: v.OrganizationID}, err
 }
-
-func (s *Service) TriggerBackup(ctx context.Context) error { return s.store.TriggerBackup(ctx) }
-func (s *Service) ListBackups(ctx context.Context) ([]BackupInfo, error) {
-	return s.store.ListBackups(ctx)
-}

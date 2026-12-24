@@ -23,8 +23,6 @@ type Store struct {
 	managed       *managedruntime.Runtime
 	replica       *rhiza.ReadReplica
 	cfg           Config
-	remoteHTTPOnce sync.Once
-	remoteHTTP     *http.Client
 	dirtyTracker  *partitionDirtyTracker
 	dirtyInitOnce sync.Once
 	feedMu        sync.Mutex
@@ -128,10 +126,7 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 	}
 	dir := c.DataDir
 	s := &Store{cfg: cfg}
-	if cfg.Database.RuntimeMode == "remote" {
-		return s, nil
-	}
-	if cfg.Database.RuntimeMode == "replica" || cfg.Database.RuntimeMode == "split" {
+	if cfg.Database.RuntimeMode == "replica" {
 		r := cfg.Database.Replica
 		if r.ObjStoreProvider == "" {
 			r.ObjStoreProvider = c.ObjStoreProvider
@@ -173,10 +168,6 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 		s.replica, err = rhiza.OpenLearner(ctx, r)
 		return s, err
 	}
-	restoreSnapshot, err := clusterRestorePreflight(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
 	s.db, err = rhiza.Open(ctx, c)
 	if err != nil {
 		return nil, err
@@ -200,20 +191,6 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 	if err = s.waitForReady(readyCtx, false); err != nil {
 		s.Close()
 		return nil, err
-	}
-	if restoreSnapshot != nil {
-		if restoreSnapshot.Version == 0 {
-			rows, e := s.Query(ctx, ReadStrong, "SELECT 1 AS valid FROM grant_restore_activation WHERE id='active' AND snapshot_digest=? AND cluster_id=?", restoreSnapshot.Digest, restoreSnapshot.ClusterID)
-			if e != nil || len(rows) != 1 {
-				s.Close()
-				return nil, fmt.Errorf("activated restore receipt missing or unreadable: %v", e)
-			}
-			return s, nil
-		}
-		if err = s.activateClusterRestore(ctx, *restoreSnapshot); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("activate cluster restore: %w", err)
-		}
 	}
 	return s, nil
 }
@@ -249,24 +226,8 @@ func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 	}
 	return nil
 }
-func (s *Store) remoteHTTPClient() *http.Client {
-	s.remoteHTTPOnce.Do(func() {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil
-		transport.MaxIdleConns = 64
-		transport.MaxIdleConnsPerHost = 32
-		s.remoteHTTP = &http.Client{
-			Transport:     transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-	})
-	return s.remoteHTTP
-}
 func (s *Store) Close() error {
 	s.stopPartitionReconciler()
-	if s.remoteHTTP != nil {
-		s.remoteHTTP.CloseIdleConnections()
-	}
 	if s.replica != nil {
 		return s.replica.Close()
 	}
@@ -332,18 +293,19 @@ func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...a
 		return rhiza.QueryResponse{}, fmt.Errorf("invalid read consistency")
 	}
 	req := rhiza.QueryRequest{SQL: sql, Args: sqlArgs(args), Consistency: mode}
-	if !s.hasLocalDB() && (s.replica == nil || mode == rhiza.ConsistencyLinearizable) {
-		var remote rhiza.QueryResponse
-		err := s.remoteCall(ctx, "/sql/query", req, &remote)
-		if err != nil && consistency == ReadPreferStrong && s.replica != nil && isReadAvailabilityError(err) {
-			req.Consistency = rhiza.ConsistencyLocal
-			return s.replica.Query(ctx, req)
-		}
-		return remote, err
+	if !s.hasLocalDB() && s.replica == nil {
+		return rhiza.QueryResponse{}, serviceError(503, "unavailable: local Rhiza store is not initialized")
 	}
 	var result rhiza.QueryResponse
 	var err error
 	if s.replica != nil {
+		if mode == rhiza.ConsistencyLinearizable {
+			if consistency == ReadPreferStrong {
+				req.Consistency = rhiza.ConsistencyLocal
+			} else {
+				return rhiza.QueryResponse{}, serviceError(503, "unavailable: strong read requires voter")
+			}
+		}
 		result, err = s.replica.Query(ctx, req)
 	} else {
 		result, err = s.dbQuery(ctx, req)
@@ -411,12 +373,7 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 		}
 	}
 	if !s.hasLocalDB() {
-		var r rhiza.ExecuteResponse
-		err := s.remoteCall(ctx, "/sql/execute", rhiza.ExecuteRequest{RequestID: id, Statements: copied}, &r)
-		if err == nil && r.Status != rhiza.MutationCommitted {
-			err = fmt.Errorf("remote transaction rejected: %+v", r.MutationReceipt)
-		}
-		return r, err
+		return rhiza.ExecuteResponse{}, serviceError(503, "unavailable: mutation requires local voter")
 	}
 	var r rhiza.ExecuteResponse
 	request := rhiza.ExecuteRequest{RequestID: id, Statements: copied}
@@ -456,7 +413,7 @@ func (s *Store) Health(ctx context.Context) HealthStatus {
 	if cons == "" {
 		cons = ReadLocal
 	}
-	if mode == "replica" && len(s.cfg.Database.RemoteNodes) == 0 {
+	if mode == "replica" {
 		status := "ok"
 		if re != nil {
 			status = "down"

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -66,9 +65,6 @@ func OpenManagedStore(ctx context.Context, cfg Config) (*Store, error) {
 				r.ObjStoreSecretKey = profile.Storage.ObjStoreSecretKey
 			}
 		}
-	}
-	if cfg.Database.BackupDir == "" || cfg.Database.BackupDir == "/var/lib/grant/backups" {
-		cfg.Database.BackupDir = filepath.Join(os.TempDir(), "grant-backups")
 	}
 	return &Store{managed: rt, cfg: cfg}, nil
 }

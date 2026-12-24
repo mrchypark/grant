@@ -93,35 +93,3 @@ func TestFirstPartyAdmissionRejectsInvalidState(t *testing.T) {
 		})
 	}
 }
-
-func TestFirstPartyAdmissionRechecksConcurrentPolicy(t *testing.T) {
-	for name, sql := range map[string]string{
-		"trust":  `UPDATE applications SET first_party=0 WHERE id='admit-app'`,
-		"action": `UPDATE actions SET grantable_to_applications=0 WHERE id='admit.read'`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx, local, remote, gate := actorRecheckFixture(t)
-			firstPartyAdmissionFixture(t, ctx, local)
-			gate.arm()
-			defer gate.release()
-			done := make(chan error, 1)
-			go func() { done <- remote.AdmitFirstPartyApplicationActionAdmin(ctx, "owner", "admit-app", "admit.read") }()
-			select {
-			case <-gate.reached:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			if _, err := local.store.Exec(ctx, sql); err != nil {
-				t.Fatal(err)
-			}
-			gate.release()
-			if err := <-done; ErrorStatus(err) != 409 {
-				t.Fatalf("stale policy accepted: %v", err)
-			}
-			rows, err := local.store.Query(ctx, ReadStrong, `SELECT * FROM application_actions WHERE application_id='admit-app' AND action_id='admit.read'`)
-			if err != nil || len(rows) != 0 {
-				t.Fatal(rows, err)
-			}
-		})
-	}
-}

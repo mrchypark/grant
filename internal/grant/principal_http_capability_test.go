@@ -3,7 +3,6 @@ package grant
 import (
 	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -221,72 +220,5 @@ func TestPrincipalHTTPBatchAndResponseRemainUserScoped(t *testing.T) {
 	empty.BatchDigest, _ = HttpBatchChildrenDigest(nil)
 	if _, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", empty); ErrorStatus(err) != 403 {
 		t.Fatal("empty batch bypassed membership", err)
-	}
-}
-
-func TestPrincipalHTTPRemoteLegacyApplicationCompatibility(t *testing.T) {
-	for _, mode := range []string{"remote", "split"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newPrincipalHTTPFixture(t)
-			ctx := context.Background()
-			secret := strings.Repeat("r", 40)
-			f.svc.store.cfg.Database.RemoteAPISecret = secret
-			server := httptest.NewServer(f.svc.store.RuntimeHandler())
-			t.Cleanup(server.Close)
-			cfg := f.svc.cfg
-			cfg.Database.RuntimeMode = mode
-			cfg.Database.LocalNodeRole = "voter"
-			cfg.Database.RemoteNodes = []string{server.URL}
-			cfg.Database.RemoteAPISecret = secret
-			remote := NewService(cfg, &Store{cfg: cfg})
-			remote.client = f.svc.client
-			in := f.input(t, "files.update.0", "aaaaaaaaaaaaaaa")
-			if catalog, err := remote.ActiveHttpCapabilityCatalog(ctx, "patch-data"); ErrorStatus(err) != 503 || catalog.AuthorizationMode != "" || len(catalog.Capabilities) != 0 {
-				t.Fatalf("remote user catalog delivered: %+v %v", catalog, err)
-			}
-			if decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
-				t.Fatalf("remote user decision accepted: %+v %v", decision, err)
-			}
-			application := "application"
-			if _, err := f.svc.store.UpsertProviderPepClient(ctx, "patch-data", "batch-pep", "conalog-grant", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &application}); err != nil {
-				t.Fatal(err)
-			}
-			loginClient := "login"
-			app := Application{ID: "absent-app", OrganizationID: "conalog-grant", Slug: "remote-app", Name: "Remote", ApplicationType: "confidential", AppType: "server", RauthyClientID: &loginClient, FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "conalog-grant"}
-			if err := f.svc.store.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
-				t.Fatal(err)
-			}
-			f.exec(t, "INSERT INTO application_actions(application_id,action_id) VALUES(?,?)", app.ID, *f.caps[in.CapabilityID].ActionID)
-			f.bind(t, "remote-file", "files", in.ResourceID)
-			catalog, err := remote.ActiveHttpCapabilityCatalog(ctx, "patch-data")
-			if err != nil || catalog.Generation != f.stage.Generation || catalog.CatalogDigest != f.stage.CatalogDigest || len(catalog.Capabilities) == 0 || catalog.AuthorizationMode != "" || catalog.PEPPolicyRevision != 0 {
-				t.Fatalf("legacy remote catalog failed: %+v %v", catalog, err)
-			}
-			in.PEPPolicyRevision = 2
-			if decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
-				t.Fatalf("remote versioned decision accepted: %+v %v", decision, err)
-			}
-			in.WireVersion, in.PEPPolicyRevision = 0, 0
-			in.ProviderCredential.Audience = loginClient
-			decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in)
-			if err != nil || !decision.Allowed || decision.WireVersion != 0 || decision.PEPPolicyRevision != 0 || decision.PrincipalDigest != ExposurePrincipalDigest("conalog-grant", "conalog-grant", app.ID) {
-				t.Fatalf("legacy remote application decision failed: %+v %v", decision, err)
-			}
-			f.exec(t, "DELETE FROM application_actions WHERE application_id=?", app.ID)
-			decision, err = remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in)
-			if err != nil || decision.Allowed {
-				t.Fatalf("legacy remote admission bypassed: %+v %v", decision, err)
-			}
-			user := "user"
-			if _, err = f.svc.store.UpsertProviderPepClient(ctx, "patch-data", "batch-pep", "conalog-grant", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &user}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = remote.ActiveHttpCapabilityCatalog(ctx, "patch-data"); ErrorStatus(err) != 503 {
-				t.Fatal("remote catalog accepted mode switch", err)
-			}
-			if decision, err = remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
-				t.Fatalf("legacy request accepted user mode: %+v %v", decision, err)
-			}
-		})
 	}
 }

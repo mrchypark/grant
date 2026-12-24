@@ -58,14 +58,6 @@ func run() (result error) {
 		return e
 	}
 	defer public.Close()
-	var private net.Listener
-	if cfg.Database.RuntimeBindAddr != "" {
-		private, e = net.Listen("tcp", cfg.Database.RuntimeBindAddr)
-		if e != nil {
-			return e
-		}
-		defer private.Close()
-	}
 	managedMode := grant.ManagedModeRequested()
 	var operator net.Listener
 	if !managedMode && cfg.Database.OperatorBindAddr != "" {
@@ -125,15 +117,9 @@ func run() (result error) {
 		return err
 	}
 	publicHandler := store.WrapRecoveryProbe(apiHandler)
-	runtimeHandler := store.RuntimeHandler()
 	server := &http.Server{Addr: cfg.Server.BindAddr, Handler: publicHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { done <- server.Serve(public) }()
 	servers = append(servers, server)
-	if private != nil {
-		runtimeServer := &http.Server{Handler: runtimeHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
-		servers = append(servers, runtimeServer)
-		go func() { done <- runtimeServer.Serve(private) }()
-	}
 	defer func() {
 		for _, srv := range servers {
 			_ = srv.Close()

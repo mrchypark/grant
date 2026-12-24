@@ -50,7 +50,7 @@ func testRestoreLocalStorageNoGrantSQL(t *testing.T, durability rhiza.ObjectStor
 	if err != nil {
 		t.Fatal(err)
 	}
-	appTables := append(applicationTables(), "grant_import_payloads", "grant_restore_activation")
+	appTables := []string{"users", "organizations", "service_providers", "actions", "roles", "role_bindings", "applications", "grant_import_payloads", "grant_restore_activation"}
 	for _, row := range rows.Rows {
 		if name, ok := row[0].(string); ok && slices.Contains(appTables, name) {
 			t.Fatalf("Grant SQL initialized: %s", name)
@@ -70,10 +70,8 @@ func TestRestoreLocalStorageRejectsBeforeOpen(t *testing.T) {
 		{"remote", func(c *Config) { c.Database.RuntimeMode = "remote" }},
 		{"split", func(c *Config) { c.Database.RuntimeMode = "split" }},
 		{"learner", func(c *Config) { c.Database.LocalNodeRole = "learner" }},
-		{"remote-nodes", func(c *Config) { c.Database.RemoteNodes = []string{"http://unused"} }},
 		{"operator", func(c *Config) { c.Database.OperatorBindAddr = "127.0.0.1:0" }},
 		{"sdk-operator", func(c *Config) { c.Database.Rhiza.BindAddr = "127.0.0.1:0" }},
-		{"cluster-restore", func(c *Config) { c.Database.ClusterRestoreSnapshot = "unused" }},
 		{"ha", func(c *Config) { c.Database.Members = []rhiza.Member{{}, {}} }},
 		{"one-member", func(c *Config) { c.Database.Rhiza.Members = []rhiza.Member{{}} }},
 		{"peer-address", func(c *Config) { c.Database.PeerAddr = "127.0.0.1:0" }},

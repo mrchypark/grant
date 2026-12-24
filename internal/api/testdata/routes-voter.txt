@@ -41,7 +41,6 @@ GET /api/v1/providers
 GET /api/v2/grpc-capabilities/catalog/{providerId}
 GET /api/v2/http-capabilities/catalog/{providerId}
 GET /healthz
-GET /ops/backups
 GET /ops/providers/{providerId}/enforcers/{pepClientId}
 GET /readyz
 PATCH /api/v1/admin/providers/{providerId}
@@ -84,7 +83,6 @@ POST /api/v2/http-capabilities/decide
 POST /api/v2/providers/{providerId}/authz/batch-check
 POST /api/v2/providers/{providerId}/authz/delegated-check
 POST /api/v2/providers/{providerId}/authz/filter
-POST /ops/backups
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/actions/{actionId}
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/identity-binding
 PUT /api/v1/admin/orgs/{organizationId}/apps/{applicationId}/trust

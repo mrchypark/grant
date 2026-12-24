@@ -4,13 +4,10 @@ go 1.27.5
 
 require (
 	cloud.google.com/go/storage v1.72.0
-	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1
-	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/mrchypark/elysdui v0.23.1
 	github.com/mrchypark/rhiza v0.51.1
-	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/nlnwa/whatwg-url v0.6.2
 	google.golang.org/api v0.319.0
 	google.golang.org/grpc v1.86.0
@@ -25,6 +22,8 @@ require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/iam v1.16.0 // indirect
 	cloud.google.com/go/monitoring v1.33.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.1 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/storage/internal v0.1.0 // indirect
 	github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 // indirect
@@ -80,6 +79,7 @@ require (
 	github.com/mrchypark/latticedb-go v0.17.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
+	github.com/ncruces/go-sqlite3 v0.39.0 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.8.35500 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect

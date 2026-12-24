@@ -188,11 +188,6 @@ func (s *Server) routes() {
 		v, e := s.service.BootstrapOwner(r.Context(), token, org)
 		return map[string]string{"userId": v.UserID, "organizationId": v.OrganizationID}, e
 	})
-	s.route("POST", "/ops/backups", "master", true, 202, func(r *request) (any, error) { return nil, s.service.TriggerBackup(r.Context()) })
-	s.route("GET", "/ops/backups", "master", true, 200, func(r *request) (any, error) {
-		v, e := s.service.ListBackups(r.Context())
-		return map[string]any{"scope": "logical-snapshots", "items": v}, e
-	})
 	s.authorizationRoutes()
 	s.capabilityRoutes()
 	s.grpcCapabilityRoutes()
@@ -201,7 +196,7 @@ func (s *Server) routes() {
 	s.actionMutationRoutes()
 	s.lifecycleRoutes()
 	if s.learner {
-		for _, path := range []string{"/api/v1/admin/providers", "/api/v1/admin/providers/{providerId}/actions", "/api/v1/admin/providers/{providerId}/http-capability-generations", "/api/v1/admin/providers/{providerId}/http-capability-active", "/ops/providers/{providerId}/enforcers/{pepClientId}", "/ops/backups", "/api/v1/admin/bootstrap/owner"} {
+		for _, path := range []string{"/api/v1/admin/providers", "/api/v1/admin/providers/{providerId}/actions", "/api/v1/admin/providers/{providerId}/http-capability-generations", "/api/v1/admin/providers/{providerId}/http-capability-active", "/ops/providers/{providerId}/enforcers/{pepClientId}", "/api/v1/admin/bootstrap/owner"} {
 			s.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 				writeError(w, failure(503, "endpoint requires voter node"))
 			})

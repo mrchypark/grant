@@ -3,7 +3,6 @@ package grant
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 func eligibilityFixture(t *testing.T) (context.Context, *Service, Action) {
@@ -183,66 +182,5 @@ func TestCustomActionEligibilityRequiresOwnerAndPermission(t *testing.T) {
 	lifecycleExec(t, ctx, s, "DELETE FROM role_actions WHERE action_id='organization.permission.manage'")
 	if _, err = s.PatchOperableCustomActionConditional(ctx, "owner", "owner", a.ID, CustomActionPatch{GrantableToApplications: &yes}, snap.ETag); ErrorStatus(err) != 403 {
 		t.Fatalf("owner without permission accepted: %v", err)
-	}
-}
-
-func TestCustomActionEligibilityServicePathRechecksAuthority(t *testing.T) {
-	for _, provider := range []string{"operable", "independent-authz"} {
-		t.Run(provider, func(t *testing.T) {
-			for _, revocation := range []string{"demotion", "permission"} {
-				t.Run(revocation, func(t *testing.T) {
-					_, local, remote, gate := actorRecheckFixture(t)
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					defer cancel()
-					lifecycleExec(t, ctx, local, "UPDATE organization_memberships SET membership_role='owner' WHERE organization_id='owner' AND user_id='owner'")
-					if _, err := local.UpsertServiceProviderAdmin(ctx, ServiceProvider{ID: provider, Name: provider, Active: true}); err != nil {
-						t.Fatal(err)
-					}
-					a, err := local.CreateCustomActionAuthorized(ctx, "owner", "owner", provider, CustomActionInput{Code: organizationCustomNamespace("owner") + "calendar.event.create", Name: "Original", RiskLevel: "low"})
-					if err != nil {
-						t.Fatal(err)
-					}
-					snapshot, err := local.ProviderActionsSnapshotAuthorized(ctx, "owner", "owner", provider)
-					if err != nil {
-						t.Fatal(err)
-					}
-					gate.arm()
-					defer gate.release()
-					done := make(chan error, 1)
-					go func() {
-						yes := true
-						_, err := remote.PatchCustomActionConditional(ctx, "owner", "owner", provider, a.ID, CustomActionPatch{Name: stringPtr("Must not persist"), GrantableToApplications: &yes}, snapshot.ETag)
-						done <- err
-					}()
-					select {
-					case <-gate.reached:
-					case <-ctx.Done():
-						t.Fatal("service did not reach write gate", ctx.Err())
-					}
-					// CAS stages and cleans up payloads as separate writes; pause only once.
-					gate.mu.Lock()
-					gate.paused = false
-					gate.mu.Unlock()
-					if revocation == "demotion" {
-						lifecycleExec(t, ctx, local, "UPDATE organization_memberships SET membership_role='member' WHERE organization_id='owner' AND user_id='owner'")
-					} else {
-						lifecycleExec(t, ctx, local, "DELETE FROM role_actions WHERE action_id='organization.permission.manage'")
-					}
-					gate.release()
-					select {
-					case err = <-done:
-					case <-ctx.Done():
-						t.Fatal("service failed to finish", ctx.Err())
-					}
-					if ErrorStatus(err) != 409 {
-						t.Fatalf("actual service accepted revoked authority: %v", err)
-					}
-					current, err := serviceRow[Action](ctx, local, ReadStrong, "SELECT * FROM actions WHERE id=?", a.ID)
-					if err != nil || current.GrantableToApplications || current.Name != "Original" {
-						t.Fatalf("partial service write: %+v %v", current, err)
-					}
-				})
-			}
-		})
 	}
 }
