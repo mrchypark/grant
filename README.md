@@ -2,7 +2,7 @@
 
 [Task delegation v0.14.0](docs/task-delegation.md) — optional RFC 7662 service authorization.
 
-`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 1.27.5 서비스다. 저장소는 Rhiza v0.50.1의 native Go API를 사용하며 cgo를 사용하지 않는다. 로그인과 외부 identity 확인은 Goauthy / 표준 OIDC(JWKS·Introspection) / 범용 `external-check` 또는 Trusted Gateway가 담당한다.
+`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 서비스다. 저장소는 Rhiza v0.51.1의 native Go API를 사용하며 cgo를 사용하지 않는다. 외부 사용자 토큰 검증은 표준 OIDC JWT/JWKS(RS256·ES256·EdDSA) 로컬 서명 검증으로 처리한다.
 
 배포 이미지 구성(`grant` / `-s3` / `-gcs` / `-az`, `grant-learner`, `grant-learner:<ver>-partition`), `GRANT_PARTITION_DATA_DIR`, Exposure gRPC 연동 방법은 [배포 이미지 및 구성 사용 방법](docs/deployment-images.md)을 따른다.
 
@@ -21,10 +21,12 @@ Exposure 전용 판정과 고정 `plant.get` 계약, 권한 행을 반영하지 
 
 이번 정리는 의도적인 비호환 변경이다. 이전 스키마 checksum을 가진 DB는 시작 시 거부되고 이전 backup도 현재 스키마와 호환되지 않으므로 새 DB로 시작해야 한다. 기존 데이터를 삭제하거나 자동 변환하지 않는다. 폐기한 snapshot 수신 경로는 404를 반환하고 exporter 실행 파일은 더 이상 제공하지 않는다.
 
-- `internal/grant`: 설정, 모델, identity 검증, 권한 서비스, Rhiza 저장소와 스키마
-- `internal/api`: HTTP route, JSON 계약, 인증 경계와 Rauthy proxy
-- `cmd/grant`: 서버와 명시적 데이터 이전 명령
-- `cmd/grant-patch-data-manifest-digest`: canonical manifest digest 도구
+- `internal/grant`: 설정, 모델, JWT/JWKS 검증, 권한 서비스, Rhiza 저장소, Partition PDP와 스키마
+- `internal/api`: HTTP route, gRPC PDP 서버, JSON 계약과 인증 경계
+- `cmd/grant`: Voter 서버와 명시적 데이터 이전 명령
+- `cmd/grant-learner`: 전체 복제 Read-Replica(`replica` 모드) 서버
+- `cmd/grant-partition-learner`: 프로바이더 단위 CQRS Partition PDP gRPC 서버
+- `cmd/grant-admin`: 독립형 관리 UI 서버
 
 ## 개발 검증
 

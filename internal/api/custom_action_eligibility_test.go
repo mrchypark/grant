@@ -23,7 +23,7 @@ func TestOwnerCustomActionEligibilityHTTP(t *testing.T) {
 			call := func(method, path, body, match string, want int) *httptest.ResponseRecorder {
 				t.Helper()
 				r := httptest.NewRequest(method, path, strings.NewReader(body))
-				r.Header.Set("Authorization", "Bearer tok")
+				r.Header.Set("Authorization", mgmtBearer(s))
 				r.Header.Set("X-Organization-ID", "mgmt-org")
 				if body != "" {
 					r.Header.Set("Content-Type", "application/json")
@@ -129,7 +129,7 @@ func TestOwnerCustomActionCatalogVisibilityHTTP(t *testing.T) {
 			call := func(method, path, body, etag string) *httptest.ResponseRecorder {
 				t.Helper()
 				r := httptest.NewRequest(method, path, strings.NewReader(body))
-				r.Header.Set("Authorization", "Bearer tok")
+				r.Header.Set("Authorization", mgmtBearer(s))
 				r.Header.Set("X-Organization-ID", "mgmt-org")
 				if strings.Contains(path, "/orgs/other-org/") {
 					r.Header.Set("X-Organization-ID", "other-org")

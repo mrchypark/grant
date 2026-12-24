@@ -2,32 +2,27 @@ package grant
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
+	"time"
 )
 
-// managementFixture builds a Service with a PocketBase mock and the
-// grant-management provider/action, role binding, and app consent.
-// It creates the managementOrgID org, adds owner as member, and sets
-// up all authorization data so AuthorizePlatformManagement succeeds
-// for token "tok" with action "admin.provider.create".
 func managementFixture(t *testing.T, managementOrgID string) (context.Context, *Service) {
+	ctx, s, _ := managementFixtureJWT(t, managementOrgID)
+	return ctx, s
+}
+
+// managementFixtureJWT builds a Service with a real EdDSA JWKS server and the
+// grant-management provider/action, role binding, and app consent.
+func managementFixtureJWT(t *testing.T, managementOrgID string) (context.Context, *Service, string) {
 	t.Helper()
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"token":  "tok",
-			"record": map[string]any{"id": "pbuser1", "collectionId": "users", "collectionName": "users", "email": "u@t.co", "verified": true, "name": "U"},
-		})
-	}))
-	t.Cleanup(up.Close)
+	jwks := newTestJWKS(t, "grant")
+	bearer := "Bearer " + jwks.sign(t, "pbuser1", "app-1", time.Now().Add(time.Hour))
 	cfg := Config{
 		Security: SecurityConfig{
 			BootstrapUserID:          "owner",
 			ManagementOrganizationID: managementOrgID,
 		},
-		Auth:     AuthConfig{JWT: JWTConfig{JWKSURL: up.URL, Issuer: up.URL, Audience: "grant"}},
+		Auth:     AuthConfig{JWT: JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}},
 		Database: DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: ReadStrong},
 	}
 	store, err := OpenStore(context.Background(), cfg)
@@ -80,7 +75,7 @@ func managementFixture(t *testing.T, managementOrgID string) (context.Context, *
 	if appOrg == "" {
 		appOrg = "owner"
 	}
-	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('app-1',?,?,'App','confidential','server',0,'explicit',1,'ready','owner',?,?)", appOrg, appOrg, nowString(), nowString()); err != nil {
+	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO applications(id,organization_id,slug,name,application_type,app_type,rauthy_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('app-1',?,?,'App','confidential','server','app-1',0,'explicit',1,'ready','owner',?,?)", appOrg, appOrg, nowString(), nowString()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO application_actions(application_id,action_id) VALUES('app-1','grant-management.admin.provider.create')"); err != nil {
@@ -92,12 +87,12 @@ func managementFixture(t *testing.T, managementOrgID string) (context.Context, *
 	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO application_grant_actions(application_grant_id,action_id) VALUES('g1','grant-management.admin.provider.create')"); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, s
+	return ctx, s, bearer
 }
 
 func TestAuthorizePlatformManagementSuccess(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
-	actor, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
+	actor, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,101 +102,101 @@ func TestAuthorizePlatformManagementSuccess(t *testing.T) {
 }
 
 func TestAuthorizePlatformManagementAbsentConfig(t *testing.T) {
-	ctx, s := managementFixture(t, "")
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "", "admin.provider.create")
+	ctx, s, bearer := managementFixtureJWT(t, "")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 503 {
 		t.Fatal("expected 503, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementWrongOrg(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "wrong-org", "admin.provider.create")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "wrong-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementInactiveUser(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	if _, err := s.store.Exec(ctx, "UPDATE users SET active=0 WHERE id='owner'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementNonMember(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	// Remove owner's management org membership
 	if _, err := s.store.Exec(ctx, "DELETE FROM organization_memberships WHERE user_id='owner' AND organization_id='mgmt-org'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementRevokedBinding(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	if _, err := s.store.Exec(ctx, "UPDATE role_bindings SET state='disabled' WHERE id='bind-mgmt'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementAppActionMissing(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	if _, err := s.store.Exec(ctx, "DELETE FROM application_actions WHERE application_id='app-1'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementConsentRevoked(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	if _, err := s.store.Exec(ctx, "UPDATE application_grants SET status='revoked' WHERE id='g1'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}
 }
 
 func TestAuthorizePlatformManagementConsentMissing(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	// Confirm success before mutation
-	if _, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil {
+	if _, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil {
 		t.Fatal("precondition:", err)
 	}
 	if _, err := s.store.Exec(ctx, "DELETE FROM application_grant_actions WHERE application_grant_id='g1'"); err != nil {
@@ -210,7 +205,7 @@ func TestAuthorizePlatformManagementConsentMissing(t *testing.T) {
 	if _, err := s.store.Exec(ctx, "DELETE FROM application_grants WHERE id='g1'"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create")
+	_, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 {
 		t.Fatal("expected 403, got", err)
 	}

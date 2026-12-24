@@ -570,7 +570,7 @@ func TestIndependentObjectDR(t *testing.T) {
 				http.Error(w, "fixture does not authenticate external users", http.StatusUnauthorized)
 			}))
 			t.Cleanup(idp.Close)
-			f.env = append(f.env, "GRANT_RAUTHY_BASE_URL="+idp.URL)
+			f.env = append(f.env, "GRANT_JWT_JWKS_URL="+idp.URL)
 			if err = os.Mkdir(filepath.Join(dir, "docker-config"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -634,7 +634,7 @@ func TestIndependentObjectDR(t *testing.T) {
 				cfg["ObjStoreAzureConnectionString"] = independentAzureConnection(endpoint)
 			}
 			raw, _ := json.Marshal(cfg)
-			f.env = append(f.env, "GRANT_RHIZA_CONFIG_JSON="+string(raw), "GRANT_DATA_DIR="+filepath.Join(dir, "data"), "GRANT_BACKUP_DIR="+filepath.Join(dir, "backup"), "GRANT_NODE_ID="+f.id, "GRANT_CLUSTER_ID="+f.id, "GRANT_CLUSTER_MEMBERS=[]", "GRANT_PEER_ADDR=", "GRANT_RUNTIME_MODE=embedded", "GRANT_LOCAL_NODE_ROLE=voter", "RHIZA_OBJSTORE_DURABILITY=before-ack", "GRANT_BIND_ADDR="+bind, "GRANT_BOOTSTRAP_USER_ID=owner", "GRANT_MASTER_KEY="+f.id+"-master", "GRANT_APP_AUTH_KEY="+f.id+"-app", "GRANT_RAUTHY_CLIENT_ID=fake", "GRANT_RAUTHY_CLIENT_SECRET=fake")
+			f.env = append(f.env, "GRANT_RHIZA_CONFIG_JSON="+string(raw), "GRANT_DATA_DIR="+filepath.Join(dir, "data"), "GRANT_BACKUP_DIR="+filepath.Join(dir, "backup"), "GRANT_NODE_ID="+f.id, "GRANT_CLUSTER_ID="+f.id, "GRANT_CLUSTER_MEMBERS=[]", "GRANT_PEER_ADDR=", "GRANT_RUNTIME_MODE=embedded", "GRANT_LOCAL_NODE_ROLE=voter", "RHIZA_OBJSTORE_DURABILITY=before-ack", "GRANT_BIND_ADDR="+bind, "GRANT_BOOTSTRAP_USER_ID=owner", "GRANT_MASTER_KEY="+f.id+"-master", "GRANT_APP_AUTH_KEY="+f.id+"-app")
 			if provider.name == "gcs-scale" {
 				f.env = append(f.env, "GRANT_INDEPENDENT_GCS_SCALE=1")
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testCapabilityCatalog(t *testing.T, generation uint64) (StageHttpCapabilityGeneration, []Action) {
@@ -247,8 +248,10 @@ func TestOrglessBatchDecisionRequiresRootAndEveryChild(t *testing.T) {
 }
 
 func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
-	ctx := context.WithValue(context.Background(), replicaIdentityKey{}, ExternalIdentity{Provider: "rauthy", ExternalUserID: "batch-user", ClientID: "batch-client", Active: true})
-	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep", ManagementApplicationID: "batch-app"}}
+	jwks := newTestJWKS(t, "grant")
+	bearer := "Bearer " + jwks.sign(t, "batch-user", "batch-client", time.Now().Add(time.Hour))
+	ctx := context.Background()
+	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep", ManagementApplicationID: "batch-app"}, Auth: AuthConfig{JWT: JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}}
 	store, err := OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +260,7 @@ func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
 	if err = store.EnsureBootstrapData(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.BindIdentityToUser(ctx, BindIdentityInput{UserID: "conalog-grant", Provider: "rauthy", ExternalUserID: "batch-user", DisplayName: "Batch user", Active: true}); err != nil {
+	if _, err = store.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES(?,'conalog-grant','jwks','','','batch-user','now','now','now')", requestID()); err != nil {
 		t.Fatal(err)
 	}
 	client := "batch-client"
@@ -318,13 +321,14 @@ func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
 	}
 	root := byID["patch-data.batch"]
 	input := batchEvidenceInput(t, stage, root, []HttpBatchChild{batchEvidenceChild(byID["files.update.0"], 0, "aaaaaaaaaaaaaaa"), batchEvidenceChild(byID["files.delete.0"], 1, "bbbbbbbbbbbbbbb")})
+	input.ProviderCredentialDigest = CredentialDigest(bearer)
 	check := func(want bool) {
 		t.Helper()
 		org := "conalog-grant"
 		if orgless {
 			org = ""
 		}
-		decision, e := svc.DecideHttpCapability(ctx, "token", org, input)
+		decision, e := svc.DecideHttpCapability(ctx, bearer, org, input)
 		if e != nil || decision.Allowed != want || decision.BatchDigest != input.BatchDigest {
 			t.Fatal("batch decision", want, decision, e)
 		}
@@ -360,6 +364,6 @@ func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
 	}
 	check(false)
 	if !orgless {
-		t.Run("response-fence", func(t *testing.T) { testResponseDecisionInGrant(t, ctx, svc, stage) })
+		t.Run("response-fence", func(t *testing.T) { testResponseDecisionInGrant(t, ctx, svc, bearer, stage) })
 	}
 }

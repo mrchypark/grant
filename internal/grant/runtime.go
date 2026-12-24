@@ -14,25 +14,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 type Statement = rhiza.SQLStatement
-type replicaSyncCall struct {
-	done chan struct{}
-	err  error
-}
 type Store struct {
 	db            *rhiza.DB
 	managed       *managedruntime.Runtime
 	replica       *rhiza.ReadReplica
 	cfg           Config
-	fenceOnce     sync.Once
-	fenceClient   *http.Client
-	lastFenceNode atomic.Uint64
-	syncMu        sync.Mutex
-	syncCall      *replicaSyncCall
+	remoteHTTPOnce sync.Once
+	remoteHTTP     *http.Client
 	dirtyTracker  *partitionDirtyTracker
 	dirtyInitOnce sync.Once
 	feedMu        sync.Mutex
@@ -40,7 +32,7 @@ type Store struct {
 	feedScopes    map[string]partition.Scope
 	// Optional observer used by package tests to coordinate real replica queries
 	// with concurrent authority mutations. It cannot replace query results.
-	afterReplicaQuery func(context.Context, string)
+	afterPinnedQuery func(context.Context, string)
 }
 
 func requestID() string {
@@ -257,23 +249,23 @@ func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 	}
 	return nil
 }
-func (s *Store) readFenceClient() *http.Client {
-	s.fenceOnce.Do(func() {
+func (s *Store) remoteHTTPClient() *http.Client {
+	s.remoteHTTPOnce.Do(func() {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
 		transport.MaxIdleConns = 64
 		transport.MaxIdleConnsPerHost = 32
-		s.fenceClient = &http.Client{
+		s.remoteHTTP = &http.Client{
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	})
-	return s.fenceClient
+	return s.remoteHTTP
 }
 func (s *Store) Close() error {
 	s.stopPartitionReconciler()
-	if s.fenceClient != nil {
-		s.fenceClient.CloseIdleConnections()
+	if s.remoteHTTP != nil {
+		s.remoteHTTP.CloseIdleConnections()
 	}
 	if s.replica != nil {
 		return s.replica.Close()
@@ -302,7 +294,7 @@ func (s *Store) Query(ctx context.Context, consistency, sql string, args ...any)
 	return rows, nil
 }
 func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...any) (rhiza.QueryResponse, error) {
-	if scope := readScope(ctx); scope != nil {
+	if scope := pinnedReadScope(ctx); scope != nil {
 		var result rhiza.QueryResponse
 		var e error
 		req := rhiza.QueryRequest{SQL: sql, Args: sqlArgs(args), Consistency: rhiza.ConsistencyLocal}
@@ -322,8 +314,8 @@ func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...a
 		}
 		scope.slot = result.AppliedSlot
 		scope.pinned = true
-		if s.afterReplicaQuery != nil {
-			s.afterReplicaQuery(ctx, sql)
+		if s.afterPinnedQuery != nil {
+			s.afterPinnedQuery(ctx, sql)
 		}
 		return result, nil
 	}
@@ -402,7 +394,7 @@ func sqlArgs(args []any) []any {
 	return out
 }
 func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhiza.ExecuteResponse, error) {
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		return rhiza.ExecuteResponse{}, serviceError(503, "unavailable: read-only decision cannot mutate authority")
 	}
 	if s.cfg.Database.LocalNodeRole == "learner" {

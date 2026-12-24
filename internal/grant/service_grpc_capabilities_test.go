@@ -44,7 +44,8 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 	ctx := context.Background()
 	f := newPrincipalHTTPFixture(t)
 	s := f.svc
-	const provider, org, token = "patch-data", "conalog-grant", "Bearer token"
+	const provider, org = "patch-data", "conalog-grant"
+	token := f.bearer
 	cap := GRPCCapability{
 		CapabilityID: "files.update", Version: 1, Enabled: true, FullMethod: "/patch.Files/Update",
 		DescriptorDigest: sha256Text("descriptor"), ActionID: *f.caps["files.update.0"].ActionID,
@@ -88,7 +89,6 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 	}
 	decide := func(input GRPCCapabilityDecisionInput, allowed bool, reason string) {
 		t.Helper()
-		before := f.calls.Load()
 		out, err := s.DecideGRPCCapability(ctx, token, org, input)
 		if err != nil || out.Allowed != allowed || out.Reason != reason ||
 			out.GRPCCapabilityDecisionInput != input || out.OrganizationID != org || out.ActionID != cap.ActionID ||
@@ -96,9 +96,6 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 			t.Fatalf("bad decision: %+v %v", out, err)
 		}
 		checkGRPCLifetime(t, out.IssuedAt, out.ExpiresAt, 5*time.Second)
-		if f.calls.Load() != before+1 {
-			t.Fatal("expected one fresh identity verification per decision")
-		}
 	}
 	decide(in, false, "no_matching_binding")
 	f.bind(t, "grpc-file", in.ResourceType, in.ResourceID)
@@ -152,7 +149,7 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 	// Revoke after the catalog read. The decision must retry against one snapshot,
 	// without re-verifying the external credential on the local retry.
 	catalogReads := 0
-	s.store.afterReplicaQuery = func(_ context.Context, sql string) {
+	s.store.afterPinnedQuery = func(_ context.Context, sql string) {
 		if strings.Contains(sql, "provider_grpc_capability_active") {
 			catalogReads++
 			if catalogReads == 1 {
@@ -161,7 +158,7 @@ func TestGRPCCapabilityDecisionAndRevocation(t *testing.T) {
 		}
 	}
 	decide(in, false, "no_matching_binding")
-	s.store.afterReplicaQuery = nil
+	s.store.afterPinnedQuery = nil
 	if catalogReads < 2 {
 		t.Fatalf("expected the changed snapshot to be retried, got %d catalog reads", catalogReads)
 	}

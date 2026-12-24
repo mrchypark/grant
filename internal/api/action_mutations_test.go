@@ -23,7 +23,7 @@ func TestOwnerScopedOperableActionHTTPContract(t *testing.T) {
 	call := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 		r.Header.Set("X-Organization-ID", org)
 		if body != "" {
 			r.Header.Set("Content-Type", "application/json")
@@ -104,7 +104,7 @@ func TestPrivateOpsCannotUseManagementBearer(t *testing.T) {
 		{"PUT", "/ops/providers/grant-management/enforcers/pep", `{"lifecycle":"active"}`},
 	} {
 		r := httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader(endpoint.body))
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 		r.Header.Set("X-Organization-ID", "mgmt-org")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -130,7 +130,7 @@ func TestOwnerBootstrapAndSeparateApplicationRegistration(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("X-Grant-Master-Key", "master-secret")
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 		r.Header.Set("X-Organization-ID", "fresh-org")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

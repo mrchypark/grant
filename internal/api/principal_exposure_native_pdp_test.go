@@ -89,7 +89,6 @@ func exercisePrincipalExposureNativePDP(t *testing.T, ctx context.Context, binar
 	}
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + peerAddr, PublicKey: rhiza.PeerPublicKey(cluster, "voter", "voter-only")}
 	f := newPrincipalExposureSystemWithDB(t, ctx, func(db *grant.DatabaseConfig) {
-		db.ReadFenceKey = strings.Repeat("f", 40)
 		db.RemoteAPISecret = strings.Repeat("w", 40)
 		db.Rhiza = rhiza.Config{
 			ClusterID: cluster, NodeID: "voter", PeerAddr: peerAddr, PeerToken: "voter-only",

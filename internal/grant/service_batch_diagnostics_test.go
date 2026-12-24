@@ -76,7 +76,7 @@ func TestBatchReadFailureDiagnostics(t *testing.T) {
 	output := captureBatchDiagnostics(t)
 	// A caller-owned fence takes the read path; missing PEP configuration fails
 	// deterministically before any token or request data can reach the log.
-	ctx := context.WithValue(context.Background(), replicaReadKey{}, &replicaRead{})
+	ctx := context.WithValue(context.Background(), pinnedReadKey{}, &pinnedRead{})
 	want := func() error { _, err := service.configuredPEP(ctx, "private-provider"); return err }()
 	allowed, reason, err := service.batchDecision(ctx, "secret-token", "secret-org", HttpCapabilityDecisionInput{ProviderID: "private-provider"}, applicationAuthorizationContext{})
 	if allowed || reason != "" || err == nil || want == nil || err.Error() != want.Error() || ErrorStatus(err) != ErrorStatus(want) {
@@ -108,7 +108,7 @@ func TestBatchSnapshotRetryDiagnostics(t *testing.T) {
 				attempts++
 				diagnostic.ctx, diagnostic.stage = ctx, "authorization"
 				if exhausted || attempts == 1 {
-					readScope(ctx).changed = true
+					pinnedReadScope(ctx).changed = true
 					return false, errors.New("private discarded snapshot error")
 				}
 				return true, nil

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-func managementPrincipalFixture(t *testing.T) (context.Context, *Service, HttpCapabilityDecisionInput, *int) {
+func managementPrincipalFixture(t *testing.T) (context.Context, *Service, HttpCapabilityDecisionInput, string, *int) {
 	t.Helper()
-	ctx, s, identity, calls := principalLocalFixture(t)
+	ctx, s, identity, bearer, calls := principalLocalFixtureJWT(t)
 	s.cfg.Security.ManagementOrganizationID = "owner"
 	s.cfg.Security.HTTPCapabilityPEPClientID = "management-pep"
 	if _, err := s.UpsertServiceProviderAdmin(ctx, ServiceProvider{ID: "grant-management", Name: "Grant Management", Active: true}); err != nil {
@@ -43,25 +43,25 @@ func managementPrincipalFixture(t *testing.T) (context.Context, *Service, HttpCa
 		input := batchChildInput(batchEvidenceInput(t, stage, cap, nil), batchEvidenceChild(cap, 0, "grant"))
 		input.ProviderID, input.PEPClientID = "grant-management", "management-pep"
 		input.WireVersion, input.PEPPolicyRevision = 2, 1
-		input.ProviderCredentialDigest = CredentialDigest("Bearer opaque-token")
+		input.ProviderCredentialDigest = CredentialDigest(bearer)
 		input.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: identity.ExternalUserID, Audience: identity.TokenAudience}
-		return ctx, s, input, calls
+		return ctx, s, input, bearer, calls
 	}
 	t.Fatal("canonical platform capability missing")
-	return ctx, s, HttpCapabilityDecisionInput{}, calls
+	return ctx, s, HttpCapabilityDecisionInput{}, "", calls
 }
 
 func TestManagementUserPEPWithoutApplications(t *testing.T) {
-	ctx, s, input, _ := managementPrincipalFixture(t)
-	actor, err := s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+	ctx, s, input, bearer, _ := managementPrincipalFixture(t)
+	actor, err := s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 	if err != nil || actor != "owner" {
 		t.Fatalf("native platform actor=%q err=%v", actor, err)
 	}
-	decision, err := s.DecideHttpCapability(ctx, "Bearer opaque-token", "owner", input)
+	decision, err := s.DecideHttpCapability(ctx, bearer, "owner", input)
 	if err != nil || !decision.Allowed {
 		t.Fatalf("platform PDP decision=%+v err=%v", decision, err)
 	}
-	if _, err = s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.update"); err == nil || ErrorStatus(err) != 403 {
+	if _, err = s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.update"); err == nil || ErrorStatus(err) != 403 {
 		t.Fatalf("ungranted platform action accepted: %v", err)
 	}
 	if lifecycleCount(t, ctx, s, "SELECT id FROM applications") != 0 {
@@ -72,11 +72,11 @@ func TestManagementUserPEPWithoutApplications(t *testing.T) {
 func TestManagementUserPEPRequiresConfiguredOrganization(t *testing.T) {
 	for _, configuredOrg := range []string{"", "operator-org"} {
 		t.Run(configuredOrg, func(t *testing.T) {
-			ctx, s, input, _ := managementPrincipalFixture(t)
+			ctx, s, input, bearer, _ := managementPrincipalFixture(t)
 			// The tenant owner really holds the exact platform role; it cannot
 			// override the operator's configured organization boundary.
 			s.cfg.Security.ManagementOrganizationID = configuredOrg
-			actor, err := s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+			actor, err := s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 			status := 403
 			if configuredOrg == "" {
 				status = 503
@@ -84,7 +84,7 @@ func TestManagementUserPEPRequiresConfiguredOrganization(t *testing.T) {
 			if err == nil || ErrorStatus(err) != status || actor != "" {
 				t.Fatalf("native platform boundary actor=%q err=%v", actor, err)
 			}
-			decision, err := s.DecideHttpCapability(ctx, "Bearer opaque-token", "owner", input)
+			decision, err := s.DecideHttpCapability(ctx, bearer, "owner", input)
 			if err != nil || decision.Allowed || decision.Reason != "platform_management_organization_required" {
 				t.Fatalf("platform PDP boundary decision=%+v err=%v", decision, err)
 			}
@@ -105,13 +105,13 @@ func TestManagementUserPEPFailClosed(t *testing.T) {
 		{"revoked role", "UPDATE role_bindings SET state='revoked' WHERE id='management-user'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, s, input, _ := managementPrincipalFixture(t)
+			ctx, s, input, bearer, _ := managementPrincipalFixture(t)
 			lifecycleExec(t, ctx, s, tc.sql)
-			actor, err := s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+			actor, err := s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 			if err == nil || ErrorStatus(err) != 403 || actor != "" {
 				t.Fatalf("native platform authorization did not fail closed: actor=%q err=%v", actor, err)
 			}
-			decision, err := s.DecideHttpCapability(ctx, "Bearer opaque-token", "owner", input)
+			decision, err := s.DecideHttpCapability(ctx, bearer, "owner", input)
 			if decision.Allowed || err != nil && ErrorStatus(err) != 403 {
 				t.Fatalf("platform PDP did not fail closed: decision=%+v err=%v", decision, err)
 			}
@@ -120,35 +120,35 @@ func TestManagementUserPEPFailClosed(t *testing.T) {
 }
 
 func TestManagementForeignPEPDoesNotSelectUserMode(t *testing.T) {
-	ctx, s, _, _ := managementPrincipalFixture(t)
+	ctx, s, _, bearer, _ := managementPrincipalFixture(t)
 	mode := "user"
 	if _, err := s.SetProviderPepClientAdmin(ctx, "grant", "foreign-pep", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
 	s.cfg.Security.HTTPCapabilityPEPClientID = "foreign-pep"
-	actor, err := s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+	actor, err := s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 || actor != "" {
 		t.Fatalf("foreign provider policy selected user authorization: actor=%q err=%v", actor, err)
 	}
 	s.cfg.Security.HTTPCapabilityPEPClientID = ""
-	actor, err = s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+	actor, err = s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 	if err == nil || ErrorStatus(err) != 403 || actor != "" {
 		t.Fatalf("unconfigured PEP bypassed legacy application admission: actor=%q err=%v", actor, err)
 	}
 }
 
 func TestManagementApplicationPEPPreservesAdmission(t *testing.T) {
-	ctx, s := managementFixture(t, "mgmt-org")
+	ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 	s.cfg.Security.HTTPCapabilityPEPClientID = "management-pep"
 	mode := "application"
 	if _, err := s.SetProviderPepClientAdmin(ctx, "grant-management", "management-pep", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
-	if actor, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil || actor != "owner" {
+	if actor, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil || actor != "owner" {
 		t.Fatalf("legacy application authorization changed: actor=%q err=%v", actor, err)
 	}
 	lifecycleExec(t, ctx, s, "DELETE FROM application_actions WHERE application_id='app-1'")
-	if actor, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err == nil || ErrorStatus(err) != 403 || actor != "" {
+	if actor, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err == nil || ErrorStatus(err) != 403 || actor != "" {
 		t.Fatalf("application admission bypassed: actor=%q err=%v", actor, err)
 	}
 }
@@ -160,7 +160,7 @@ func TestManagementApplicationPEPCompatibility(t *testing.T) {
 		{"missing canonical policy", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, s := managementFixture(t, "mgmt-org")
+			ctx, s, bearer := managementFixtureJWT(t, "mgmt-org")
 			s.cfg.Security.HTTPCapabilityPEPClientID = "management-pep"
 			if tc.provider != "" {
 				mode := "application"
@@ -171,11 +171,11 @@ func TestManagementApplicationPEPCompatibility(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if actor, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err != nil || actor != "owner" {
+			if actor, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err != nil || actor != "owner" {
 				t.Fatalf("legacy application authorization changed: actor=%q err=%v", actor, err)
 			}
 			lifecycleExec(t, ctx, s, "DELETE FROM application_actions WHERE application_id='app-1'")
-			if actor, err := s.AuthorizePlatformManagement(ctx, "tok", "mgmt-org", "admin.provider.create"); err == nil || ErrorStatus(err) != 403 || actor != "" {
+			if actor, err := s.AuthorizePlatformManagement(ctx, bearer, "mgmt-org", "admin.provider.create"); err == nil || ErrorStatus(err) != 403 || actor != "" {
 				t.Fatalf("legacy application admission bypassed: actor=%q err=%v", actor, err)
 			}
 		})
@@ -189,10 +189,10 @@ func TestManagementUserPEPModeChangeIsFenced(t *testing.T) {
 			name = "native"
 		}
 		t.Run(name, func(t *testing.T) {
-			ctx, s, input, calls := managementPrincipalFixture(t)
+			ctx, s, input, bearer, calls := managementPrincipalFixture(t)
 			before := *calls
 			policyReads := 0
-			s.store.afterReplicaQuery = func(_ context.Context, sql string) {
+			s.store.afterPinnedQuery = func(_ context.Context, sql string) {
 				if strings.Contains(sql, "provider_pep_clients") {
 					policyReads++
 					if policyReads == 1 {
@@ -200,22 +200,22 @@ func TestManagementUserPEPModeChangeIsFenced(t *testing.T) {
 					}
 				}
 			}
-			defer func() { s.store.afterReplicaQuery = nil }()
+			defer func() { s.store.afterPinnedQuery = nil }()
 			var err error
 			if native {
 				var actor string
-				actor, err = s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
+				actor, err = s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
 				if actor != "" {
 					t.Fatal("stale native actor returned")
 				}
 			} else {
 				var decision HttpCapabilityDecision
-				decision, err = s.DecideHttpCapability(ctx, "Bearer opaque-token", "owner", input)
+				decision, err = s.DecideHttpCapability(ctx, bearer, "owner", input)
 				if decision.Allowed {
 					t.Fatal("stale PDP allow returned")
 				}
 			}
-			if err == nil || ErrorStatus(err) != 403 || policyReads < 2 || *calls-before != 1 {
+			if err == nil || ErrorStatus(err) != 403 || policyReads < 2 || *calls-before != 0 {
 				t.Fatalf("mode change escaped snapshot retry: err=%v policyReads=%d validations=%d", err, policyReads, *calls-before)
 			}
 		})
@@ -223,16 +223,16 @@ func TestManagementUserPEPModeChangeIsFenced(t *testing.T) {
 }
 
 func TestManagementUserPEPUnstableSnapshotDenied(t *testing.T) {
-	ctx, s, _, calls := managementPrincipalFixture(t)
+	ctx, s, _, bearer, calls := managementPrincipalFixture(t)
 	before := *calls
 	queries := 0
-	s.store.afterReplicaQuery = func(_ context.Context, _ string) {
+	s.store.afterPinnedQuery = func(_ context.Context, _ string) {
 		queries++
 		lifecycleExec(t, context.Background(), s, "UPDATE users SET display_name=? WHERE id='owner'", requestID())
 	}
-	defer func() { s.store.afterReplicaQuery = nil }()
-	actor, err := s.AuthorizePlatformManagement(ctx, "Bearer opaque-token", "owner", "admin.provider.create")
-	if err == nil || ErrorStatus(err) != 503 || actor != "" || queries != 3 || *calls-before != 1 {
+	defer func() { s.store.afterPinnedQuery = nil }()
+	actor, err := s.AuthorizePlatformManagement(ctx, bearer, "owner", "admin.provider.create")
+	if err == nil || ErrorStatus(err) != 503 || actor != "" || queries != 3 || *calls-before != 0 {
 		t.Fatalf("unstable snapshot authorized: actor=%q err=%v queries=%d validations=%d", actor, err, queries, *calls-before)
 	}
 }

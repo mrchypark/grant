@@ -86,7 +86,7 @@ type jwkKey struct {
 const unknownKidNegativeTTL = 10 * time.Second
 
 func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client, cache *jwksCache, authorization string) (ExternalIdentity, error) {
-	token, err := rauthyBearer(authorization)
+	token, err := parseBearerToken(authorization)
 	if err != nil {
 		return ExternalIdentity{}, err
 	}

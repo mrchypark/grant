@@ -45,7 +45,7 @@ func TestAdminHttpCapabilityGenerationRead(t *testing.T) {
 			r.Header.Set("X-Grant-Master-Key", "master-secret")
 		}
 		if credential == "bearer" || credential == "invalid-master" {
-			r.Header.Set("Authorization", "Bearer tok")
+			r.Header.Set("Authorization", mgmtBearer(s))
 		}
 		if credential == "invalid-master" {
 			r.Header.Set("X-Grant-Master-Key", "invalid")

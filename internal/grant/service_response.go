@@ -168,7 +168,7 @@ func (s *Service) responseDecision(ctx context.Context, token, org string, input
 	}
 	var allowed bool
 	var err error
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		allowed, err = read(ctx)
 	} else {
 		if !s.store.hasLocalDB() {

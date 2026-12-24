@@ -17,7 +17,7 @@ func (s *Service) recordScopeDecision(ctx context.Context, provider string, cap 
 		}
 		return s.authorizedRecordScope(ctx, provider, cap, principal)
 	}
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		return read(ctx)
 	}
 	if !s.store.hasLocalDB() {

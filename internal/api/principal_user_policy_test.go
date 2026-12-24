@@ -131,7 +131,7 @@ func TestPEPPolicyHTTPManagementBoundary(t *testing.T) {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"lifecycle":"active"}`))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Grant-App-Auth-Key", "app-secret")
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 		r.Header.Set("If-None-Match", "*")
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -203,7 +203,7 @@ func TestHTTPDecisionRejectsNegativePolicyRevision(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/v2/http-capabilities/decide", strings.NewReader(string(raw)))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Grant-App-Auth-Key", "app-secret")
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", mgmtBearer(s))
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	if w.Code != 422 {

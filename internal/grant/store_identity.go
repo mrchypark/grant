@@ -3,7 +3,6 @@ package grant
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 type ExternalIdentityMaterialization struct {
@@ -101,27 +100,6 @@ type GoauthyIdentityLinkInput struct {
 	ExistingUserID, Issuer, Subject, ExpectedEmail string
 }
 
-// LinkGoauthyIdentityToExistingUser records an operator-attested subject mapping.
-// It deliberately does not infer identity ownership from email or alter the user.
-func (s *Store) LinkGoauthyIdentityToExistingUser(ctx context.Context, in GoauthyIdentityLinkInput) error {
-	if in.ExistingUserID == "" || in.Subject == "" || in.Subject != strings.TrimSpace(in.Subject) || in.ExpectedEmail == "" {
-		return serviceError(422, "invalid Goauthy identity link")
-	}
-	now := nowString()
-	statements := []Statement{
-		assertion("SELECT 1 FROM users WHERE id=? AND active=1 AND email=?", in.ExistingUserID, in.ExpectedEmail),
-		assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM user_identities WHERE provider='goauthy' AND issuer=? AND collection_id='' AND external_user_id=? AND user_id<>?)", in.Issuer, in.Subject, in.ExistingUserID),
-		{SQL: "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) SELECT ?,id,'goauthy',?,'',?,email,display_name,NULL,?,? FROM users WHERE id=? AND active=1 AND email=? ON CONFLICT(provider,issuer,collection_id,external_user_id) DO NOTHING", Args: []any{requestID(), in.Issuer, in.Subject, now, now, in.ExistingUserID, in.ExpectedEmail}},
-		assertion("SELECT 1 FROM user_identities WHERE provider='goauthy' AND issuer=? AND collection_id='' AND external_user_id=? AND user_id=?", in.Issuer, in.Subject, in.ExistingUserID),
-	}
-	if err := s.Transaction(ctx, statements); err != nil {
-		if strings.Contains(err.Error(), "transaction rejected") {
-			return serviceError(409, "Goauthy identity link conflict")
-		}
-		return err
-	}
-	return nil
-}
 func (s *Store) EnrollActiveMember(ctx context.Context, org, user string) (OrganizationMembership, error) {
 	now := nowString()
 	q := Statement{SQL: "INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) SELECT ?,?,?,'member','active',?,? FROM users u JOIN organizations o ON o.id=? WHERE u.id=? AND u.active=1 AND o.inactivated_at IS NULL ON CONFLICT(organization_id,user_id) DO UPDATE SET status='active',updated_at=excluded.updated_at WHERE organization_memberships.membership_role='member'", Args: []any{requestID(), org, user, now, now, org, user}, ExpectedRowsAffected: requireOne()}
@@ -135,28 +113,6 @@ func (s *Store) EnrollActiveMember(ctx context.Context, org, user string) (Organ
 	return decodeRow[OrganizationMembership](r[0])
 }
 
-type BindIdentityInput struct {
-	UserID, Provider, ExternalUserID string
-	Email                            *string
-	DisplayName                      string
-	Active, AllowRebind              bool
-}
-
-func (s *Store) BindIdentityToUser(ctx context.Context, in BindIdentityInput) (User, error) {
-	if in.Provider != "rauthy" {
-		return User{}, fmt.Errorf("unqualified binding is only supported for Rauthy")
-	}
-	now := nowString()
-	ss := []Statement{assertion("SELECT 1 FROM users WHERE id=?", in.UserID)}
-	if !in.AllowRebind {
-		ss = append(ss, assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND external_user_id=? AND user_id<>?)", in.Provider, in.ExternalUserID, in.UserID))
-	}
-	ss = append(ss, Statement{SQL: "UPDATE users SET email=COALESCE(?,email),display_name=? WHERE id=?", Args: []any{in.Email, in.DisplayName, in.UserID}, ExpectedRowsAffected: requireOne()}, Statement{SQL: "INSERT INTO user_identities(id,user_id,provider,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,issuer,collection_id,external_user_id) DO UPDATE SET user_id=excluded.user_id,email_snapshot=excluded.email_snapshot,display_name_snapshot=excluded.display_name_snapshot,last_seen_at=excluded.last_seen_at,updated_at=excluded.updated_at", Args: []any{requestID(), in.UserID, in.Provider, in.ExternalUserID, in.Email, in.DisplayName, now, now, now}})
-	if e := s.Transaction(ctx, ss); e != nil {
-		return User{}, e
-	}
-	return s.GetUserWithConsistency(ctx, in.UserID, ReadStrong)
-}
 func (s *Store) BootstrapOwnerAtomic(ctx context.Context, c OwnerBootstrapCommand) (OwnerBootstrapResult, error) {
 	var out OwnerBootstrapResult
 	u, e := s.resolveScopedIdentity(ctx, c.Identity, ReadStrong)

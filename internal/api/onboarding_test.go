@@ -4,23 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/mrchypark/grant/internal/grant"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrglessHTTPOnboardingAndOwnOrganization(t *testing.T) {
 	ctx := context.Background()
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "record": map[string]any{"id": "newuser12345678", "collectionId": "users", "collectionName": "users", "name": "New user"}})
-	}))
-	defer idp.Close()
-	cfg := grant.Config{Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	jwks := newTestJWKS(t, "grant")
+	bearer := "Bearer " + jwks.sign(t, "newuser12345678", "onboarding-app", time.Now().Add(time.Hour))
+	cfg := grant.Config{Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +38,7 @@ func TestOrglessHTTPOnboardingAndOwnOrganization(t *testing.T) {
 	call := func(method, path, body, org string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", bearer)
 		if org != "" {
 			r.Header.Set("X-Organization-ID", org)
 		}
@@ -120,7 +114,7 @@ func TestOrglessHTTPOnboardingAndOwnOrganization(t *testing.T) {
 		t.Fatalf("repeat ensure wrote domain rows: got=%v want=%v", got, afterEnsure)
 	}
 	call("GET", "/api/v1/me", "", "", 200)
-	current, err := svc.CurrentUser(ctx, "Bearer tok", "", grant.ReadStrong)
+	current, err := svc.CurrentUser(ctx, bearer, "", grant.ReadStrong)
 	if err != nil || current.User.DisplayName != "Custom profile" {
 		t.Fatalf("ensure updated profile: user=%+v err=%v", current.User, err)
 	}
@@ -148,7 +142,7 @@ func TestOrglessHTTPOnboardingAndOwnOrganization(t *testing.T) {
 	call("PUT", "/api/v1/orgs/new-org/members/conalog-grant", "", "new-org", 200)
 	owner := call("GET", "/api/v1/orgs/new-org/owner", "", "new-org", 200)
 	r := httptest.NewRequest("PUT", "/api/v1/orgs/new-org/owner", strings.NewReader(`{"ownerUserId":"conalog-grant"}`))
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", bearer)
 	r.Header.Set("X-Organization-ID", "new-org")
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("If-Match", owner.Header().Get("ETag"))

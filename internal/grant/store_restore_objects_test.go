@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,18 +97,14 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 				}
 			})
 			verifyRestoredTables(t, ctx, voter, snap)
-			cfg.Database.ReadFenceKey = strings.Repeat("f", 40)
-			voter.cfg.Database.ReadFenceKey = cfg.Database.ReadFenceKey
-			fence := httptest.NewServer(voter.RuntimeHandler())
-			t.Cleanup(fence.Close)
 			member, err := rhiza.NewReplicaMember(c.ClusterID, c.Members[0])
 			if err != nil {
 				t.Fatal(err)
 			}
 			learnerCfg := cfg
 			learnerCfg.Database.DataDir = t.TempDir()
+			learnerCfg.Database.RuntimeMode = "replica"
 			learnerCfg.Database.LocalNodeRole = "learner"
-			learnerCfg.Database.RemoteNodes = []string{fence.URL}
 			learnerCfg.Database.Rhiza.PeerToken = ""
 			learnerCfg.Database.Replica = rhiza.ReplicaConfig{ClusterID: c.ClusterID, ReplicaID: "restore-reader", AdminToken: c.AdminToken, Members: []rhiza.ReplicaMember{member}, SyncInterval: time.Hour}
 			learner, err := OpenStore(ctx, learnerCfg)
@@ -124,25 +119,21 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 					}
 				}
 			})
-			svc := NewService(learnerCfg, learner)
-			_, err = localReplicaRead(ctx, svc, func(readCtx context.Context) (bool, error) {
-				rows, err := learner.Query(readCtx, ReadLocal, "SELECT display_name FROM users WHERE id='import-preserved'")
-				if err == nil && (len(rows) != 1 || rowString(rows[0], "display_name") != "Preserved") {
-					t.Fatal("passive learner lost imported identity")
-				}
-				return true, err
-			})
-			if err != nil {
+			if err := learner.replica.Sync(ctx); err != nil {
 				t.Fatal(err)
 			}
+			rows, err := learner.Query(ctx, ReadLocal, "SELECT display_name FROM users WHERE id='import-preserved'")
+			if err != nil || len(rows) != 1 || rowString(rows[0], "display_name") != "Preserved" {
+				t.Fatalf("passive learner lost imported identity: rows=%v err=%v", rows, err)
+			}
 			checkRole := func(readCtx context.Context) (bool, error) {
-				decisions, err := learner.EvaluateUserActions(readCtx, []UserActionCheck{{UserID: "conalog-grant", OrganizationID: "conalog-grant", ProviderID: "grant", ActionID: "organization.group.manage", ResourceType: "organization", ResourceID: "conalog-grant", Consistency: ReadStrong}})
+				decisions, err := learner.EvaluateUserActions(readCtx, []UserActionCheck{{UserID: "conalog-grant", OrganizationID: "conalog-grant", ProviderID: "grant", ActionID: "organization.group.manage", ResourceType: "organization", ResourceID: "conalog-grant", Consistency: ReadLocal}})
 				if err != nil {
 					return false, err
 				}
 				return decisions[0].Allowed, nil
 			}
-			if allowed, err := localReplicaRead(ctx, svc, checkRole); err != nil || !allowed {
+			if allowed, err := checkRole(ctx); err != nil || !allowed {
 				t.Fatal("restored owner authorization missing before async revocation")
 			}
 			now := nowString()
@@ -157,27 +148,16 @@ func TestSingleVoterRestoreObjectAdapters(t *testing.T) {
 			if err != nil || learner.replica.Status().AppliedSlot >= ack.AppliedSlot {
 				t.Fatal("test did not establish a learner behind the acknowledged async write")
 			}
-			var observedSlot uint64
-			allowed, err := localReplicaRead(ctx, svc, func(readCtx context.Context) (bool, error) {
-				rows, err := learner.Query(readCtx, ReadLocal, "SELECT id FROM users WHERE id='async-next-owner'")
-				if err != nil {
-					return false, err
-				}
-				if len(rows) != 1 {
-					t.Fatal("fresh fence missed the acknowledged async write")
-				}
-				allowed, err := checkRole(readCtx)
-				if err == nil {
-					observedSlot = readScope(readCtx).slot
-				}
-				return allowed, err
-			})
-			if err != nil || allowed || observedSlot < ack.AppliedSlot {
-				t.Fatal("fresh learner fence failed to observe async write and revocation")
+			if err := learner.replica.Sync(ctx); err != nil {
+				t.Fatal(err)
 			}
-			fence.Close()
-			if _, err := localReplicaRead(ctx, svc, func(context.Context) (bool, error) { return true, nil }); ErrorStatus(err) != 503 {
-				t.Fatal("disconnected fence did not fail closed")
+			rows, err = learner.Query(ctx, ReadLocal, "SELECT id FROM users WHERE id='async-next-owner'")
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("replica sync missed acknowledged async write: rows=%v err=%v", rows, err)
+			}
+			allowed, err := checkRole(ctx)
+			if err != nil || allowed || learner.replica.Status().AppliedSlot < ack.AppliedSlot {
+				t.Fatal("replica sync failed to observe async write and revocation")
 			}
 			if err := RestoreStoreSnapshot(ctx, cfg, snap); err == nil {
 				t.Fatal("occupied directory/namespace was silently reset")

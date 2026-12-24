@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
-func (s *Service) goauthyJSON(ctx context.Context, req *http.Request, label string) (map[string]json.RawMessage, error) {
+func (s *Service) introspectionJSON(ctx context.Context, req *http.Request, label string) (map[string]json.RawMessage, error) {
 	resp, err := s.client.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, serviceError(503, "unavailable: "+label+" introspection failed")
@@ -29,15 +28,7 @@ func (s *Service) goauthyJSON(ctx context.Context, req *http.Request, label stri
 	return fields, nil
 }
 
-func canonicalGoauthyOrigin(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", serviceError(400, "invalid issuer origin")
-	}
-	return u.Scheme + "://" + u.Host, nil
-}
-
-func goauthyField[T any](fields map[string]json.RawMessage, name string, out *T) bool {
+func introspectionField[T any](fields map[string]json.RawMessage, name string, out *T) bool {
 	raw, ok := fields[name]
 	if !ok || string(raw) == "null" {
 		return false
@@ -55,11 +46,7 @@ func (s *Service) externalIdentity(ctx context.Context, authorization string) (E
 	return s.jwksIdentity(ctx, authorization)
 }
 
-func (s *Service) resolveExternalIdentity(ctx context.Context, authorization string, _ ReadConsistency) (ExternalIdentity, error) {
-	return s.externalIdentity(ctx, authorization)
-}
-
-func rauthyBearer(authorization string) (string, error) {
+func parseBearerToken(authorization string) (string, error) {
 	raw := strings.TrimSpace(authorization)
 	if raw == "" {
 		return "", nil
@@ -81,7 +68,7 @@ func ptrValue(s *string) string {
 	return *s
 }
 
-func goauthyToken68(token string) bool {
+func isToken68(token string) bool {
 	if token == "" {
 		return false
 	}

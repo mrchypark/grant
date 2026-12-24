@@ -19,7 +19,7 @@ func TestOwnershipHTTPRequiresOwnerAndMatchingETag(t *testing.T) {
 	call := func(payload, match string, want int) {
 		t.Helper()
 		r := httptest.NewRequest("PUT", "/api/v1/orgs/owner/owner", strings.NewReader(payload))
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 		r.Header.Set("X-Organization-ID", "owner")
 		r.Header.Set("Content-Type", "application/json")
 		if match != "" {

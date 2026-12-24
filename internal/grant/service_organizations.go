@@ -10,12 +10,9 @@ func (s *Service) AuthenticateRequestForInactiveOrganization(ctx context.Context
 	if err != nil {
 		return AuthenticatedPrincipal{}, err
 	}
-	i, err := s.resolveExternalIdentity(ctx, token, c)
+	i, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return AuthenticatedPrincipal{}, err
-	}
-	if i.Provider == "pocketbase" {
-		c = ReadStrong
 	}
 	u, err := s.localIdentity(ctx, i, c)
 	if err != nil {

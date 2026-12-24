@@ -3,10 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
 )
@@ -18,7 +18,7 @@ func lifecycleCall(t *testing.T, s *Server, method, path, body, org string, mast
 	if method == "PUT" && strings.Contains(path, "/enforcers/") {
 		r.Header.Set("If-None-Match", "*")
 	}
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", mgmtBearer(s))
 	r.Header.Set("X-Organization-ID", org)
 	if master {
 		r.Header.Set("X-Grant-Master-Key", "master-secret")
@@ -91,7 +91,7 @@ func TestLifecycleOrganizationAndMetadataHTTP(t *testing.T) {
 		t.Fatal(w.Body.String(), err)
 	}
 	r := httptest.NewRequest("GET", "/api/v1/orgs", nil)
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", mgmtBearer(s))
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -164,15 +164,9 @@ func TestLifecycleApplicationRedirectPatchHTTP(t *testing.T) {
 
 func TestLifecycleHTTPMemberRemovalRevokesAccess(t *testing.T) {
 	ctx := context.Background()
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		subject := "ownerexternal"
-		if strings.Contains(r.Header.Get("Authorization"), "member") {
-			subject = "memberexternal"
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "record": map[string]any{"id": subject, "collectionId": "users", "collectionName": "users", "verified": true, "name": subject}})
-	}))
-	defer up.Close()
-	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "owner", MasterKey: "master-secret"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: up.URL, Issuer: up.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	jwks := newTestJWKS(t, "grant")
+	memberBearer := "Bearer " + jwks.sign(t, "memberexternal", "app-1", time.Now().Add(time.Hour))
+	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "owner", MasterKey: "master-secret"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -185,16 +179,19 @@ func TestLifecycleHTTPMemberRemovalRevokesAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, user := range []string{"owner", "member"} {
-		if _, err = store.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES(?,?,'pocketbase',?,'users',?,'now','now','now')", user, user, up.URL, user+"external"); err != nil {
+		if _, err = store.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES(?,?,'jwks','','',?,'now','now','now')", user, user, user+"external"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	ownerBearer := "Bearer " + jwks.sign(t, "ownerexternal", "app-1", time.Now().Add(time.Hour))
 	svc := grant.NewService(cfg, store)
 	s := New(svc, false)
+	testMgmtBearers.Store(s, ownerBearer)
+	t.Cleanup(func() { testMgmtBearers.Delete(s) })
 	lifecycleCall(t, s, "PUT", "/api/v1/orgs/owner/members/member", "", "owner", false, 200)
 	lifecycleCall(t, s, "DELETE", "/api/v1/orgs/owner/members/member", "", "owner", false, 204)
 	r := httptest.NewRequest("GET", "/api/v1/orgs/owner/members", nil)
-	r.Header.Set("Authorization", "Bearer member")
+	r.Header.Set("Authorization", memberBearer)
 	r.Header.Set("X-Organization-ID", "owner")
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)

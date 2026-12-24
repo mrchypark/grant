@@ -38,8 +38,8 @@ func TestListUsersAdminStrongRead(t *testing.T) {
 		return w.Result(), nil
 	})
 	cfg := Config{Database: DatabaseConfig{DefaultReadConsistency: ReadLocal, RemoteNodes: []string{"http://voter.test"}}}
-	store := &Store{cfg: cfg, fenceClient: &http.Client{Transport: transport}}
-	store.fenceOnce.Do(func() {})
+	store := &Store{cfg: cfg, remoteHTTP: &http.Client{Transport: transport}}
+	store.remoteHTTPOnce.Do(func() {})
 	svc := NewService(cfg, store)
 	page, err := svc.ListUsersAdmin(context.Background(), "", "", 1)
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "a" || page.NextCursor != "a" || calls != 1 {

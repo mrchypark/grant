@@ -28,16 +28,3 @@ func (s *Service) BindApplicationIdentityAdmin(ctx context.Context, org, id stri
 	}
 	return Application{}, serviceError(409, "configured identity provider does not support client binding verification")
 }
-
-// VerifyApplicationProvisioningAdmin supports existing internal callers with a
-// persisted reservation. New clients use the explicit, verified identity binding.
-func (s *Service) VerifyApplicationProvisioningAdmin(ctx context.Context, org, id string) (Application, error) {
-	a, err := s.store.FindApplicationForOrganizationWithConsistency(ctx, id, org, ReadStrong)
-	if err != nil {
-		return Application{}, err
-	}
-	if a == nil {
-		return Application{}, serviceError(404, "application not found")
-	}
-	return s.BindApplicationIdentityAdmin(ctx, org, id, IdentityBindingInput{ClientID: ptrValue(a.RauthyClientID)})
-}

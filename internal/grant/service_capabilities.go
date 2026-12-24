@@ -96,7 +96,7 @@ func validateHTTPPolicy(pep ProviderPepClient, r HttpCapabilityDecisionInput) er
 	return nil
 }
 func (s *Service) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		return s.activeHttpCapabilityCatalog(ctx, provider)
 	}
 	return capabilityPolicyRead(ctx, s, provider, 0, func(ctx context.Context) (ActiveHttpCapabilityCatalog, error) {
@@ -123,7 +123,7 @@ func (s *Service) activeHttpCapabilityCatalog(ctx context.Context, provider stri
 	return catalog, nil
 }
 func (s *Service) DecideHttpCapability(ctx context.Context, token, org string, r HttpCapabilityDecisionInput) (HttpCapabilityDecision, error) {
-	identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+	identity, ok := ctx.Value(cachedIdentityKey{}).(ExternalIdentity)
 	if !ok {
 		if strings.TrimSpace(token) == "" {
 			return HttpCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
@@ -134,7 +134,7 @@ func (s *Service) DecideHttpCapability(ctx context.Context, token, org string, r
 			return HttpCapabilityDecision{}, err
 		}
 	}
-	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
+	ctx = context.WithValue(ctx, cachedIdentityKey{}, identity)
 	return capabilityPolicyRead(ctx, s, r.ProviderID, r.WireVersion, func(ctx context.Context) (HttpCapabilityDecision, error) {
 		return s.decideHttpCapability(ctx, token, org, r)
 	})
@@ -197,7 +197,7 @@ func (s *Service) decideHttpCapability(ctx context.Context, token, org string, r
 	platformManagementOrgRequired := r.ProviderID == "grant-management" && managementKnown && managementRoute.Platform &&
 		(s.cfg.Security.ManagementOrganizationID == "" || org != s.cfg.Security.ManagementOrganizationID)
 	if pep.AuthorizationMode == "user" {
-		identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+		identity, ok := ctx.Value(cachedIdentityKey{}).(ExternalIdentity)
 		if !ok {
 			return HttpCapabilityDecision{}, serviceError(401, "unauthorized: verified identity required")
 		}
@@ -376,7 +376,7 @@ func (s *Service) httpFollowupPrincipal(ctx context.Context, token, org string, 
 		if principal.ApplicationID != "" {
 			return current, serviceError(403, "forbidden: authorization mode changed")
 		}
-		identity, ok := ctx.Value(replicaIdentityKey{}).(ExternalIdentity)
+		identity, ok := ctx.Value(cachedIdentityKey{}).(ExternalIdentity)
 		if !ok {
 			return current, serviceError(401, "unauthorized: verified identity required")
 		}

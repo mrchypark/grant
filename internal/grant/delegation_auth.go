@@ -41,7 +41,7 @@ type actorEvidence struct {
 func (s *Service) delegationActor(ctx context.Context, token string) (actorEvidence, error) {
 	var a actorEvidence
 	d := s.cfg.Delegation
-	if d == nil || !goauthyToken68(token) {
+	if d == nil || !isToken68(token) {
 		return a, serviceError(403, "delegation unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -53,20 +53,20 @@ func (s *Service) delegationActor(ctx context.Context, token string) (actorEvide
 	}
 	req.SetBasicAuth(url.QueryEscape(d.ClientID), url.QueryEscape(d.Secret))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	fields, e := s.goauthyJSON(ctx, req, "delegation")
+	fields, e := s.introspectionJSON(ctx, req, "delegation")
 	if e != nil {
 		return a, e
 	}
 	var active bool
 	var iss, kind string
 	var aud []string
-	if !goauthyField(fields, "aud", &a.audience) && goauthyField(fields, "aud", &aud) && len(aud) == 1 {
+	if !introspectionField(fields, "aud", &a.audience) && introspectionField(fields, "aud", &aud) && len(aud) == 1 {
 		a.audience = aud[0]
 	}
-	if !goauthyField(fields, "active", &active) || !active || !goauthyField(fields, "client_id", &a.client) || a.client == "" || a.audience == "" || !goauthyField(fields, "exp", &a.exp) || a.exp <= time.Now().Unix() ||
+	if !introspectionField(fields, "active", &active) || !active || !introspectionField(fields, "client_id", &a.client) || a.client == "" || a.audience == "" || !introspectionField(fields, "exp", &a.exp) || a.exp <= time.Now().Unix() ||
 		fields["act"] != nil || fields["cnf"] != nil ||
-		(fields["iss"] != nil && (!goauthyField(fields, "iss", &iss) || iss != d.Issuer)) ||
-		(fields["token_type"] != nil && (!goauthyField(fields, "token_type", &kind) || !strings.EqualFold(kind, "Bearer"))) {
+		(fields["iss"] != nil && (!introspectionField(fields, "iss", &iss) || iss != d.Issuer)) ||
+		(fields["token_type"] != nil && (!introspectionField(fields, "token_type", &kind) || !strings.EqualFold(kind, "Bearer"))) {
 		return actorEvidence{}, serviceError(401, "invalid delegated service token")
 	}
 	return a, nil

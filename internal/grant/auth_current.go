@@ -14,7 +14,7 @@ func (s *Service) effectiveConsistency(c ReadConsistency) ReadConsistency {
 }
 func (s *Service) localIdentity(ctx context.Context, identity ExternalIdentity, c ReadConsistency) (User, error) {
 	c = s.effectiveConsistency(c)
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		c = ReadLocal
 	}
 	u, err := s.store.resolveScopedIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID}, c)
@@ -31,7 +31,7 @@ func (s *Service) Authenticate(ctx context.Context, token, organization string, 
 	if organization == "" {
 		return AuthenticatedPrincipal{}, serviceError(401, "unauthorized: missing x-organization-id header")
 	}
-	identity, err := s.resolveExternalIdentity(ctx, token, c)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return AuthenticatedPrincipal{}, err
 	}
@@ -53,10 +53,10 @@ func (s *Service) Authenticate(ctx context.Context, token, organization string, 
 }
 func (s *Service) CurrentUser(ctx context.Context, token, organization string, c ReadConsistency) (CurrentUserView, error) {
 	c = s.effectiveConsistency(c)
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		c = ReadLocal
 	}
-	identity, err := s.resolveExternalIdentity(ctx, token, c)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return CurrentUserView{}, err
 	}
@@ -84,13 +84,13 @@ func (s *Service) CurrentUser(ctx context.Context, token, organization string, c
 			}
 		}
 		if active == nil {
-			return CurrentUserView{}, serviceError(403, fmt.Sprintf("forbidden: rauthy user %s is not an active member of organization %s", identity.ExternalUserID, organization))
+			return CurrentUserView{}, serviceError(403, fmt.Sprintf("forbidden: user %s is not an active member of organization %s", identity.ExternalUserID, organization))
 		}
 	}
 	return CurrentUserView{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID, User: *user, Organizations: orgs, ActiveOrganizationID: active}, nil
 }
 func (s *Service) EnsureCurrentUser(ctx context.Context, token string) (EnsuredUserView, error) {
-	identity, err := s.resolveExternalIdentity(ctx, token, ReadStrong)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return EnsuredUserView{}, err
 	}

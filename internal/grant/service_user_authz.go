@@ -53,7 +53,7 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 	if err != nil {
 		return UserBatchCheckResult{}, err
 	}
-	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
+	ctx = context.WithValue(ctx, cachedIdentityKey{}, identity)
 	return capabilityAuthorizationRead(ctx, s, func(ctx context.Context) (out UserBatchCheckResult, err error) {
 		defer func() {
 			if ctx.Err() != nil {
@@ -96,7 +96,7 @@ func (s *Service) userAuthorizationRead(ctx context.Context, bearer, org, provid
 		if _, err := s.store.Query(ctx, ReadStrong, "SELECT 1"); err != nil {
 			return UserBatchCheckResult{}, err
 		}
-		scope := readScope(ctx)
+		scope := pinnedReadScope(ctx)
 		if ctx.Err() != nil || scope == nil || !scope.pinned || scope.changed || scope.slot < scope.fence {
 			return UserBatchCheckResult{}, serviceError(503, "unavailable: user authorization read proof expired")
 		}

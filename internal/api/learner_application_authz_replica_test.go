@@ -16,15 +16,8 @@ import (
 
 func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 	ctx := context.Background()
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/collections/users/auth-refresh" || r.Header.Get("Authorization") != "Bearer fixture-token" {
-			w.WriteHeader(401)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"token":"refreshed","record":{"id":"fixtureuser0001","collectionId":"users","collectionName":"users","name":"Fixture"}}`))
-	}))
-	defer idp.Close()
+	jwks := newTestJWKS(t, "grant")
+	bearer := "Bearer " + jwks.sign(t, "fixtureuser0001", "fixture-app", time.Now().Add(time.Hour))
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +25,7 @@ func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 	addr := udp.LocalAddr().String()
 	udp.Close()
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + addr, PublicKey: rhiza.PeerPublicKey("http-application", "voter", "voter-only")}
-	cfg := grant.Config{Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-application", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}}}
+	cfg := grant.Config{Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-application", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}}}
 	voter, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -47,8 +40,8 @@ func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('http-identity','conalog-grant','pocketbase',?,'users','fixtureuser0001','now','now','now')", idp.URL)
-	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('fixture-app','conalog-grant','fixture-app','Fixture','confidential','server',1,'auto_approve',1,'ready','conalog-grant','now','now')")
+	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('http-identity','conalog-grant','jwks','','','fixtureuser0001','now','now','now')")
+	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,rauthy_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('fixture-app','conalog-grant','fixture-app','Fixture','confidential','server','fixture-app',1,'auto_approve',1,'ready','conalog-grant','now','now')")
 	exec("INSERT INTO application_actions(application_id,action_id) VALUES('fixture-app','organization.group.manage')")
 	runtime := httptest.NewServer(voter.RuntimeHandler())
 	defer runtime.Close()
@@ -58,8 +51,9 @@ func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 	}
 	lc := cfg
 	lc.Database.DataDir = t.TempDir()
+	lc.Database.RuntimeMode = "replica"
 	lc.Database.LocalNodeRole = "learner"
-	lc.Database.RemoteAPISecret = ""
+	lc.Database.RemoteAPISecret = strings.Repeat("w", 40)
 	lc.Database.RemoteNodes = []string{runtime.URL}
 	lc.Database.Replica = rhiza.ReplicaConfig{ClusterID: "http-application", ReplicaID: "http-learner", AdminToken: "sync-only", Members: []rhiza.ReplicaMember{public}, SyncInterval: time.Hour}
 	replica, err := grant.OpenStore(ctx, lc)
@@ -78,7 +72,7 @@ func TestLearnerApplicationAuthorizationHTTPRealReplica(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer fixture-token")
+		req.Header.Set("Authorization", bearer)
 		req.Header.Set("X-Grant-App-Auth-Key", key)
 		req.Header.Set("X-Organization-ID", "conalog-grant")
 		res, err := server.Client().Do(req)

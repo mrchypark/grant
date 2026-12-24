@@ -53,44 +53,24 @@ func normalizeLookupResourcesInput(subject AuthorizationSubject, providerID, res
 	}, nil
 }
 
-func verifyLearnerReadProof(_ context.Context, _ *Service) error {
-	return nil
-}
-
-func (s *Service) LookupResources(ctx context.Context, subject AuthorizationSubject, providerID, resourceType, actionID string, limit *int, cursor *string, consistency ReadConsistency) (LookupResourcesResult, error) {
+func (s *Service) LookupResources(ctx context.Context, subject AuthorizationSubject, providerID, resourceType, actionID string, limit *int, cursor *string, consistency ReadConsistency) (out LookupResourcesResult, err error) {
 	in, err := normalizeLookupResourcesInput(subject, providerID, resourceType, actionID, limit, cursor, consistency)
 	if err != nil {
 		return LookupResourcesResult{}, err
 	}
-	return localReplicaRead(ctx, s, func(readCtx context.Context) (out LookupResourcesResult, err error) {
-		if s.cfg.Database.LocalNodeRole == "learner" {
-			defer func() {
-				if readCtx.Err() != nil {
-					out = LookupResourcesResult{}
-					err = serviceError(503, "unavailable: authorization read budget expired")
-				}
-			}()
-		}
-		out, err = s.store.LookupResources(readCtx, in)
-		if err != nil {
-			return LookupResourcesResult{}, err
-		}
-		if err := verifyLearnerReadProof(readCtx, s); err != nil {
-			return LookupResourcesResult{}, err
-		}
-		return out, nil
-	})
-}
-
-func (s *Service) resolveApplicationIdentity(ctx context.Context, token string) (ExternalIdentity, error) {
 	if s.cfg.Database.LocalNodeRole == "learner" {
-		return s.externalIdentity(ctx, token)
+		defer func() {
+			if ctx.Err() != nil {
+				out = LookupResourcesResult{}
+				err = serviceError(503, "unavailable: authorization read budget expired")
+			}
+		}()
 	}
-	return s.resolveExternalIdentity(ctx, token, ReadStrong)
+	return s.store.LookupResources(ctx, in)
 }
 
-func (s *Service) LookupApplicationResources(ctx context.Context, token, org, providerID, resourceType, actionID string, limit *int, cursor *string) (LookupResourcesResult, error) {
-	org, err := required("organizationId", org)
+func (s *Service) LookupApplicationResources(ctx context.Context, token, org, providerID, resourceType, actionID string, limit *int, cursor *string) (out LookupResourcesResult, err error) {
+	org, err = required("organizationId", org)
 	if err != nil {
 		return LookupResourcesResult{}, err
 	}
@@ -106,35 +86,26 @@ func (s *Service) LookupApplicationResources(ctx context.Context, token, org, pr
 	if err != nil {
 		return LookupResourcesResult{}, err
 	}
-	identity, err := s.resolveApplicationIdentity(ctx, token)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return LookupResourcesResult{}, err
 	}
-	return localReplicaRead(ctx, s, func(readCtx context.Context) (out LookupResourcesResult, err error) {
-		if s.cfg.Database.LocalNodeRole == "learner" {
-			defer func() {
-				if readCtx.Err() != nil {
-					out = LookupResourcesResult{}
-					err = serviceError(503, "unavailable: authorization read budget expired")
-				}
-			}()
-		}
-		c, err := s.resolveLocalApplicationAuthorizationContext(readCtx, identity, org)
-		if err != nil {
-			return LookupResourcesResult{}, err
-		}
-		in.UserID = c.UserID
-		in.OrganizationID = c.OrganizationID
-		in.ApplicationID = c.ApplicationID
-		out, err = s.store.LookupResources(readCtx, in)
-		if err != nil {
-			return LookupResourcesResult{}, err
-		}
-		if err := verifyLearnerReadProof(readCtx, s); err != nil {
-			return LookupResourcesResult{}, err
-		}
-		return out, nil
-	})
+	if s.cfg.Database.LocalNodeRole == "learner" {
+		defer func() {
+			if ctx.Err() != nil {
+				out = LookupResourcesResult{}
+				err = serviceError(503, "unavailable: authorization read budget expired")
+			}
+		}()
+	}
+	c, err := s.resolveLocalApplicationAuthorizationContext(ctx, identity, org)
+	if err != nil {
+		return LookupResourcesResult{}, err
+	}
+	in.UserID = c.UserID
+	in.OrganizationID = c.OrganizationID
+	in.ApplicationID = c.ApplicationID
+	return s.store.LookupResources(ctx, in)
 }
 
 func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider, resourceType, actionID string, limit *int, cursor *string) (UserLookupResourcesResult, error) {
@@ -158,7 +129,7 @@ func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider
 	if err != nil {
 		return UserLookupResourcesResult{}, err
 	}
-	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
+	ctx = context.WithValue(ctx, cachedIdentityKey{}, identity)
 	return capabilityAuthorizationRead(ctx, s, func(ctx context.Context) (out UserLookupResourcesResult, err error) {
 		defer func() {
 			if ctx.Err() != nil {
@@ -196,7 +167,7 @@ func (s *Service) UserLookupResources(ctx context.Context, bearer, org, provider
 		if _, err := s.store.Query(ctx, ReadStrong, "SELECT 1"); err != nil {
 			return UserLookupResourcesResult{}, err
 		}
-		scope := readScope(ctx)
+		scope := pinnedReadScope(ctx)
 		if ctx.Err() != nil || scope == nil || !scope.pinned || scope.changed || scope.slot < scope.fence {
 			return UserLookupResourcesResult{}, serviceError(503, "unavailable: user authorization read proof expired")
 		}

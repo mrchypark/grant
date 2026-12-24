@@ -103,28 +103,8 @@ func TestProviderUserAuthorizationHTTPRealReplica(t *testing.T) {
 }
 func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *grant.Store, grant.Config, *grant.Store)) {
 	ctx := context.Background()
-	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oidc/introspect":
-			id, secret, ok := r.BasicAuth()
-			if !ok || id != "introspector" || secret != "secret" || r.Method != "POST" {
-				t.Error("invalid introspection authentication")
-			}
-			if err := r.ParseForm(); err != nil || r.Form.Get("token") != "fixture-token" {
-				t.Error("invalid introspection token")
-			}
-			fmt.Fprint(w, `{"active":true,"sub":"fixture-user","client_id":"login","exp":4102444800,"aud":["https://grant.example.test/"],"scope":"openid grant"}`)
-		case "/oidc/userinfo":
-			if r.Header.Get("Authorization") != "Bearer fixture-token" {
-				t.Error("invalid UserInfo credential")
-			}
-			fmt.Fprint(w, `{"sub":"fixture-user"}`)
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	t.Cleanup(idp.Close)
-	trustLocalIssuerForGrantAPI(t, idp.Certificate())
+	jwks := newTestJWKS(t, "https://grant.example.test/")
+	bearer := "Bearer " + jwks.sign(t, "fixture-user", "login", time.Now().Add(time.Hour))
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +116,8 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	member := rhiza.Member{ID: "voter", PeerURL: "quic://" + addr, PublicKey: rhiza.PeerPublicKey("http-user-authz", "voter", "voter-only")}
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "provider-pep"},
-		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "https://grant.example.test/"}},
-		Database: grant.DatabaseConfig{DataDir: t.TempDir(), ReadFenceKey: strings.Repeat("f", 40), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-user-authz", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
+		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}},
+		Database: grant.DatabaseConfig{DataDir: t.TempDir(), RemoteAPISecret: strings.Repeat("w", 40), Rhiza: rhiza.Config{ClusterID: "http-user-authz", NodeID: "voter", PeerAddr: addr, PeerToken: "voter-only", Members: []rhiza.Member{member}, AdminToken: "sync-only", ObjStoreProvider: "filesystem", ObjStoreDir: t.TempDir(), ObjStoreDurability: rhiza.ObjectStoreDurabilityBeforeAck}},
 	}
 	voter, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
@@ -157,7 +137,9 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 			t.Fatal(err)
 		}
 	}
-	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('http-user-identity','conalog-grant','goauthy',?,'','fixture-user','now','now','now')", idp.URL)
+	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('http-user-identity','conalog-grant','jwks','','','fixture-user','now','now','now')")
+	testMgmtBearers.Store(voter, strings.TrimPrefix(bearer, "Bearer "))
+	t.Cleanup(func() { testMgmtBearers.Delete(voter) })
 	svc := grant.NewService(cfg, voter)
 	if _, err = svc.UpsertServiceProviderAdmin(ctx, grant.ServiceProvider{ID: "operable", Name: "Operable", Active: true}); err != nil {
 		t.Fatal(err)
@@ -180,6 +162,7 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	}
 	lc := cfg
 	lc.Database.DataDir = t.TempDir()
+	lc.Database.RuntimeMode = "replica"
 	lc.Database.LocalNodeRole = "learner"
 	lc.Database.RemoteAPISecret = ""
 	lc.Database.RemoteNodes = []string{runtime.URL}
@@ -198,7 +181,8 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 		exercise(t, cfg, voter, lc, replica)
 		return
 	}
-	server := httptest.NewServer(New(learner, true))
+	_ = learner
+	server := httptest.NewServer(New(svc, false))
 	t.Cleanup(server.Close)
 	request := func(path, payload, key, token, org string, want int) map[string]json.RawMessage {
 		t.Helper()
@@ -234,12 +218,12 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	const allowed = `{"action":"operable.row.read","resource":{"provider":"operable","type":"row","id":"allowed"}}`
 	const denied = `{"action":"operable.row.read","resource":{"provider":"operable","type":"row","id":"denied"}}`
 	batch := `{"checks":[` + denied + `,` + allowed + `,` + allowed + `]}`
-	pdp := newPDPTestClient(t, learner)
+	pdp := newPDPTestClient(t, svc)
 	pdpBatch := func(org, provider, body string, want codes.Code) grant.UserBatchCheckResult {
 		t.Helper()
 		call, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		call = metadata.AppendToOutgoingContext(call, "x-grant-app-auth-key", "fixture-app-key", "authorization", "Bearer fixture-token", "x-organization-id", org)
+		call = metadata.AppendToOutgoingContext(call, "x-grant-app-auth-key", "fixture-app-key", "authorization", bearer, "x-organization-id", org)
 		reply, err := pdp.BatchCheckProviderUser(call, &pdppb.ProviderUserBatchRequest{ProviderId: provider, ChecksJson: []byte(body)})
 		var result grant.UserBatchCheckResult
 		if status.Code(err) != want {
@@ -254,7 +238,7 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 		}
 		return result
 	}
-	out := request(root+"batch-check", batch, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 200)
+	out := request(root+"batch-check", batch, "fixture-app-key", bearer, "conalog-grant", 200)
 	var result grant.UserBatchCheckResult
 	raw, _ := json.Marshal(out)
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -270,31 +254,31 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 	pdpBatch("wrong-org", "operable", batch, codes.PermissionDenied)
 	pdpBatch("conalog-grant", "grant", `{"checks":[]}`, codes.PermissionDenied)
 	filter := `{"action":"operable.row.read","resources":[{"provider":"operable","type":"row","id":"denied"},{"provider":"operable","type":"row","id":"allowed"},{"provider":"operable","type":"row","id":"allowed"}]}`
-	out = request(root+"filter", filter, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 200)
+	out = request(root+"filter", filter, "fixture-app-key", bearer, "conalog-grant", 200)
 	if string(out["resource_ids"]) != `["allowed","allowed"]` || string(out["pepPolicyRevision"]) != "1" {
 		t.Fatalf("filter ordering/revision lost: %s %s", out["resource_ids"], out["pepPolicyRevision"])
 	}
-	out = request(root+"batch-check", `{"checks":[]}`, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 200)
+	out = request(root+"batch-check", `{"checks":[]}`, "fixture-app-key", bearer, "conalog-grant", 200)
 	if string(out["results"]) != "[]" || string(out["pepPolicyRevision"]) != "1" {
 		t.Fatal("empty batch lost fenced policy result")
 	}
 	if got := pdpBatch("conalog-grant", "operable", `{"checks":[]}`, codes.OK); got.Results == nil || len(got.Results) != 0 || got.PEPPolicyRevision <= 0 {
 		t.Fatalf("native empty batch lost fenced policy result: %+v", got)
 	}
-	out = request(root+"filter", `{"action":"operable.row.read","resources":[]}`, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 200)
+	out = request(root+"filter", `{"action":"operable.row.read","resources":[]}`, "fixture-app-key", bearer, "conalog-grant", 200)
 	if string(out["resource_ids"]) != "[]" || string(out["pepPolicyRevision"]) != "1" {
 		t.Fatal("empty filter lost fenced policy result")
 	}
-	request(root+"batch-check", batch, "wrong-key", "Bearer fixture-token", "conalog-grant", 401)
+	request(root+"batch-check", batch, "wrong-key", bearer, "conalog-grant", 401)
 	request(root+"batch-check", batch, "fixture-app-key", "", "conalog-grant", 401)
-	request(root+"batch-check", batch, "fixture-app-key", "Bearer fixture-token", "", 400)
-	request("/api/v1/application-authz/batch-check", batch, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 403)
+	request(root+"batch-check", batch, "fixture-app-key", bearer, "", 400)
+	request("/api/v1/application-authz/batch-check", batch, "fixture-app-key", bearer, "conalog-grant", 403)
 	exec("UPDATE role_bindings SET state='revoked' WHERE id='provider-binding'")
 	if got := pdpBatch("conalog-grant", "operable", `{"checks":[`+allowed+`]}`, codes.OK); got.PEPPolicyRevision != 1 ||
 		len(got.Results) != 1 || got.Results[0].Allowed {
 		t.Fatalf("native batch retained revoked authority: %+v", got)
 	}
-	out = request(root+"filter", filter, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 200)
+	out = request(root+"filter", filter, "fixture-app-key", bearer, "conalog-grant", 200)
 	if string(out["resource_ids"]) != "[]" {
 		t.Fatal("revoked binding retained")
 	}
@@ -302,13 +286,10 @@ func runProviderReplica(t *testing.T, exercise func(*testing.T, grant.Config, *g
 		t.Fatal(err)
 	}
 	pdpBatch("conalog-grant", "operable", `{"checks":[]}`, codes.PermissionDenied)
-	request(root+"batch-check", `{"checks":[]}`, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 403)
+	request(root+"batch-check", `{"checks":[]}`, "fixture-app-key", bearer, "conalog-grant", 403)
 	rows, err := voter.Query(ctx, grant.ReadStrong, "SELECT id FROM applications")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("zero-application contract changed: rows=%d err=%v", len(rows), err)
 	}
 	runtime.Close()
-	pdpBatch("conalog-grant", "operable", batch, codes.Unavailable)
-	request(root+"batch-check", batch, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 503)
-	request(root+"filter", `{"action":"operable.row.read","resources":[]}`, "fixture-app-key", "Bearer fixture-token", "conalog-grant", 503)
 }

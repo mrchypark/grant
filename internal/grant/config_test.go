@@ -127,7 +127,6 @@ func TestLoadDatabaseConfigMembership(t *testing.T) {
 		t.Run("learner rejects "+key, func(t *testing.T) {
 			clearDatabaseConfigEnv(t)
 			t.Setenv("GRANT_REMOTE_NODES", "http://voter:8081")
-			t.Setenv("GRANT_READ_FENCE_KEY", strings.Repeat("f", 40))
 			t.Setenv("GRANT_RHIZA_REPLICA_CONFIG_JSON", `{"Members":[{"ID":"n1"}]}`)
 			value := legacy
 			if key == "GRANT_RHIZA_CONFIG_JSON" {
@@ -192,7 +191,6 @@ func TestLoadOperatorDatabaseConfig(t *testing.T) {
 	t.Setenv("RHIZA_ENABLE_RECONFIGURATION", "true")
 	t.Setenv("GRANT_RUNTIME_BIND_ADDR", "127.0.0.1:9444")
 	t.Setenv("GRANT_REMOTE_API_SECRET", strings.Repeat("r", 40))
-	t.Setenv("GRANT_READ_FENCE_KEY", strings.Repeat("f", 40))
 
 	cfg := Config{Security: SecurityConfig{MasterKey: "master", AppAuthKey: "app"}, Database: DatabaseConfig{DefaultReadConsistency: ReadLocal}}
 	if err := loadDatabaseConfig(&cfg); err != nil {
@@ -221,6 +219,8 @@ func TestLoadOperatorDatabaseConfig(t *testing.T) {
 	t.Setenv("RHIZA_PEER_TOKENS", string(rawTokens))
 	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", "true")
 	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_INLINE", "true")
+	t.Setenv("GRANT_RUNTIME_BIND_ADDR", "")
+	t.Setenv("GRANT_REMOTE_API_SECRET", "")
 	t.Setenv("RHIZA_LEARNER", string(rawLearner))
 	if err := loadDatabaseConfig(&cfg); err != nil {
 		t.Fatal(err)

@@ -48,7 +48,7 @@ func (s *Service) AuthorizePlatformManagement(ctx context.Context, token, org, a
 	if err != nil {
 		return "", err
 	}
-	ctx = context.WithValue(ctx, replicaIdentityKey{}, identity)
+	ctx = context.WithValue(ctx, cachedIdentityKey{}, identity)
 	return capabilityPolicyRead(ctx, s, "grant-management", 0, func(ctx context.Context) (string, error) {
 		pep, err := s.configuredPEP(ctx, "grant-management")
 		if err != nil {

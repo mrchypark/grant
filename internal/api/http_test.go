@@ -244,24 +244,6 @@ func TestMalformedMutationDoesNotAuthenticate(t *testing.T) {
 		t.Fatalf("malformed body performed %d identity requests", hits)
 	}
 }
-func TestInactivePocketBaseSelectionBoundary(t *testing.T) {
-	s := testServer()
-	for _, tc := range []struct {
-		org  string
-		want int
-	}{{"", 400}, {"other", 403}} {
-		r := httptest.NewRequest("POST", "/api/v1/orgs/o/reactivate", nil)
-		r.Header.Set("Authorization", "Bearer token")
-		if tc.org != "" {
-			r.Header.Set("X-Organization-ID", tc.org)
-		}
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != tc.want {
-			t.Fatalf("%d %s", w.Code, w.Body.String())
-		}
-	}
-}
 func TestLearnerWildcardAdminBoundary(t *testing.T) {
 	s := New(grant.NewService(grant.Config{}, nil), true)
 	for _, method := range []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"} {

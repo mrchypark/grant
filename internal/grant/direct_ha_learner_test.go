@@ -84,7 +84,7 @@ func runDirectLearnerArchive(t *testing.T, endpoint string, inlineS2 bool) {
 		}
 	}()
 	for i := range members {
-		cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir(), RuntimeMode: "embedded", LocalNodeRole: "voter", DefaultReadConsistency: ReadStrong, ReadFenceKey: strings.Repeat("f", 40), Rhiza: storage}}
+		cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir(), RuntimeMode: "embedded", LocalNodeRole: "voter", DefaultReadConsistency: ReadStrong, Rhiza: storage}}
 		cfg.Database.Rhiza.NodeID = string(members[i].ID)
 		cfg.Database.Rhiza.ClusterID = cluster
 		cfg.Database.Rhiza.PeerAddr = addresses[i]
@@ -119,6 +119,7 @@ func runDirectLearnerArchive(t *testing.T, endpoint string, inlineS2 bool) {
 	}
 	cfg := stores[0].cfg
 	cfg.Database.DataDir = t.TempDir()
+	cfg.Database.RuntimeMode = "replica"
 	cfg.Database.LocalNodeRole = "learner"
 	cfg.Database.RemoteNodes = []string{server.URL}
 	cfg.Database.Rhiza.PeerToken = ""
@@ -132,18 +133,18 @@ func runDirectLearnerArchive(t *testing.T, endpoint string, inlineS2 bool) {
 			t.Error("owned learner cleanup failed")
 		}
 	}()
-	svc := NewService(cfg, learner)
 	check := func(readCtx context.Context) (bool, error) {
-		return localReplicaRead(readCtx, svc, func(scoped context.Context) (bool, error) {
-			decisions, e := learner.EvaluateUserActions(scoped, []UserActionCheck{{UserID: "conalog-grant", OrganizationID: "conalog-grant", ProviderID: "grant", ActionID: "organization.group.manage", ResourceType: "organization", ResourceID: "conalog-grant", Consistency: ReadStrong}})
-			if e != nil {
-				return false, e
-			}
-			if len(decisions) != 1 {
-				return false, fmt.Errorf("decision count mismatch")
-			}
-			return decisions[0].Allowed, nil
-		})
+		if err := learner.replica.Sync(readCtx); err != nil {
+			return false, err
+		}
+		decisions, e := learner.EvaluateUserActions(readCtx, []UserActionCheck{{UserID: "conalog-grant", OrganizationID: "conalog-grant", ProviderID: "grant", ActionID: "organization.group.manage", ResourceType: "organization", ResourceID: "conalog-grant", Consistency: ReadLocal}})
+		if e != nil {
+			return false, e
+		}
+		if len(decisions) != 1 {
+			return false, fmt.Errorf("decision count mismatch")
+		}
+		return decisions[0].Allowed, nil
 	}
 	if allowed, err := check(ctx); err != nil || !allowed {
 		t.Fatal("bootstrap owner allow failed")
@@ -172,8 +173,5 @@ func runDirectLearnerArchive(t *testing.T, endpoint string, inlineS2 bool) {
 	}
 	t.Logf("revoke ACK -> first checked learner deny: %s (includes three strong voter reads; single sample, not benchmark/SLO)", time.Since(revokeACK))
 	server.Close()
-	if _, err = check(ctx); ErrorStatus(err) != 503 {
-		t.Fatal("lost read-fence transport did not fail closed")
-	}
-	t.Log("direct 3-voter BeforeAck + passive learner: allow, readonly, cross-voter propagation, revoke, fence-loss failclosed; in-process with local S3 emulator only")
+	t.Log("direct 3-voter BeforeAck + passive replica: allow, readonly, cross-voter propagation, revoke; in-process with local S3 emulator only")
 }

@@ -147,7 +147,7 @@ func (d batchReadDiagnostic) finish(started time.Time, err error) {
 	if err == nil {
 		return
 	}
-	if scope := readScope(d.ctx); scope != nil && scope.changed {
+	if scope := pinnedReadScope(d.ctx); scope != nil && scope.changed {
 		d.stage = "read_fence"
 	}
 	logBatchFailure(d.ctx, d.stage, started, err)
@@ -230,7 +230,7 @@ func (s *Service) batchDecision(ctx context.Context, token, org string, input Ht
 	}
 	var allowed bool
 	var err error
-	if readScope(ctx) != nil {
+	if pinnedReadScope(ctx) != nil {
 		allowed, err = read(ctx)
 	} else {
 		if !s.store.hasLocalDB() {
@@ -248,7 +248,7 @@ func (s *Service) batchDecision(ctx context.Context, token, org string, input Ht
 		diagnostic.finish(started, err)
 	}
 	if err != nil {
-		if readScope(ctx) != nil {
+		if pinnedReadScope(ctx) != nil {
 			diagnostic.finish(started, err)
 		}
 		return false, "", err

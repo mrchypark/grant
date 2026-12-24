@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -50,21 +52,50 @@ type adminE2EIssuer struct {
 	subjects map[string]string
 	nextSub  string
 	nextTTL  int
+	pub      ed25519.PublicKey
+	priv     ed25519.PrivateKey
+	kid      string
 }
 
 func newAdminE2EIssuer(t *testing.T) *adminE2EIssuer {
 	t.Helper()
-	f := &adminE2EIssuer{t: t, codes: map[string]adminE2ECode{}, subjects: map[string]string{}, nextSub: adminE2EIssuerUser, nextTTL: 300}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &adminE2EIssuer{t: t, codes: map[string]adminE2ECode{}, subjects: map[string]string{}, nextSub: adminE2EIssuerUser, nextTTL: 300, pub: pub, priv: priv, kid: "admin-e2e-kid"}
 	f.server = httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+func (f *adminE2EIssuer) signJWT(sub, azp string, ttl int) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"JWT","kid":"` + f.kid + `"}`))
+	payload, _ := json.Marshal(map[string]any{
+		"iss": f.server.URL,
+		"aud": adminE2EResource,
+		"sub": sub,
+		"azp": azp,
+		"exp": time.Now().Add(time.Duration(ttl) * time.Second).Unix(),
+	})
+	si := hdr + "." + base64.RawURLEncoding.EncodeToString(payload)
+	sig := ed25519.Sign(f.priv, []byte(si))
+	return si + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 func (f *adminE2EIssuer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token",
+			"issuer": f.server.URL, "authorization_endpoint": f.server.URL + "/authorize", "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/.well-known/jwks.json",
+		})
+	case "/.well-known/jwks.json":
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{{
+				"kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA", "kid": f.kid,
+				"x": base64.RawURLEncoding.EncodeToString(f.pub),
+			}},
 		})
 	case "/authorize":
 		q := r.URL.Query()
@@ -103,7 +134,7 @@ func (f *adminE2EIssuer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid code or PKCE verifier", http.StatusBadRequest)
 			return
 		}
-		token := "synthetic-access-" + code.subject
+		token := f.signJWT(code.subject, adminE2EClientID, ttl)
 		f.mu.Lock()
 		f.subjects[token] = code.subject
 		f.nextTTL = 300
@@ -111,35 +142,6 @@ func (f *adminE2EIssuer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.t.Logf("synthetic issuer issued token for subject=%q ttl=%d", code.subject, ttl)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": ttl})
-	case "/oidc/introspect":
-		user, secret, ok := r.BasicAuth()
-		if r.Method != http.MethodPost || !ok || user != adminE2EAPIClient || secret != adminE2EAPISecret || r.ParseForm() != nil {
-			http.Error(w, "invalid introspection request", http.StatusUnauthorized)
-			return
-		}
-		f.mu.Lock()
-		subject := f.subjects[r.PostForm.Get("token")]
-		f.mu.Unlock()
-		f.t.Logf("synthetic introspection active=%t subject=%q", subject != "", subject)
-		if subject == "" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"active": false})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"active": true, "sub": subject, "client_id": adminE2EClientID,
-			"exp": time.Now().Add(5 * time.Minute).Unix(), "aud": []string{adminE2EResource},
-			"scope": "openid profile email goauthy.read", "iss": f.server.URL, "token_type": "Bearer",
-		})
-	case "/oidc/userinfo":
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		f.mu.Lock()
-		subject := f.subjects[token]
-		f.mu.Unlock()
-		if subject == "" {
-			http.Error(w, "inactive token", http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sub": subject, "email": subject + "@example.test", "email_verified": true, "name": "Synthetic " + subject})
 	default:
 		http.NotFound(w, r)
 	}
@@ -168,7 +170,7 @@ func newAdminE2ESystemWithPreview(t *testing.T, bindAddr string, browserHTTP boo
 	trustLocalIssuerForGrantAPI(t, issuer.server.Certificate())
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{BootstrapUserID: adminE2EIssuerUser, BootstrapUserName: "Synthetic Owner", ManagementOrganizationID: adminE2EOrg, MasterKey: "synthetic-master-key", AppAuthKey: "synthetic-app-key"},
-		Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: issuer.server.URL, Issuer: issuer.server.URL, Audience: adminE2EResource}},
+		Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: issuer.server.URL + "/.well-known/jwks.json", Issuer: issuer.server.URL, Audience: adminE2EResource}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	store, err := grant.OpenStore(ctx, cfg)
@@ -307,9 +309,9 @@ func seedAdminE2E(t *testing.T, ctx context.Context, store *grant.Store, issuer 
 			t.Fatalf("seed Grant admin UI fixture: %v", err)
 		}
 	}
-	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES('e2e-owner-identity','owner','goauthy',?,'','owner','owner@example.test','Synthetic owner',?,?,?)", issuer, now, now, now)
+	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES('e2e-owner-identity','owner','jwks','','','owner','owner@example.test','Synthetic owner',?,?,?)", now, now, now)
 	exec("INSERT INTO users(id,email,display_name,active,created_at) VALUES('target-user','target@example.test','Target user',1,?)", now)
-	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES('e2e-target-identity','target-user','goauthy',?,'','target-user','target@example.test','Target user',?,?,?)", issuer, now, now, now)
+	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES('e2e-target-identity','target-user','jwks','','','target-user','target@example.test','Target user',?,?,?)", now, now, now)
 	exec("INSERT INTO organizations(id,name,created_at,updated_at) VALUES('mgmt-org','Management',?,?)", now, now)
 	exec("INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) VALUES('e2e-owner-membership','mgmt-org','owner','owner','active',?,?)", now, now)
 	exec("INSERT INTO organizations(id,name,created_at,updated_at) VALUES('foreign-org','Foreign organization',?,?)", now, now)
@@ -329,7 +331,7 @@ func seedAdminE2E(t *testing.T, ctx context.Context, store *grant.Store, issuer 
 		exec("INSERT INTO role_actions(role_id,action_id) VALUES('e2e-management-role',?)", "grant-management."+code)
 	}
 	exec("INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('e2e-management-binding','user','owner','mgmt-org','grant-management','platform','grant','e2e-management-role','active','owner',?,?)", now, now)
-	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('grant-admin-e2e','mgmt-org','admin-e2e','Admin E2E','confidential','server',0,'explicit',1,'ready','owner',?,?)", now, now)
+	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,rauthy_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('grant-admin-e2e','mgmt-org','admin-e2e','Admin E2E','confidential','server','grant-admin-e2e',0,'explicit',1,'ready','owner',?,?)", now, now)
 	for _, code := range []string{"admin.provider.create", "admin.provider.actions.read", "admin.provider.actions.create", "admin.users.read", "admin.user.active"} {
 		exec("INSERT INTO application_actions(application_id,action_id) VALUES('grant-admin-e2e',?)", "grant-management."+code)
 	}
@@ -410,7 +412,7 @@ func TestAdminUIBrowserE2EAgainstGrantAPI(t *testing.T) {
 	adminE2EPost(t, client, system.url, "/operations", csrf, "groups", adminE2ETenantOrg, "grant-management", url.Values{
 		"operation": {"group.member.add"}, "id": {"e2e-group"}, "userId": {"target-user"},
 	})
-	groupMembers := adminE2EAPIGet(t, system.api.URL+"/api/v1/orgs/owner/groups/e2e-group/members", "synthetic-access-owner", adminE2ETenantOrg)
+	groupMembers := adminE2EAPIGet(t, system.api.URL+"/api/v1/orgs/owner/groups/e2e-group/members", system.issuer.signJWT("owner", adminE2EClientID, 300), adminE2ETenantOrg)
 	if !strings.Contains(groupMembers, "target-user") {
 		t.Fatal("created group membership missing from Grant API readback")
 	}
@@ -470,7 +472,7 @@ func TestAdminUIBrowserE2EAgainstGrantAPI(t *testing.T) {
 		adminE2EFail(t, targetHome)
 	}
 	_ = adminE2EBody(t, targetHome)
-	if got := adminE2EAPIStatus(t, system.api.URL+"/api/v1/me", "synthetic-access-target-user"); got != http.StatusOK {
+	if got := adminE2EAPIStatus(t, system.api.URL+"/api/v1/me", system.issuer.signJWT("target-user", adminE2EClientID, 300)); got != http.StatusOK {
 		t.Fatalf("active target user API status=%d before disable", got)
 	}
 	users := adminE2EGet(t, client, system.url+"/users")
@@ -482,7 +484,7 @@ func TestAdminUIBrowserE2EAgainstGrantAPI(t *testing.T) {
 	if !strings.Contains(users, "target-user") || !strings.Contains(users, "false") {
 		t.Fatal("disabled target user missing from admin UI readback")
 	}
-	if got := adminE2EAPIStatus(t, system.api.URL+"/api/v1/me", "synthetic-access-target-user"); got != http.StatusForbidden {
+	if got := adminE2EAPIStatus(t, system.api.URL+"/api/v1/me", system.issuer.signJWT("target-user", adminE2EClientID, 300)); got != http.StatusForbidden {
 		t.Fatalf("disabled target user's active GoAuthy token still authenticated: status=%d", got)
 	}
 	selectedRoleURL := system.url + "/roles?org=" + adminE2ETenantOrg + "&id=e2e-role"

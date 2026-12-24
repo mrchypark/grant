@@ -35,7 +35,7 @@ func singleVoterRestoreConfig(cfg Config, snap StoreSnapshot) (rhiza.Config, err
 	if err != nil || peer.Scheme != "quic" || peer.Hostname() == "" || peer.Hostname() == "0.0.0.0" || peer.Hostname() == "::" || peer.Port() == "" || peer.User != nil || peer.RawQuery != "" || peer.Fragment != "" || peer.Path != "" {
 		return c, fmt.Errorf("single-voter import requires an explicit advertised QUIC member address")
 	}
-	if c.AdminToken == "" || c.AdminToken == c.PeerToken || c.AdminToken == cfg.Security.MasterKey || c.AdminToken == cfg.Security.AppAuthKey || c.AdminToken == d.ReadFenceKey || c.AdminToken == d.RemoteAPISecret || c.PeerToken == cfg.Security.MasterKey || c.PeerToken == cfg.Security.AppAuthKey {
+	if c.AdminToken == "" || c.AdminToken == c.PeerToken || c.AdminToken == cfg.Security.MasterKey || c.AdminToken == cfg.Security.AppAuthKey || c.AdminToken == d.RemoteAPISecret || c.PeerToken == cfg.Security.MasterKey || c.PeerToken == cfg.Security.AppAuthKey {
 		return c, fmt.Errorf("single-voter import requires separate peer and sync credentials")
 	}
 	if c.ObjStoreProvider != "s3" && c.ObjStoreProvider != "gcs" && c.ObjStoreProvider != "azure" {

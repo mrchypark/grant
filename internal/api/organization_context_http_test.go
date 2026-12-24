@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -20,17 +19,9 @@ import (
 func TestOrganizationContextHTTPPolicy(t *testing.T) {
 	ctx := context.Background()
 	hash := func(s string) string { sum := sha256.Sum256([]byte(s)); return "sha256:" + hex.EncodeToString(sum[:]) }
-	payload, _ := json.Marshal(map[string]any{"id": "fixtureuser0001", "collectionId": "users", "type": "auth", "exp": time.Now().Add(time.Hour).Unix()})
-	token := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".Zml4dHVyZQ"
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/collections/users/auth-refresh" || r.Header.Get("Authorization") != "Bearer "+token {
-			http.Error(w, "invalid fixture token", 401)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "record": map[string]any{"id": "fixtureuser0001", "collectionId": "users", "collectionName": "users", "name": "Fixture"}})
-	}))
-	defer idp.Close()
-	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "fixture-user", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	jwks := newTestJWKS(t, "grant")
+	token := jwks.sign(t, "fixtureuser0001", "fixture-app", time.Now().Add(time.Hour))
+	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "fixture-user", MasterKey: "fixture-master", AppAuthKey: "fixture-app-key", HTTPCapabilityPEPClientID: "fixture-pep"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -45,12 +36,13 @@ func TestOrganizationContextHTTPPolicy(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-identity','fixture-user','pocketbase',?,'users','fixtureuser0001','now','now','now')", idp.URL)
+	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-identity','fixture-user','jwks','','','fixtureuser0001','now','now','now')")
 	exec("INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('inventory','Inventory',1,'now','now')")
 	for _, code := range []string{"item.read", "app.only"} {
 		exec("INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES(?,'inventory',?,?,'low',0,1,'now','now')", "inventory."+code, code, code)
 	}
-	app := grant.Application{ID: "fixture-app", OrganizationID: "fixture-user", Slug: "fixture-app", Name: "Fixture", ApplicationType: "confidential", AppType: "server", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "fixture-user"}
+	clientID := "fixture-app"
+	app := grant.Application{ID: "fixture-app", OrganizationID: "fixture-user", Slug: "fixture-app", Name: "Fixture", ApplicationType: "confidential", AppType: "server", RauthyClientID: &clientID, FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "fixture-user"}
 	if err = store.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +131,7 @@ func TestOrganizationContextHTTPPolicy(t *testing.T) {
 			}
 		}
 		name := "itemId"
-		input := grant.HttpCapabilityDecisionInput{ProviderID: "inventory", PEPClientID: "fixture-pep", CatalogGeneration: 1, CatalogDigest: stage.CatalogDigest, CapabilityID: c.CapabilityID, CapabilityVersion: c.Version, ContractDigest: c.ContractDigest, Method: "GET", CanonicalPath: "/" + tc.cap + "/" + tc.resource, CanonicalQueryDigest: hash(""), ForwardedHeaderDigest: hash(""), BodyDigest: hash(""), ProviderCredentialDigest: grant.CredentialDigest("Bearer " + token), ProviderCredential: grant.HttpCapabilityCredentialEvidence{Subject: "pocketbase:" + idp.URL + "/users/fixtureuser0001", Audience: "fixture-app"}, ResourceEvidence: grant.HttpCapabilityResourceEvidence{Kind: "pathSegment", Name: &name, CanonicalValue: tc.resource}, ResourceType: "item", ResourceID: tc.resource, RequestBinding: strings.Repeat("a", 22)}
+		input := grant.HttpCapabilityDecisionInput{ProviderID: "inventory", PEPClientID: "fixture-pep", CatalogGeneration: 1, CatalogDigest: stage.CatalogDigest, CapabilityID: c.CapabilityID, CapabilityVersion: c.Version, ContractDigest: c.ContractDigest, Method: "GET", CanonicalPath: "/" + tc.cap + "/" + tc.resource, CanonicalQueryDigest: hash(""), ForwardedHeaderDigest: hash(""), BodyDigest: hash(""), ProviderCredentialDigest: grant.CredentialDigest("Bearer " + token), ProviderCredential: grant.HttpCapabilityCredentialEvidence{Subject: "fixtureuser0001", Audience: "fixture-app"}, ResourceEvidence: grant.HttpCapabilityResourceEvidence{Kind: "pathSegment", Name: &name, CanonicalValue: tc.resource}, ResourceType: "item", ResourceID: tc.resource, RequestBinding: strings.Repeat("a", 22)}
 		if tc.cap == "optional" && tc.resource == "allowed" && tc.org == "" {
 			optionalInput = input
 		}

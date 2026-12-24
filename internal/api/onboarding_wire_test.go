@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
 )
@@ -19,11 +20,9 @@ import (
 // and business requests. The IdP is simulated; Exposure transport has its own tests.
 func TestOnboardingHTTPDecisionAndManagementFlow(t *testing.T) {
 	ctx := context.Background()
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "record": map[string]any{"id": "newuser12345678", "collectionId": "users", "collectionName": "users", "name": "New user"}})
-	}))
-	defer idp.Close()
-	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "seed", MasterKey: "master", AppAuthKey: "app-key", HTTPCapabilityPEPClientID: "onboarding-pep", ManagementApplicationID: "onboarding-app"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: idp.URL, Issuer: idp.URL, Audience: "grant"}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
+	jwks := newTestJWKS(t, "grant")
+	bearer := "Bearer " + jwks.sign(t, "newuser12345678", "onboarding-app", time.Now().Add(time.Hour))
+	cfg := grant.Config{Security: grant.SecurityConfig{BootstrapUserID: "seed", MasterKey: "master", AppAuthKey: "app-key", HTTPCapabilityPEPClientID: "onboarding-pep", ManagementApplicationID: "onboarding-app"}, Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}, Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong}}
 	store, err := grant.OpenStore(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +43,9 @@ func TestOnboardingHTTPDecisionAndManagementFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = svc.CreateApplication(ctx, "seed", "seed", grant.CreateApplicationInput{ID: "onboarding-app", Slug: "onboarding-app", Name: "Onboarding", ApplicationType: "confidential", AppType: "internal", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Exec(ctx, "UPDATE applications SET rauthy_client_id='onboarding-app',provisioning_status='ready' WHERE id='onboarding-app'"); err != nil {
 		t.Fatal(err)
 	}
 	ids := make([]string, 0, len(actions))
@@ -73,7 +75,7 @@ func TestOnboardingHTTPDecisionAndManagementFlow(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", bearer)
 		if org != "" {
 			r.Header.Set("X-Organization-ID", org)
 		}
@@ -121,7 +123,7 @@ func TestOnboardingHTTPDecisionAndManagementFlow(t *testing.T) {
 			evidence.Name = &name
 			evidence.CanonicalValue = org
 		}
-		input := grant.HttpCapabilityDecisionInput{ProviderID: "grant-management", PEPClientID: "onboarding-pep", CatalogGeneration: 1, CatalogDigest: stage.CatalogDigest, CapabilityID: cap.CapabilityID, CapabilityVersion: cap.Version, ContractDigest: cap.ContractDigest, Method: method, CanonicalPath: path, CanonicalQueryDigest: digest(""), ForwardedHeaderDigest: digest(""), BodyDigest: digest(body), BodyLength: uint64(len(body)), ProviderCredentialDigest: grant.CredentialDigest("Bearer tok"), ProviderCredential: grant.HttpCapabilityCredentialEvidence{Subject: "pocketbase:" + idp.URL + "/users/newuser12345678", Audience: "onboarding-app"}, ResourceEvidence: evidence, ResourceType: cap.Resource.ResourceType, ResourceID: resource, RequestBinding: strings.Repeat("a", 22)}
+		input := grant.HttpCapabilityDecisionInput{ProviderID: "grant-management", PEPClientID: "onboarding-pep", CatalogGeneration: 1, CatalogDigest: stage.CatalogDigest, CapabilityID: cap.CapabilityID, CapabilityVersion: cap.Version, ContractDigest: cap.ContractDigest, Method: method, CanonicalPath: path, CanonicalQueryDigest: digest(""), ForwardedHeaderDigest: digest(""), BodyDigest: digest(body), BodyLength: uint64(len(body)), ProviderCredentialDigest: grant.CredentialDigest(bearer), ProviderCredential: grant.HttpCapabilityCredentialEvidence{Subject: "newuser12345678", Audience: "onboarding-app"}, ResourceEvidence: evidence, ResourceType: cap.Resource.ResourceType, ResourceID: resource, RequestBinding: strings.Repeat("a", 22)}
 		encoded, e := json.Marshal(input)
 		if e != nil {
 			t.Fatal(e)

@@ -39,7 +39,7 @@ type DatabaseConfig struct {
 	Rhiza                                                                                                              rhiza.Config
 	Replica                                                                                                            rhiza.ReplicaConfig
 	RemoteNodes                                                                                                        []string
-	RemoteAPISecret, RuntimeBindAddr, OperatorBindAddr, ReadFenceKey                                                   string
+	RemoteAPISecret, RuntimeBindAddr, OperatorBindAddr                                                                 string
 }
 type Config struct {
 	Delegation *DelegationConfig
@@ -113,7 +113,6 @@ func loadDatabaseConfig(c *Config) error {
 	d := &c.Database
 	d.NodeID = envDefault("GRANT_NODE_ID", envDefault("POD_NAME", "grant-1"))
 	d.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
-	d.ReadFenceKey = os.Getenv("GRANT_READ_FENCE_KEY")
 	d.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
 	for _, v := range strings.Split(os.Getenv("GRANT_REMOTE_NODES"), ",") {
 		if v = strings.TrimSpace(v); v != "" {
@@ -127,6 +126,13 @@ func loadDatabaseConfig(c *Config) error {
 			d.RemoteNodes = append(d.RemoteNodes, strings.TrimRight(v, "/"))
 		}
 	}
+	switch d.LocalNodeRole {
+	case "voter":
+	case "learner":
+		return fmt.Errorf("legacy GRANT_LOCAL_NODE_ROLE=learner has been removed; use GRANT_RUNTIME_MODE=replica (grant-learner) or the grant-partition-learner binary")
+	default:
+		return fmt.Errorf("invalid local node role")
+	}
 	if err := validateRuntimeConfig(*d, c.Security); err != nil {
 		return err
 	}
@@ -137,13 +143,6 @@ func loadDatabaseConfig(c *Config) error {
 	}
 	if (d.RuntimeMode == "remote" || d.RuntimeMode == "split") && len(d.RemoteNodes) == 0 {
 		return fmt.Errorf("remote/split needs GRANT_REMOTE_NODES")
-	}
-	switch d.LocalNodeRole {
-	case "voter":
-	case "learner":
-		return fmt.Errorf("legacy GRANT_LOCAL_NODE_ROLE=learner has been removed; use GRANT_RUNTIME_MODE=replica (grant-learner) or the grant-partition-learner binary")
-	default:
-		return fmt.Errorf("invalid local node role")
 	}
 	var clusterMembers []configuredMember
 	clusterMembersSet := os.Getenv("GRANT_CLUSTER_MEMBERS") != ""
@@ -278,12 +277,6 @@ func validateRuntimeConfig(d DatabaseConfig, security SecurityConfig) error {
 			return fmt.Errorf("runtime transport needs distinct GRANT_REMOTE_API_SECRET of at least 32 bytes")
 		}
 	}
-	if d.ReadFenceKey != "" && (len(d.ReadFenceKey) < 32 || d.ReadFenceKey == d.RemoteAPISecret || d.ReadFenceKey == security.MasterKey || d.ReadFenceKey == security.AppAuthKey) {
-		return fmt.Errorf("read fence key must be distinct and at least 32 bytes")
-	}
-	if d.LocalNodeRole == "learner" && (len(d.RemoteNodes) == 0 || len(d.ReadFenceKey) < 32 || d.RuntimeBindAddr != "" || d.RemoteAPISecret != "") {
-		return fmt.Errorf("learner requires private read-fence transport, without runtime writer credentials/listener")
-	}
 	return nil
 }
 
@@ -327,7 +320,6 @@ func loadOperatorDatabaseConfig(c *Config) error {
 	c.Database.Rhiza = r
 	c.Database.OperatorBindAddr = r.BindAddr
 	c.Database.RemoteAPISecret = os.Getenv("GRANT_REMOTE_API_SECRET")
-	c.Database.ReadFenceKey = os.Getenv("GRANT_READ_FENCE_KEY")
 	c.Database.RuntimeBindAddr = os.Getenv("GRANT_RUNTIME_BIND_ADDR")
 	if r.Learner != nil {
 		if c.Database.RuntimeBindAddr != "" || c.Database.RemoteAPISecret != "" {
@@ -336,10 +328,8 @@ func loadOperatorDatabaseConfig(c *Config) error {
 	} else if err := validateRuntimeConfig(c.Database, c.Security); err != nil {
 		return err
 	}
-	for _, token := range []string{c.Database.RemoteAPISecret, c.Database.ReadFenceKey} {
-		if token != "" && (token == r.PeerToken || token == r.AdminToken) {
-			return fmt.Errorf("Grant runtime credentials must differ from Rhiza credentials")
-		}
+	if c.Database.RemoteAPISecret != "" && (c.Database.RemoteAPISecret == r.PeerToken || c.Database.RemoteAPISecret == r.AdminToken) {
+		return fmt.Errorf("Grant runtime credentials must differ from Rhiza credentials")
 	}
 	return nil
 }

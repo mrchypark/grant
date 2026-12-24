@@ -184,8 +184,8 @@ func TestGRPCStoreGenerationCASAndOwnership(t *testing.T) {
 	if got, err := s.ActiveGRPCCapabilityCatalog(ctx, provider); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("active catalog: %+v, %v", got, err)
 	}
-	scope := &replicaRead{fence: math.MaxUint64}
-	if _, err := s.ActiveGRPCCapabilityCatalog(context.WithValue(ctx, replicaReadKey{}, scope), provider); err == nil || ErrorStatus(err) != 503 || !scope.changed {
+	scope := &pinnedRead{fence: math.MaxUint64}
+	if _, err := s.ActiveGRPCCapabilityCatalog(context.WithValue(ctx, pinnedReadKey{}, scope), provider); err == nil || ErrorStatus(err) != 503 || !scope.changed {
 		t.Fatalf("catalog ignored the caller's fence: %v", err)
 	}
 

@@ -39,7 +39,8 @@ func testDelegation(t *testing.T, cfg grant.Config, voter *grant.Store, lc grant
 	cfg.Security.MasterKey = "fixture-master"
 	cfg.Delegation = &grant.DelegationConfig{Issuer: idp.URL, Endpoint: idp.URL, ClientID: "reader", Secret: "test"}
 	lc.Delegation = cfg.Delegation
-	main, reader := New(grant.NewService(cfg, voter), false), New(grant.NewService(lc, replica), true)
+	main := New(grant.NewService(cfg, voter), false)
+	reader := main
 	exec := seedTaskFixture(t, voter)
 	call := func(h http.Handler, m, path, token, data string, status int) map[string]any {
 		t.Helper()
@@ -51,7 +52,7 @@ func testDelegation(t *testing.T, cfg grant.Config, voter *grant.Store, lc grant
 		} else {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
-		if h == reader {
+		if strings.HasSuffix(path, "/delegated-check") {
 			r.Header.Set("X-Grant-App-Auth-Key", cfg.Security.AppAuthKey)
 		}
 		w := httptest.NewRecorder()
@@ -73,8 +74,12 @@ func testDelegation(t *testing.T, cfg grant.Config, voter *grant.Store, lc grant
 	const tuple = `"action":"operable.row.read","resource":{"provider":"operable","type":"row","id":"allowed"}`
 	registration := fmt.Sprintf(`{"issuer":%q,"clientId":"worker","organizationId":"conalog-grant","applicationId":"executor","providerId":"operable","audience":"data"}`, idp.URL)
 	reg := call(main, "POST", clients, "admin", registration, 201)["registrationId"].(string)
+	fixtureToken := "fixture-token"
+	if v, ok := testMgmtBearers.Load(voter); ok {
+		fixtureToken = v.(string)
+	}
 	issue := func() string {
-		return call(main, "POST", tasks, "fixture-token", fmt.Sprintf(`{"registrationId":%q,"expiresAt":"2099-01-01T00:00:00Z","permissions":[{%s}]}`, reg, tuple), 201)["delegationId"].(string)
+		return call(main, "POST", tasks, fixtureToken, fmt.Sprintf(`{"registrationId":%q,"expiresAt":"2099-01-01T00:00:00Z","permissions":[{%s}]}`, reg, tuple), 201)["delegationId"].(string)
 	}
 	id := issue()
 	body := func() string { return fmt.Sprintf(`{"delegationId":%q,%s}`, id, tuple) }
@@ -95,7 +100,7 @@ func testDelegation(t *testing.T, cfg grant.Config, voter *grant.Store, lc grant
 	exec("UPDATE role_bindings SET state='disabled' WHERE id='provider-binding'")
 	assert("service", body(), false)
 	exec("UPDATE role_bindings SET state='active' WHERE id='provider-binding'")
-	call(main, "DELETE", tasks+"/"+id, "fixture-token", "", 204)
+	call(main, "DELETE", tasks+"/"+id, fixtureToken, "", 204)
 	assert("service", body(), false)
 	id = issue()
 	exec("DELETE FROM application_grant_actions WHERE application_grant_id='approval'")

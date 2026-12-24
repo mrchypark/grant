@@ -80,7 +80,7 @@ func managementOnboardingCapability(provider string, cap HttpCapability) bool {
 // This read-only resolver allows an external identity before its first local
 // materialization. It is restricted to the deployment's trusted onboarding app.
 func (s *Service) resolveOnboardingContext(ctx context.Context, token, action string) (applicationAuthorizationContext, error) {
-	identity, err := s.resolveExternalIdentity(ctx, token, ReadStrong)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}

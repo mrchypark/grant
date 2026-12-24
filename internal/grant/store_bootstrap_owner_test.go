@@ -92,35 +92,6 @@ func TestBootstrapOwnerAtomicPocketBaseInactiveUserDenied(t *testing.T) {
 	}
 }
 
-func TestBootstrapOwnerAtomicRauthyLegacyBindingRefusesTakeover(t *testing.T) {
-	ctx := context.Background()
-	s, e := OpenStore(ctx, Config{Database: DatabaseConfig{DataDir: t.TempDir()}})
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.Close()
-	if e = s.EnsureBootstrapData(ctx); e != nil {
-		t.Fatal(e)
-	}
-	now := nowString()
-	_, e = s.Exec(ctx, "INSERT INTO users(id,email,display_name,active,created_at) VALUES('existing-user','e@test','Exist',1,?)", now)
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, e = s.Exec(ctx, "INSERT INTO user_identities(id,user_id,provider,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES('ei1','existing-user','rauthy','taken-subject',NULL,NULL,?,?,?)", now, now, now)
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, e = s.BindIdentityToUser(ctx, BindIdentityInput{UserID: "conalog-grant", Provider: "rauthy", ExternalUserID: "taken-subject", DisplayName: "Try", Active: true, AllowRebind: false})
-	if e == nil {
-		t.Fatal("AllowRebind=false must reject binding to already-bound identity")
-	}
-	_, e = s.BindIdentityToUser(ctx, BindIdentityInput{UserID: "conalog-grant", Provider: "rauthy", ExternalUserID: "taken-subject", DisplayName: "Try", Active: true, AllowRebind: true})
-	if e != nil {
-		t.Fatal("AllowRebind=true should succeed:", e)
-	}
-}
-
 func TestBootstrapOwnerAtomicOrganizationMustNotExistOrBeActive(t *testing.T) {
 	ctx := context.Background()
 	s, e := OpenStore(ctx, Config{Database: DatabaseConfig{DataDir: t.TempDir()}})

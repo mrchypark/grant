@@ -56,26 +56,6 @@ func New(service *grant.Service, learner bool) *Server {
 	s.routes()
 	return s
 }
-func masterAuthorizationRead(r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		return false
-	}
-	switch r.URL.Path {
-	case "/api/v1/authz/check", "/api/v1/authz/batch-check", "/api/v1/authz/filter":
-		return true
-	}
-	return false
-}
-func applicationAuthorizationRead(r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		return false
-	}
-	switch r.URL.Path {
-	case "/api/v1/application-authz/check", "/api/v1/application-authz/batch-check", "/api/v1/application-authz/filter":
-		return true
-	}
-	return false
-}
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if grpcCapabilityRead(r) {
 		w.Header().Set("Cache-Control", "no-store")

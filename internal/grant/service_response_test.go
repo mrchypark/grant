@@ -23,12 +23,13 @@ func responseFixture(t *testing.T) (StageHttpCapabilityGeneration, HttpCapabilit
 	return stage, cap, input
 }
 
-func testResponseDecisionInGrant(t *testing.T, ctx context.Context, svc *Service, stage StageHttpCapabilityGeneration) {
+func testResponseDecisionInGrant(t *testing.T, ctx context.Context, svc *Service, bearer string, stage StageHttpCapabilityGeneration) {
 	t.Helper()
 	_, _, input := responseFixture(t)
+	input.ProviderCredentialDigest = CredentialDigest(bearer)
 	check := func(in HttpCapabilityDecisionInput, want bool) {
 		t.Helper()
-		got, err := svc.DecideHttpCapability(ctx, "token", "conalog-grant", in)
+		got, err := svc.DecideHttpCapability(ctx, bearer, "conalog-grant", in)
 		if err != nil || got.Allowed != want || got.ResponseDigest != in.ResponseDigest || got.ResponseReferencesDigest != in.ResponseReferencesDigest || got.ResponseLength != in.ResponseLength {
 			t.Fatal("response decision", want, got, err)
 		}
@@ -71,11 +72,12 @@ func testResponseDecisionInGrant(t *testing.T, ctx context.Context, svc *Service
 	empty.ResponseLength = 12
 	empty.ResponseReferences = []HttpResponseReference{}
 	empty.ResponseReferencesDigest, _ = HttpResponseReferencesDigest(empty.ResponseReferences)
+	empty.ProviderCredentialDigest = CredentialDigest(bearer)
 	check(empty, true)
 	if _, err := svc.store.Exec(ctx, "DELETE FROM application_actions WHERE application_id='batch-app' AND action_id='patch-data.permissions.read'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.DecideHttpCapability(ctx, "token", "conalog-grant", empty); ErrorStatus(err) != 403 {
+	if _, err := svc.DecideHttpCapability(ctx, bearer, "conalog-grant", empty); ErrorStatus(err) != 403 {
 		t.Fatal("empty list lost admission check", err)
 	}
 }

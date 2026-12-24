@@ -7,15 +7,15 @@ import (
 	"github.com/mrchypark/rhiza"
 )
 
-type replicaReadKey struct{}
-type replicaIdentityKey struct{}
-type replicaRead struct {
+type pinnedReadKey struct{}
+type cachedIdentityKey struct{}
+type pinnedRead struct {
 	fence, slot     uint64
 	pinned, changed bool
 }
 
-func readScope(ctx context.Context) *replicaRead {
-	v, _ := ctx.Value(replicaReadKey{}).(*replicaRead)
+func pinnedReadScope(ctx context.Context) *pinnedRead {
+	v, _ := ctx.Value(pinnedReadKey{}).(*pinnedRead)
 	return v
 }
 
@@ -47,7 +47,7 @@ func capabilityPolicyRead[T any](ctx context.Context, s *Service, provider strin
 }
 
 // The caller validates external identity once before entering this local budget
-// and retains it in replicaIdentityKey for all local retries.
+// and retains it in cachedIdentityKey for all local retries.
 func capabilityAuthorizationRead[T any](ctx context.Context, s *Service, read func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if !s.store.hasLocalDB() {
@@ -62,15 +62,11 @@ func capabilityAuthorizationRead[T any](ctx context.Context, s *Service, read fu
 	return readAtFence(ctx, s, result.AppliedSlot, read)
 }
 
-func localReplicaRead[T any](ctx context.Context, _ *Service, read func(context.Context) (T, error)) (T, error) {
-	return read(ctx)
-}
-
 func readAtFence[T any](ctx context.Context, s *Service, fence uint64, read func(context.Context) (T, error)) (T, error) {
 	var zero T
 	for attempt := 0; attempt < 3; attempt++ {
-		scope := &replicaRead{fence: fence}
-		readCtx := context.WithValue(ctx, replicaReadKey{}, scope)
+		scope := &pinnedRead{fence: fence}
+		readCtx := context.WithValue(ctx, pinnedReadKey{}, scope)
 		result, err := read(readCtx)
 		if scope.changed {
 			continue

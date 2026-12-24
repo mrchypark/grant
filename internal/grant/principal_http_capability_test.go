@@ -3,11 +3,8 @@ package grant
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,36 +14,18 @@ type principalHTTPFixture struct {
 	stage  StageHttpCapabilityGeneration
 	caps   map[string]HttpCapability
 	issuer string
-	calls  atomic.Int64
+	bearer string
+	jwks   *testJWKS
 }
 
 func newPrincipalHTTPFixture(t *testing.T) *principalHTTPFixture {
 	t.Helper()
 	f := &principalHTTPFixture{}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oidc/introspect":
-			f.calls.Add(1)
-			id, secret, ok := r.BasicAuth()
-			if !ok || id != "introspector" || secret != "secret" || r.Method != "POST" {
-				t.Error("invalid introspection authentication")
-			}
-			if err := r.ParseForm(); err != nil || r.Form.Get("token") != "token" {
-				t.Error("invalid introspection token")
-			}
-			fmt.Fprintf(w, `{"active":true,"sub":"principal-user","client_id":"login","exp":%d,"aud":["https://grant.example.test/"],"scope":"openid grant"}`, time.Now().Add(time.Minute).Unix())
-		case "/oidc/userinfo":
-			if r.Header.Get("Authorization") != "Bearer token" {
-				t.Error("invalid UserInfo authentication")
-			}
-			fmt.Fprint(w, `{"sub":"principal-user"}`)
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	t.Cleanup(server.Close)
-	f.issuer = server.URL
-	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep"}, Auth: AuthConfig{JWT: JWTConfig{JWKSURL: server.URL, Issuer: server.URL, Audience: "https://grant.example.test/"}}}
+	jwks := newTestJWKS(t, "https://grant.example.test/")
+	f.jwks = jwks
+	f.issuer = jwks.issuer
+	f.bearer = "Bearer " + jwks.sign(t, "principal-user", "login", time.Now().Add(time.Hour))
+	cfg := Config{Database: DatabaseConfig{DataDir: t.TempDir()}, Security: SecurityConfig{HTTPCapabilityPEPClientID: "batch-pep"}, Auth: AuthConfig{JWT: JWTConfig{JWKSURL: jwks.server.URL, Issuer: jwks.issuer, Audience: jwks.aud}}}
 	ctx := context.Background()
 	store, err := OpenStore(ctx, cfg)
 	if err != nil {
@@ -57,11 +36,8 @@ func newPrincipalHTTPFixture(t *testing.T) *principalHTTPFixture {
 		t.Fatal(err)
 	}
 	f.svc = NewService(cfg, store)
-	f.svc.client = server.Client()
 	f.exec(t, "UPDATE users SET email='principal@example.test' WHERE id='conalog-grant'")
-	if err = f.svc.LinkGoauthyIdentityAdmin(ctx, GoauthyIdentityLinkInput{ExistingUserID: "conalog-grant", Issuer: server.URL, Subject: "principal-user", ExpectedEmail: "principal@example.test"}); err != nil {
-		t.Fatal(err)
-	}
+	f.exec(t, "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) VALUES(?,'conalog-grant','jwks','','','principal-user','principal@example.test',NULL,?,?,?)", requestID(), nowString(), nowString(), nowString())
 	if _, err = f.svc.UpsertServiceProviderAdmin(ctx, ServiceProvider{ID: "patch-data", Name: "Patch Data", Active: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +79,7 @@ func (f *principalHTTPFixture) bind(t *testing.T, id, kind, resource string) {
 }
 func (f *principalHTTPFixture) wire(in HttpCapabilityDecisionInput) HttpCapabilityDecisionInput {
 	in.WireVersion, in.PEPPolicyRevision = 2, 1
-	in.ProviderCredentialDigest = CredentialDigest("Bearer token")
+	in.ProviderCredentialDigest = CredentialDigest(f.bearer)
 	in.ProviderCredential = HttpCapabilityCredentialEvidence{Subject: "principal-user", Audience: "https://grant.example.test/"}
 	return in
 }
@@ -114,13 +90,9 @@ func (f *principalHTTPFixture) input(t *testing.T, id, resource string) HttpCapa
 }
 func (f *principalHTTPFixture) decide(t *testing.T, in HttpCapabilityDecisionInput, want bool) HttpCapabilityDecision {
 	t.Helper()
-	before := f.calls.Load()
-	out, err := f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", in)
+	out, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", in)
 	if err != nil || out.Allowed != want {
 		t.Fatalf("allowed=%v decision=%+v err=%v", want, out, err)
-	}
-	if f.calls.Load() != before+1 {
-		t.Fatal("external authentication was repeated or cached")
 	}
 	if out.WireVersion != 2 || out.PEPPolicyRevision != in.PEPPolicyRevision || out.ProviderAudience != in.ProviderCredential.Audience || out.PrincipalDigest != ExposurePrincipalDigest("conalog-grant", "conalog-grant", "") {
 		t.Fatalf("incorrect user binding: %+v", out)
@@ -138,7 +110,7 @@ func TestPrincipalHTTPCapabilityWithoutApplicationsAndRevocation(t *testing.T) {
 	f.decide(t, in, false)
 	f.exec(t, "UPDATE role_bindings SET state='active' WHERE id='file'")
 	f.exec(t, "UPDATE organization_memberships SET status='disabled' WHERE user_id='conalog-grant'")
-	if _, err := f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", in); ErrorStatus(err) != 403 {
+	if _, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", in); ErrorStatus(err) != 403 {
 		t.Fatal("revoked membership allowed", err)
 	}
 }
@@ -158,12 +130,12 @@ func TestPrincipalHTTPRejectsHintsRevisionsAndLegacy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v := in
 			change(&v)
-			if _, err := f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", v); err == nil {
+			if _, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", v); err == nil {
 				t.Fatal("invalid evidence accepted")
 			}
 		})
 	}
-	if _, err := f.svc.DecideHttpCapability(context.Background(), "Bearer token", "other-org", in); ErrorStatus(err) != 403 {
+	if _, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "other-org", in); ErrorStatus(err) != 403 {
 		t.Fatal("wrong organization accepted", err)
 	}
 	var injected HttpCapabilityDecisionInput
@@ -182,7 +154,7 @@ func TestPrincipalHTTPRejectsHintsRevisionsAndLegacy(t *testing.T) {
 	if _, err = f.svc.store.UpsertProviderPepClient(context.Background(), "patch-data", "batch-pep", "conalog-grant", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &mode}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", in); ErrorStatus(err) != 403 {
+	if _, err = f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", in); ErrorStatus(err) != 403 {
 		t.Fatal("stale policy accepted after mode switch", err)
 	}
 	catalog, err = f.svc.ActiveHttpCapabilityCatalog(context.Background(), "patch-data")
@@ -191,7 +163,7 @@ func TestPrincipalHTTPRejectsHintsRevisionsAndLegacy(t *testing.T) {
 		t.Fatal("legacy catalog changed", string(raw), err)
 	}
 	in.WireVersion, in.PEPPolicyRevision = 0, 0
-	if _, err = f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", in); ErrorStatus(err) != 403 {
+	if _, err = f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", in); ErrorStatus(err) != 403 {
 		t.Fatal("legacy skipped application admission", err)
 	}
 }
@@ -224,11 +196,11 @@ func TestPrincipalHTTPBatchAndResponseRemainUserScoped(t *testing.T) {
 	if out.RecordScope == nil || len(out.RecordScope.IDs) != 0 {
 		t.Fatal("list retained revoked scope", out)
 	}
-	identity, err := f.svc.externalIdentity(context.Background(), "Bearer token")
+	identity, err := f.svc.externalIdentity(context.Background(), f.bearer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.WithValue(context.Background(), replicaIdentityKey{}, identity)
+	ctx := context.WithValue(context.Background(), cachedIdentityKey{}, identity)
 	principal, err := f.svc.resolveLocalUserAuthorizationContext(ctx, identity, "conalog-grant")
 	if err != nil {
 		t.Fatal(err)
@@ -236,10 +208,10 @@ func TestPrincipalHTTPBatchAndResponseRemainUserScoped(t *testing.T) {
 	if _, err = f.svc.store.UpsertProviderPepClient(ctx, "patch-data", "batch-pep", "conalog-grant", UpsertProviderPepClient{Lifecycle: "active"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = f.svc.batchDecision(ctx, "Bearer token", "conalog-grant", in, principal); ErrorStatus(err) != 403 {
+	if _, _, err = f.svc.batchDecision(ctx, f.bearer, "conalog-grant", in, principal); ErrorStatus(err) != 403 {
 		t.Fatal("stale batch follow-up accepted", err)
 	}
-	if _, _, err = f.svc.responseDecision(ctx, "Bearer token", "conalog-grant", response, principal); ErrorStatus(err) != 403 {
+	if _, _, err = f.svc.responseDecision(ctx, f.bearer, "conalog-grant", response, principal); ErrorStatus(err) != 403 {
 		t.Fatal("stale response follow-up accepted", err)
 	}
 	f.exec(t, "UPDATE organization_memberships SET status='disabled' WHERE user_id='conalog-grant'")
@@ -247,7 +219,7 @@ func TestPrincipalHTTPBatchAndResponseRemainUserScoped(t *testing.T) {
 	empty.PEPPolicyRevision = 2
 	empty.BatchChildren = nil
 	empty.BatchDigest, _ = HttpBatchChildrenDigest(nil)
-	if _, err := f.svc.DecideHttpCapability(context.Background(), "Bearer token", "conalog-grant", empty); ErrorStatus(err) != 403 {
+	if _, err := f.svc.DecideHttpCapability(context.Background(), f.bearer, "conalog-grant", empty); ErrorStatus(err) != 403 {
 		t.Fatal("empty batch bypassed membership", err)
 	}
 }
@@ -272,14 +244,15 @@ func TestPrincipalHTTPRemoteLegacyApplicationCompatibility(t *testing.T) {
 			if catalog, err := remote.ActiveHttpCapabilityCatalog(ctx, "patch-data"); ErrorStatus(err) != 503 || catalog.AuthorizationMode != "" || len(catalog.Capabilities) != 0 {
 				t.Fatalf("remote user catalog delivered: %+v %v", catalog, err)
 			}
-			if decision, err := remote.DecideHttpCapability(ctx, "Bearer token", "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
+			if decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
 				t.Fatalf("remote user decision accepted: %+v %v", decision, err)
 			}
 			application := "application"
 			if _, err := f.svc.store.UpsertProviderPepClient(ctx, "patch-data", "batch-pep", "conalog-grant", UpsertProviderPepClient{Lifecycle: "active", AuthorizationMode: &application}); err != nil {
 				t.Fatal(err)
 			}
-			app := Application{ID: "absent-app", OrganizationID: "conalog-grant", Slug: "remote-app", Name: "Remote", ApplicationType: "confidential", AppType: "server", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "conalog-grant"}
+			loginClient := "login"
+			app := Application{ID: "absent-app", OrganizationID: "conalog-grant", Slug: "remote-app", Name: "Remote", ApplicationType: "confidential", AppType: "server", RauthyClientID: &loginClient, FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "conalog-grant"}
 			if err := f.svc.store.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -290,17 +263,17 @@ func TestPrincipalHTTPRemoteLegacyApplicationCompatibility(t *testing.T) {
 				t.Fatalf("legacy remote catalog failed: %+v %v", catalog, err)
 			}
 			in.PEPPolicyRevision = 2
-			if decision, err := remote.DecideHttpCapability(ctx, "Bearer token", "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
+			if decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
 				t.Fatalf("remote versioned decision accepted: %+v %v", decision, err)
 			}
 			in.WireVersion, in.PEPPolicyRevision = 0, 0
-			in.ProviderCredential.Audience = app.ID
-			decision, err := remote.DecideHttpCapability(ctx, "Bearer token", "conalog-grant", in)
+			in.ProviderCredential.Audience = loginClient
+			decision, err := remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in)
 			if err != nil || !decision.Allowed || decision.WireVersion != 0 || decision.PEPPolicyRevision != 0 || decision.PrincipalDigest != ExposurePrincipalDigest("conalog-grant", "conalog-grant", app.ID) {
 				t.Fatalf("legacy remote application decision failed: %+v %v", decision, err)
 			}
 			f.exec(t, "DELETE FROM application_actions WHERE application_id=?", app.ID)
-			decision, err = remote.DecideHttpCapability(ctx, "Bearer token", "conalog-grant", in)
+			decision, err = remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in)
 			if err != nil || decision.Allowed {
 				t.Fatalf("legacy remote admission bypassed: %+v %v", decision, err)
 			}
@@ -311,7 +284,7 @@ func TestPrincipalHTTPRemoteLegacyApplicationCompatibility(t *testing.T) {
 			if _, err = remote.ActiveHttpCapabilityCatalog(ctx, "patch-data"); ErrorStatus(err) != 503 {
 				t.Fatal("remote catalog accepted mode switch", err)
 			}
-			if decision, err = remote.DecideHttpCapability(ctx, "Bearer token", "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
+			if decision, err = remote.DecideHttpCapability(ctx, f.bearer, "conalog-grant", in); ErrorStatus(err) != 503 || decision.Allowed {
 				t.Fatalf("legacy request accepted user mode: %+v %v", decision, err)
 			}
 		})

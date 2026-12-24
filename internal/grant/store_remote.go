@@ -77,7 +77,7 @@ func (s *Store) remoteCall(ctx context.Context, path string, in, out any) error 
 	if path == "/sql/query" {
 		nodes = s.cfg.Database.RemoteNodes
 	}
-	client := s.readFenceClient()
+	client := s.remoteHTTPClient()
 	var lastErr error
 	for i, base := range nodes {
 		if ctx.Err() != nil {

@@ -58,7 +58,7 @@ func (s *Service) SetOrglessUserBindingAdmin(ctx context.Context, id string, in 
 
 // Organization ownership admits an application; it never supplies request context.
 func (s *Service) resolveOrglessApplicationContext(ctx context.Context, token string) (applicationAuthorizationContext, error) {
-	identity, err := s.resolveExternalIdentity(ctx, token, ReadStrong)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}

@@ -204,20 +204,6 @@ func (s *pdpGRPC) pdpDecisionMetadata(ctx context.Context, requireOrg bool) (con
 	return ctx, bearer, org, nil
 }
 
-func singleMetadataValue(ctx context.Context, key string) (string, error) {
-	values := metadata.ValueFromIncomingContext(ctx, key)
-	if len(values) > 1 {
-		return "", status.Error(codes.InvalidArgument, "duplicate "+key+" metadata")
-	}
-	if len(values) == 0 {
-		return "", nil
-	}
-	if !utf8.ValidString(values[0]) {
-		return "", status.Error(codes.InvalidArgument, key+" metadata is not valid UTF-8")
-	}
-	return strings.TrimSpace(values[0]), nil
-}
-
 func pdpEncode(ctx context.Context, result any, err error, maxBytes int) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, pdpStatus(ctx.Err())

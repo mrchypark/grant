@@ -45,7 +45,7 @@ func (s *Service) resolveApplicationAuthorizationContext(ctx context.Context, to
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}
-	identity, err := s.resolveExternalIdentity(ctx, token, ReadStrong)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return applicationAuthorizationContext{}, err
 	}
@@ -81,39 +81,30 @@ func (s *Service) resolveLocalApplicationAuthorizationContext(ctx context.Contex
 	audience := identity.ClientID
 	return applicationAuthorizationContext{u.ID, org, a.ID, subject, audience}, nil
 }
-func (s *Service) CheckApplicationAuthorizations(ctx context.Context, token, org string, checks []ApplicationAuthorizationCheck) ([]AuthorizationDecision, error) {
-	org, err := required("organizationId", org)
+func (s *Service) CheckApplicationAuthorizations(ctx context.Context, token, org string, checks []ApplicationAuthorizationCheck) (out []AuthorizationDecision, err error) {
+	org, err = required("organizationId", org)
 	if err != nil {
 		return nil, err
 	}
-	identity, err := s.resolveApplicationIdentity(ctx, token)
+	identity, err := s.externalIdentity(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	return localReplicaRead(ctx, s, func(readCtx context.Context) (out []AuthorizationDecision, err error) {
-		if s.cfg.Database.LocalNodeRole == "learner" {
-			defer func() {
-				if readCtx.Err() != nil {
-					out = nil
-					err = serviceError(503, "unavailable: authorization read budget expired")
-				}
-			}()
-		}
-		c, err := s.resolveLocalApplicationAuthorizationContext(readCtx, identity, org)
-		if err != nil {
-			return nil, err
-		}
-		exact := make([]AuthorizationCheck, len(checks))
-		for i, v := range checks {
-			exact[i] = AuthorizationCheck{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: v.Action, Resource: v.Resource}
-		}
-		out, err = s.evaluateAuthorizations(readCtx, exact, ReadStrong, &c.ApplicationID)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyLearnerReadProof(readCtx, s); err != nil {
-			return nil, err
-		}
-		return out, nil
-	})
+	if s.cfg.Database.LocalNodeRole == "learner" {
+		defer func() {
+			if ctx.Err() != nil {
+				out = nil
+				err = serviceError(503, "unavailable: authorization read budget expired")
+			}
+		}()
+	}
+	c, err := s.resolveLocalApplicationAuthorizationContext(ctx, identity, org)
+	if err != nil {
+		return nil, err
+	}
+	exact := make([]AuthorizationCheck, len(checks))
+	for i, v := range checks {
+		exact[i] = AuthorizationCheck{Subject: AuthorizationSubject{SubjectType: "user", ID: c.UserID, OrganizationID: c.OrganizationID}, Action: v.Action, Resource: v.Resource}
+	}
+	return s.evaluateAuthorizations(ctx, exact, ReadStrong, &c.ApplicationID)
 }

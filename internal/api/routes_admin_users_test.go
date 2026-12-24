@@ -20,7 +20,7 @@ func directoryRequest(t *testing.T, s *Server, query, credential, org string, wa
 		r.Header.Set("X-Grant-Master-Key", "master-secret")
 	}
 	if credential == "bearer" {
-		r.Header.Set("Authorization", "Bearer tok")
+		r.Header.Set("Authorization", mgmtBearer(s))
 	}
 	if org != "" {
 		r.Header.Set("X-Organization-ID", org)
@@ -86,7 +86,7 @@ func TestAdminUsersAuthorization(t *testing.T) {
 	directoryRequest(t, s, "", "bearer", "mgmt-org", 403)
 	r := httptest.NewRequest("GET", "/api/v1/admin/users", nil)
 	r.Header.Set("X-Grant-Master-Key", "wrong")
-	r.Header.Set("Authorization", "Bearer tok")
+	r.Header.Set("Authorization", mgmtBearer(s))
 	r.Header.Set("X-Organization-ID", "mgmt-org")
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)

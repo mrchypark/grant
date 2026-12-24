@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mrchypark/rhiza"
@@ -58,11 +57,10 @@ func required(field, value string) (string, error) {
 }
 
 type Service struct {
-	cfg       Config
-	store     *Store
-	client    *http.Client
-	authMu    sync.Mutex
-	jwks      *jwksCache
+	cfg    Config
+	store  *Store
+	client *http.Client
+	jwks   *jwksCache
 }
 
 func NewService(cfg Config, store *Store) *Service {
@@ -81,25 +79,16 @@ func (s *Service) CheckAuthorization(ctx context.Context, subject AuthorizationS
 	}
 	return decisions[0], nil
 }
-func (s *Service) CheckAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency) ([]AuthorizationDecision, error) {
-	return localReplicaRead(ctx, s, func(readCtx context.Context) (out []AuthorizationDecision, err error) {
-		if s.cfg.Database.LocalNodeRole == "learner" {
-			defer func() {
-				if readCtx.Err() != nil {
-					out = nil
-					err = serviceError(503, "unavailable: authorization read budget expired")
-				}
-			}()
-		}
-		out, err = s.evaluateAuthorizations(readCtx, checks, consistency, nil)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyLearnerReadProof(readCtx, s); err != nil {
-			return nil, err
-		}
-		return out, nil
-	})
+func (s *Service) CheckAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency) (out []AuthorizationDecision, err error) {
+	if s.cfg.Database.LocalNodeRole == "learner" {
+		defer func() {
+			if ctx.Err() != nil {
+				out = nil
+				err = serviceError(503, "unavailable: authorization read budget expired")
+			}
+		}()
+	}
+	return s.evaluateAuthorizations(ctx, checks, consistency, nil)
 }
 func (s *Service) evaluateAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency, applicationID *string) ([]AuthorizationDecision, error) {
 	dbChecks := make([]UserActionCheck, 0, len(checks))
