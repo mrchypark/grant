@@ -25,9 +25,12 @@ type Store struct {
 	cfg           Config
 	dirtyTracker  *partitionDirtyTracker
 	dirtyInitOnce sync.Once
-	feedMu        sync.Mutex
-	feedStore     *partition.FeedStore
-	feedScopes    map[string]partition.Scope
+	feedMu          sync.Mutex
+	feedStore       *partition.FeedStore
+	feedScopes      map[string]partition.Scope
+	feedWatchStop   chan struct{}
+	feedWatchCancel func()
+	feedWatchDone   chan struct{}
 	// Optional observer used by package tests to coordinate real replica queries
 	// with concurrent authority mutations. It cannot replace query results.
 	afterPinnedQuery func(context.Context, string)
@@ -228,6 +231,7 @@ func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 }
 func (s *Store) Close() error {
 	s.stopPartitionReconciler()
+	s.stopPartitionFeedWatcher()
 	if s.replica != nil {
 		return s.replica.Close()
 	}

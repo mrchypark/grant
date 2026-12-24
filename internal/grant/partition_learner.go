@@ -448,6 +448,82 @@ func (s *Store) notifyFeedHint(providerID string, slot uint64) {
 	}
 }
 
+// startPartitionFeedWatcherLocked subscribes to Rhiza WatchTables on
+// provider_authz_projection so follower voters and checkpoint restores wake up
+// attached partition-learner long-polls immediately with zero consensus cost.
+func (s *Store) startPartitionFeedWatcherLocked(fs *partition.FeedStore) {
+	if s.feedWatchDone != nil || fs == nil {
+		return
+	}
+	var (
+		ch     <-chan uint64
+		cancel func()
+		err    error
+	)
+	switch {
+	case s.managed != nil:
+		ch, cancel, err = s.managed.Host().WatchTables(AuthzProjectionTable)
+	case s.db != nil:
+		ch, cancel, err = s.db.WatchTables(AuthzProjectionTable)
+	default:
+		return
+	}
+	if err != nil {
+		slog.Warn("partition feed WatchTables subscription failed", "table", AuthzProjectionTable, "error", err)
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	s.feedWatchStop = stop
+	s.feedWatchCancel = cancel
+	s.feedWatchDone = done
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case slot, ok := <-ch:
+				if !ok {
+					return
+				}
+				s.feedMu.Lock()
+				scopes := make([]partition.Scope, 0, len(s.feedScopes))
+				for _, sc := range s.feedScopes {
+					scopes = append(scopes, sc)
+				}
+				s.feedMu.Unlock()
+				for _, sc := range scopes {
+					fs.NotifyHint(sc, slot)
+				}
+			}
+		}
+	}()
+}
+
+func (s *Store) stopPartitionFeedWatcher() {
+	if s == nil {
+		return
+	}
+	s.feedMu.Lock()
+	stop := s.feedWatchStop
+	cancel := s.feedWatchCancel
+	done := s.feedWatchDone
+	s.feedWatchStop = nil
+	s.feedWatchCancel = nil
+	s.feedWatchDone = nil
+	s.feedMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
 // PartitionHandler exposes one provider's CQRS authorization projection from
 // a local Rhiza voter using Rhiza's pkg/partitionclient FeedHandler.
 func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error) {
@@ -551,6 +627,7 @@ func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*Partition
 		s.feedScopes = make(map[string]partition.Scope)
 	}
 	fs := s.feedStore
+	s.startPartitionFeedWatcherLocked(fs)
 	s.feedMu.Unlock()
 
 	reg := &PartitionTokenRegistry{store: s, fs: fs}

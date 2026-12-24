@@ -2,10 +2,16 @@ package grant
 
 import (
 	"context"
+	"net"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/mrchypark/rhiza"
+	rhizanode "github.com/mrchypark/rhiza/pkg/node"
 	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
@@ -126,4 +132,166 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 	if err != nil || pep == nil || !pep.Active || pep.AuthorizationMode != "user" || pep.PolicyRevision != 2 {
 		t.Fatalf("unexpected pep client: pep=%#v err=%v", pep, err)
 	}
+}
+
+func TestPartitionFeedWatchTablesWakesFollowerVoter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	dirs := make([]string, 3)
+	ids := make([]rhiza.NodeID, 3)
+	for i := range dirs {
+		dirs[i] = t.TempDir()
+		id, err := rhizanode.PreparePersistentVoter(dirs[i])
+		if err != nil {
+			t.Fatalf("PreparePersistentVoter %d: %v", i, err)
+		}
+		ids[i] = id
+	}
+	cluster, err := rhizanode.PersistentClusterID(ids)
+	if err != nil {
+		t.Fatalf("PersistentClusterID: %v", err)
+	}
+	addrs := make([]string, 3)
+	for i := range addrs {
+		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrs[i] = udp.LocalAddr().String()
+		_ = udp.Close()
+	}
+	tokens := []string{strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)}
+	members := make([]rhiza.Member, 3)
+	for i := range members {
+		id := ids[i]
+		members[i] = rhiza.Member{
+			ID:          id,
+			PeerURL:     "quic://" + addrs[i],
+			PublicKey:   rhiza.PeerPublicKey(cluster, string(id), tokens[i]),
+			WALIdentity: string(id),
+		}
+	}
+	stores := make([]*Store, 3)
+	openErrs := make([]error, 3)
+	var wg sync.WaitGroup
+	for i := range stores {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			cfg := Config{
+				Database: DatabaseConfig{
+					DataDir:                dirs[i],
+					NodeID:                 string(members[i].ID),
+					ClusterID:              cluster,
+					RuntimeMode:            "embedded",
+					LocalNodeRole:          "voter",
+					DefaultReadConsistency: ReadStrong,
+					Rhiza: rhiza.Config{
+						ClusterID:  cluster,
+						NodeID:     string(members[i].ID),
+						PeerAddr:   addrs[i],
+						PeerToken:  tokens[i],
+						AdminToken: strings.Repeat("z", 40),
+						Members:    members,
+					},
+				},
+			}
+			stores[i], openErrs[i] = OpenStore(ctx, cfg)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range openErrs {
+		if err != nil {
+			t.Fatalf("open voter %d: %v", i, err)
+		}
+		st := stores[i]
+		t.Cleanup(func() { _ = st.Close() })
+	}
+	if err := stores[0].EnsureBootstrapData(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mount /partition on voter 1 (not voter 0) with a 10s long-poll wait.
+	const feedToken = "watch-tables-follower-token-0123456789"
+	handler, err := stores[1].MultiPartitionHandler(map[string]string{"compos": feedToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	learner, err := OpenPartitionLearner(PartitionLearnerConfig{
+		Endpoint:     srv.URL + "/partition",
+		Token:        feedToken,
+		ProviderID:   "compos",
+		LongPollWait: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = learner.Close() })
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, stopRun := context.WithCancel(ctx)
+	t.Cleanup(stopRun)
+	go func() { _ = learner.RunRefresh(runCtx, 2*time.Second) }()
+
+	// Give the learner a brief moment to enter the 10s long-poll on voter 1.
+	time.Sleep(150 * time.Millisecond)
+
+	// Commit provider + role binding + projection refresh on voter 0 only.
+	now := nowString()
+	for _, sql := range []string{
+		"INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('compos','Compos',1,'" + now + "','" + now + "')",
+		"INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('compos.doc.read','compos','doc.read','Read','low',0,0,'" + now + "','" + now + "')",
+		"INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('r-compos','conalog-grant','r-compos','Compos Reader','" + now + "','" + now + "')",
+		"INSERT INTO role_actions(role_id,action_id) VALUES('r-compos','compos.doc.read')",
+		"INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('b-compos','user','conalog-grant','conalog-grant','compos','doc','d1','r-compos','active','conalog-grant','" + now + "','" + now + "')",
+	} {
+		if _, err := stores[0].Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantStart := time.Now()
+	if _, err := stores[0].RefreshProviderAuthzProjection(ctx, "compos"); err != nil {
+		t.Fatal(err)
+	}
+
+	req := ProjectionCheckRequest{
+		OrganizationID: "conalog-grant",
+		SubjectType:    "user",
+		SubjectID:      "conalog-grant",
+		ActionID:       "compos.doc.read",
+		ResourceType:   "doc",
+		ResourceID:     "d1",
+	}
+	waitFor := func(want bool, label string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		deadline := start.Add(4 * time.Second) // strictly less than 10s LongPollWait
+		for time.Now().Before(deadline) {
+			allowed, _, err := learner.CheckProjectionPermission(ctx, req)
+			if err == nil && allowed == want {
+				return time.Since(start)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("%s: learner attached to follower voter did not observe allowed=%v within 4s (WatchTables wakeup failed)", label, want)
+		return 0
+	}
+	grantLatency := waitFor(true, "grant")
+	t.Logf("cross-voter WatchTables grant wakeup latency: %s (total since refresh: %s)", grantLatency, time.Since(grantStart))
+
+	// Revoke on voter 0 and verify follower voter 1 wakes learner immediately.
+	if _, err := stores[0].Exec(ctx, "UPDATE role_bindings SET state='revoked' WHERE id='b-compos'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores[0].RefreshProviderAuthzProjection(ctx, "compos"); err != nil {
+		t.Fatal(err)
+	}
+	revokeLatency := waitFor(false, "revoke")
+	t.Logf("cross-voter WatchTables revoke wakeup latency: %s", revokeLatency)
 }

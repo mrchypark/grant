@@ -2,7 +2,7 @@
 
 [Task delegation v0.14.0](docs/task-delegation.md) — optional RFC 7662 service authorization.
 
-`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 서비스다. 저장소는 Rhiza v0.51.1의 native Go API를 사용하며 cgo를 사용하지 않는다. 외부 사용자 토큰 검증은 표준 OIDC JWT/JWKS(RS256·ES256·EdDSA) 로컬 서명 검증으로 처리한다.
+`grant`는 조직, 애플리케이션, 서비스 provider와 resource scope에 대한 권한을 관리하는 Go 서비스다. 저장소는 Rhiza v0.54.2의 native Go API를 사용하며 cgo를 사용하지 않는다. 외부 사용자 토큰 검증은 표준 OIDC JWT/JWKS(RS256·ES256·EdDSA) 로컬 서명 검증으로 처리한다.
 
 배포 이미지 구성(`grant` / `-s3` / `-gcs` / `-az`, `grant-learner`, `grant-learner:<ver>-partition`), `GRANT_PARTITION_DATA_DIR`, Exposure gRPC 연동 방법은 [배포 이미지 및 구성 사용 방법](docs/deployment-images.md)을 따른다.
 
