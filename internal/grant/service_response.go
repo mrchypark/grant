@@ -131,32 +131,69 @@ func (s *Service) responseDecision(ctx context.Context, token, org string, input
 			return false, err
 		}
 		if cap.RecordScope != nil {
-			// A list's constant resource is not a collection-wide read grant. Check
-			// admission and exact root IDs using the existing record-scope evaluator.
-			scope, err := s.authorizedRecordScope(ctx, input.ProviderID, *cap, current)
-			if err != nil {
-				return false, err
+			if current.ApplicationID != "" {
+				admission, err := s.store.EvaluateUserActions(ctx, []UserActionCheck{{
+					UserID: current.UserID, OrganizationID: current.OrganizationID, ProviderID: input.ProviderID,
+					ResourceType: cap.Resource.ResourceType, ResourceID: cap.Resource.ID.Value, ActionID: *cap.ActionID,
+					ApplicationID: httpAuthorizationApplication(current), Consistency: ReadStrong,
+				}})
+				if err != nil {
+					return false, err
+				}
+				if len(admission) != 1 || !admission[0].ApplicationAllowed {
+					return false, serviceError(403, "forbidden: application action scope or consent is missing")
+				}
 			}
-			allowed := map[string]bool{}
-			for _, id := range scope.IDs {
-				allowed[id] = true
-			}
-			for _, ref := range input.ResponseReferences {
-				if ref.ParentIndex == nil && !allowed[ref.ID] {
-					return false, nil
+			// A list's constant resource is not a collection-wide read grant.
+			// When containerScope is not allowed, verify root IDs directly in the
+			// deduplicated evaluation pass below (without re-scanning all bindings).
+			if cs := cap.RecordScope.ContainerScope; cs != nil {
+				containerCheck := UserActionCheck{
+					UserID: current.UserID, OrganizationID: current.OrganizationID, ProviderID: input.ProviderID,
+					ResourceType: cs.ResourceType, ResourceID: cs.ResourceID, ActionID: cs.ActionID,
+					ApplicationID: httpAuthorizationApplication(current), Consistency: ReadStrong,
+				}
+				cDec, err := s.store.EvaluateUserActions(ctx, []UserActionCheck{containerCheck})
+				if err != nil {
+					return false, err
+				}
+				if len(cDec) == 1 && cDec[0].Allowed {
+					// Container grant covers root records; only evaluate expanded child references.
+					filtered := make([]AuthorizationCheck, 0, len(checks))
+					for i, ref := range input.ResponseReferences {
+						if ref.ParentIndex != nil {
+							filtered = append(filtered, checks[i])
+						}
+					}
+					checks = filtered
 				}
 			}
 		} else {
 			checks = append([]AuthorizationCheck{{Action: *cap.ActionID, Resource: AuthorizationResource{ProviderID: input.ProviderID, ResourceType: input.ResourceType, ID: input.ResourceID}}}, checks...)
 		}
-		for i := range checks {
-			checks[i].Subject = AuthorizationSubject{SubjectType: "user", ID: current.UserID, OrganizationID: current.OrganizationID}
+		// Deduplicate checks by (Action, ResourceType, ResourceID) before evaluation.
+		type checkKey struct {
+			action, resourceType, resourceID string
 		}
-		decisions, err := s.evaluateAuthorizations(ctx, checks, ReadStrong, httpAuthorizationApplication(current))
+		dedup := make([]AuthorizationCheck, 0, len(checks))
+		seen := make(map[checkKey]struct{}, len(checks))
+		for _, chk := range checks {
+			k := checkKey{action: chk.Action, resourceType: chk.Resource.ResourceType, resourceID: chk.Resource.ID}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			chk.Subject = AuthorizationSubject{SubjectType: "user", ID: current.UserID, OrganizationID: current.OrganizationID}
+			dedup = append(dedup, chk)
+		}
+		if len(dedup) == 0 {
+			return true, nil
+		}
+		decisions, err := s.evaluateAuthorizations(ctx, dedup, ReadStrong, httpAuthorizationApplication(current))
 		if err != nil {
 			return false, err
 		}
-		if len(decisions) != len(checks) {
+		if len(decisions) != len(dedup) {
 			return false, serviceError(503, "incomplete response decision")
 		}
 		for _, decision := range decisions {

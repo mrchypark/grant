@@ -157,15 +157,19 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 	return p, nil
 }
 
+var partitionLearnerIndexes = []partition.IndexSpec{
+	{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
+	{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
+	{Name: "idx_pap_scope_scan", Columns: []string{"entry_kind", "partition_id", "organization_id", "action_id", "resource_type", "subject_type", "subject_id", "resource_id"}},
+	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "action_id", "resource_type", "resource_id"}},
+}
+
 func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
 	learner, err := partition.NewLearner(providerID, AuthzProjectionTable, source)
 	if err != nil {
 		return nil, fmt.Errorf("create partition learner: %w", err)
 	}
-	if err := learner.SetIndexes(
-		partition.IndexSpec{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
-		partition.IndexSpec{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
-	); err != nil {
+	if err := learner.SetIndexes(partitionLearnerIndexes...); err != nil {
 		_ = learner.Close()
 		return nil, fmt.Errorf("configure partition learner indexes: %w", err)
 	}
@@ -776,10 +780,7 @@ func OpenGuardedPartitionLearner(cfg GuardedPartitionLearnerConfig) (*PartitionL
 	if err != nil {
 		return nil, fmt.Errorf("open guarded partition learner: %w", err)
 	}
-	if err := learner.SetIndexes(
-		partition.IndexSpec{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
-		partition.IndexSpec{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
-	); err != nil {
+	if err := learner.SetIndexes(partitionLearnerIndexes...); err != nil {
 		_ = learner.Close()
 		return nil, fmt.Errorf("configure guarded partition learner indexes: %w", err)
 	}

@@ -251,8 +251,31 @@ func validateCapability(c HttpCapability) error {
 	}
 	if c.RecordScope != nil {
 		p := c.RecordScope
-		if c.AccessMode != "authorized" || c.Method != "GET" || c.Resource == nil || c.Resource.ID.Kind != "constant" || c.Request.Body != "none" || p.Grammar != "fexpr" || !fieldIdentifier(p.RowKey) || !fieldIdentifier(p.FilterParameter) || p.MaxIDs == 0 || p.MaxIDs > 199 || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
+		if c.AccessMode != "authorized" || c.Method != "GET" || c.Resource == nil || c.Resource.ID.Kind != "constant" || c.Request.Body != "none" || p.Grammar != "fexpr" || !fieldIdentifier(p.RowKey) || !fieldIdentifier(p.FilterParameter) || p.MaxIDs == 0 || p.MaxIDs > 250 || p.MaxFilterBytes == 0 || p.MaxFilterBytes > 65536 {
 			return fmt.Errorf("invalid recordScope policy")
+		}
+		if p.ContainerScope != nil {
+			cs := p.ContainerScope
+			if !capabilityToken(cs.ResourceType) || !capabilityToken(cs.ResourceID) || !capabilityToken(cs.ActionID) {
+				return fmt.Errorf("invalid recordScope containerScope")
+			}
+			if cs.TenantField != "" && !fieldIdentifier(cs.TenantField) {
+				return fmt.Errorf("invalid recordScope containerScope tenantField")
+			}
+		}
+		if p.ResponseEnvelope != nil {
+			env := p.ResponseEnvelope
+			if !strings.HasPrefix(env.RecordsPointer, "/") || !fieldIdentifier(strings.TrimPrefix(env.RecordsPointer, "/")) {
+				return fmt.Errorf("invalid recordScope responseEnvelope recordsPointer")
+			}
+			if c.ResponseAuthorization != nil && c.ResponseAuthorization.RecordsPointer != env.RecordsPointer {
+				return fmt.Errorf("recordScope responseEnvelope recordsPointer must match responseAuthorization recordsPointer")
+			}
+			for _, f := range []string{env.TotalItemsField, env.TotalPagesField, env.PageField, env.PerPageField} {
+				if f != "" && !fieldIdentifier(f) {
+					return fmt.Errorf("invalid recordScope responseEnvelope field")
+				}
+			}
 		}
 		previous, rowKeyFound := "", false
 		for _, field := range p.AllowedFields {
@@ -277,6 +300,9 @@ func validateCapability(c HttpCapability) error {
 			roles[p.SortParameter] = "text"
 		}
 		if p.Pagination != nil {
+			if p.Pagination.TotalOverflowMode != "" && p.Pagination.TotalOverflowMode != "sentinel" && p.Pagination.TotalOverflowMode != "strict" {
+				return fmt.Errorf("invalid recordScope pagination totalOverflowMode")
+			}
 			for _, role := range []struct{ name, format string }{{p.Pagination.PageParameter, "uint"}, {p.Pagination.PageSizeParameter, "uint"}, {p.Pagination.SkipTotalParameter, "bool"}} {
 				if role.name == "" {
 					continue

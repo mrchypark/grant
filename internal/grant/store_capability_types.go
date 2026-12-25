@@ -39,12 +39,13 @@ type HttpResponseRelation struct {
 	TargetKey string `json:"targetKey"`
 }
 type HttpResponseAuthorization struct {
-	RootKey        string `json:"rootKey"`
-	RecordsPointer string `json:"recordsPointer"`
-	ExpansionField string `json:"expansionField"`
-	QueryParameter string `json:"queryParameter"`
-	MaxDepth       uint64 `json:"maxDepth"`
-	MaxRecords     uint64 `json:"maxRecords"`
+	RootKey            string `json:"rootKey"`
+	RecordsPointer     string `json:"recordsPointer"`
+	ExpansionField     string `json:"expansionField"`
+	QueryParameter     string `json:"queryParameter"`
+	MaxDepth           uint64 `json:"maxDepth"`
+	MaxRecords         uint64 `json:"maxRecords"`
+	UnauthorizedPolicy string `json:"unauthorizedPolicy,omitempty"`
 }
 
 type HttpBatchPolicy struct {
@@ -70,20 +71,36 @@ type HttpBatchMultipart struct {
 	PayloadField      string   `json:"payloadField"`
 	FileFieldPatterns []string `json:"fileFieldPatterns"`
 }
+type HttpRecordScopeContainer struct {
+	ResourceType string `json:"resourceType"`
+	ResourceID   string `json:"resourceId"`
+	ActionID     string `json:"actionId"`
+	TenantField  string `json:"tenantField,omitempty"`
+}
+type HttpRecordScopeEnvelope struct {
+	RecordsPointer  string `json:"recordsPointer"`
+	TotalItemsField string `json:"totalItemsField,omitempty"`
+	TotalPagesField string `json:"totalPagesField,omitempty"`
+	PageField       string `json:"pageField,omitempty"`
+	PerPageField    string `json:"perPageField,omitempty"`
+}
 type HttpRecordScopePolicy struct {
-	FilterParameter string                `json:"filterParameter"`
-	RowKey          string                `json:"rowKey"`
-	Grammar         string                `json:"grammar"`
-	MaxIDs          uint64                `json:"maxIds"`
-	MaxFilterBytes  uint64                `json:"maxFilterBytes"`
-	AllowedFields   []string              `json:"allowedFields"`
-	SortParameter   string                `json:"sortParameter,omitempty"`
-	Pagination      *HttpPaginationPolicy `json:"pagination,omitempty"`
+	FilterParameter  string                    `json:"filterParameter"`
+	RowKey           string                    `json:"rowKey"`
+	Grammar          string                    `json:"grammar"`
+	MaxIDs           uint64                    `json:"maxIds"`
+	MaxFilterBytes   uint64                    `json:"maxFilterBytes"`
+	AllowedFields    []string                  `json:"allowedFields"`
+	SortParameter    string                    `json:"sortParameter,omitempty"`
+	ContainerScope   *HttpRecordScopeContainer `json:"containerScope,omitempty"`
+	Pagination       *HttpPaginationPolicy     `json:"pagination,omitempty"`
+	ResponseEnvelope *HttpRecordScopeEnvelope  `json:"responseEnvelope,omitempty"`
 }
 type HttpPaginationPolicy struct {
 	PageParameter      string `json:"pageParameter,omitempty"`
 	PageSizeParameter  string `json:"pageSizeParameter,omitempty"`
 	SkipTotalParameter string `json:"skipTotalParameter,omitempty"`
+	TotalOverflowMode  string `json:"totalOverflowMode,omitempty"`
 }
 type HttpPathParameter struct {
 	Name     string `json:"name"`

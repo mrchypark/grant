@@ -306,8 +306,8 @@ membership, party 사업자번호, group membership, activation sequence/receipt
 restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 자동 삭제하지 않는다.
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
-`grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)에 정의되어 있다. Rhiza
-applies the 11 named migrations through its replicated migration ledger. Existing
+`grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)(`idx_role_bindings_resource_lookup` 및 migration 12에서 추가된 조직 단위 스코프 조회용 `idx_role_bindings_org_scope` 포함)에 정의되어 있다. Rhiza
+applies the 12 named migrations through its replicated migration ledger. Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 
@@ -348,7 +348,7 @@ PocketBase identity 분리로 `user_identities.issuer`, `collection_id`와 4-par
 
 ### Catalog-driven record list scopes
 
-Capability canonical JSON may include a bounded record-scope policy; no separate scope table or materialized permission copy is created. Candidate resource IDs come from active `role_bindings` for the exact provider, resource type and subject organization, and every candidate passes through the existing authorization SQL with the current user and application. The evaluator additionally exposes its existing application-scope/consent intermediate for empty-list admission without changing the allow rule. Catalog, membership and authorization queries use one fenced applied slot. Constant list targets are request bindings, not collection-wide authority; scope overflow is an error, and `*` has no wildcard meaning.
+Capability canonical JSON may include a bounded record-scope policy (`maxIds` up to 250); no separate scope table or materialized permission copy is created. Voter evaluation resolves authorized resource IDs in a single bounded reverse-lookup query (`LookupResources`, accelerated by `idx_role_bindings_org_scope`), enforcing membership, role, agreement, application scope, and consent within one fenced applied slot. Partition learners evaluate record-scope queries locally against `provider_authz_projection` using the `idx_pap_scope_scan` covering index and a slot-pinned `ScopeSnapshot` cache. Optional `containerScope` allows an explicit `(resourceType, resourceId, actionId)` collection-level grant without overloading `*` (which retains no wildcard meaning). When `responseEnvelope` is configured on `recordScope` and authorized IDs exceed `maxIds`, the decision returns `overflow: true` so Exposure can switch to Tier 2 streaming post-filtering instead of failing closed; without `responseEnvelope`, overflow continues to return `503`. Constant list targets remain request bindings, not collection-wide authority.
 
 ## 배치 권한의 canonical 관계
 
@@ -557,7 +557,8 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
   - 쓰기 원본(`service_providers`, `actions`, `user_identities`, `users`, `organizations`, `organization_memberships`, `groups`, `group_memberships`, `agreements`, `role_bindings`, `role_actions`, `provider_http_capability_active`, `provider_http_capability_sets`, `provider_grpc_capability_active`, `provider_grpc_capability_sets`, `provider_pep_clients`)에 대한 논리적 읽기 전용 투영이다.
   - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)와 주요 변경 커밋 후 자동 갱신 훅(`notifyPartitionRefresh`, `notifyAllPartitionsRefresh`)이 단일 SQL 트랜잭션 내부에서 `DELETE` + `INSERT INTO ... SELECT` 문으로 파티션을 원자적으로 재구축한다. 이 방식은 읽기-쓰기 경합(TOCTOU)을 제거하고 복제 명령 크기를 상수 크기로 유지한다.
   - `role_grant` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함하며, `agreement_id`가 있는 경우 `agreements.status = 'active'`인 행만 포함하고 `starts_at`/`ends_at`을 `valid_from`/`valid_until`에 복사한다.
-  - Partition learner는 `user` 모드 전용 voter-free gRPC `PolicyDecisionPoint`(`GetHttpCatalog`, `GetGrpcCatalog`, `DecideHttp`, `DecideGrpc`, `BatchCheckProviderUser`), 읽기 전용 HTTP 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`), coarse 투영 조회(`POST /partition/check`)를 로컬 스냅샷(`"local"`)과 `GRANT_PARTITION_MAX_STALENESS` fail-closed 가드로 제공한다. `application` 모드 및 쓰기/관리 경로는 voter에서만 처리한다.
+  - Partition learner는 로컬 SQLite 뷰에 `idx_pap_lookup`, `idx_pap_kind`, 역방향 스코프 스캔용 `idx_pap_scope_scan (entry_kind, partition_id, organization_id, action_id, resource_type, subject_type, subject_id, resource_id)`, 응답 확장 배치 검증용 `idx_pap_resource_check (entry_kind, partition_id, organization_id, action_id, resource_type, resource_id)` 인덱스를 생성한다.
+  - Partition learner는 `user` 모드 전용 voter-free gRPC `PolicyDecisionPoint`(`GetHttpCatalog`, `GetGrpcCatalog`, `DecideHttp`—`RecordScope` 및 `ResponseAuthorization` 포함, `DecideGrpc`, `BatchCheckProviderUser`), 인프로세스 스코프/응답 검증 API(`ResolveRecordScope`, `VerifyResponseReferences`), 읽기 전용 HTTP 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`), coarse 투영 조회(`POST /partition/check`)를 로컬 스냅샷(`"local"`)과 `GRANT_PARTITION_MAX_STALENESS` fail-closed 가드로 제공한다. `application` 모드, 배치 mutation, 쓰기/관리 경로는 voter에서만 처리한다.
 - **구조의 이유**:
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
   - `provider_authz_projection`과 Rhiza `pkg/partitionclient`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.

@@ -48,7 +48,10 @@ type (
 	HTTPResponsePolicy        = internalgrant.HttpResponsePolicy
 	HTTPPathParameter         = internalgrant.HttpPathParameter
 	HTTPRecordScopePolicy     = internalgrant.HttpRecordScopePolicy
+	HTTPRecordScopeContainer  = internalgrant.HttpRecordScopeContainer
+	HTTPRecordScopeEnvelope   = internalgrant.HttpRecordScopeEnvelope
 	HTTPPaginationPolicy      = internalgrant.HttpPaginationPolicy
+	ScopeSnapshot             = internalgrant.ScopeSnapshot
 	HTTPBatchPolicy           = internalgrant.HttpBatchPolicy
 	HTTPBatchUpsert           = internalgrant.HttpBatchUpsert
 	HTTPBatchMultipart        = internalgrant.HttpBatchMultipart

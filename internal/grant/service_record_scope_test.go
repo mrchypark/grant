@@ -85,7 +85,11 @@ func TestRecordScopePolicyIsBoundedAndExplicit(t *testing.T) {
 		}
 	}
 	c.RecordScope.AllowedFields = []string{"id"}
-	c.RecordScope.MaxIDs = 200
+	c.RecordScope.MaxIDs = 250
+	if e := validateTestCapability(c); e != nil {
+		t.Fatal("maxIds 250 should be allowed:", e)
+	}
+	c.RecordScope.MaxIDs = 251
 	if e := validateTestCapability(c); e == nil {
 		t.Fatal("unbounded expression count")
 	}

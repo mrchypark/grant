@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -377,5 +379,399 @@ func TestPDPValidationGuards(t *testing.T) {
 	}
 	if _, err := (&pdp.JWKSVerifier{}).Verify(context.Background(), "Bearer tok"); pdp.ErrorStatus(err) != http.StatusServiceUnavailable {
 		t.Errorf("zero JWKSVerifier.Verify status=%d err=%v", pdp.ErrorStatus(err), err)
+	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func TestPDPRecordScopeTiersAndResponseAuthorization(t *testing.T) {
+	const token = "pkg-pdp-record-scope-token-0123456789"
+	jwksSrv, signJWT := newTestJWKS(t)
+
+	actionID := "patch-data.plant.read"
+	listCap := pdp.HTTPCapability{
+		CapabilityID: "plants.list",
+		Version:      1,
+		Enabled:      true,
+		AccessMode:   "authorized",
+		Method:       "GET",
+		PathTemplate: "/api/collections/plants/records",
+		ActionID:     &actionID,
+		Resource: &pdp.HTTPCapabilityResource{
+			ResourceType: "plant",
+			ID:           pdp.HTTPResourceExtractor{Kind: "constant", Value: "plants"},
+		},
+		Query: pdp.HTTPQueryPolicy{
+			Mode: "exact",
+			Parameters: []pdp.HTTPQueryParameter{
+				{Name: "filter", Format: "text", MaxBytes: 4096},
+				{Name: "expand", Format: "text", MaxBytes: 4096},
+			},
+		},
+		Request:        pdp.HTTPRequestPolicy{Body: "none", MaxBytes: 0, ForwardHeaders: []string{}},
+		Response:       pdp.HTTPResponsePolicy{MaxBytes: 1 << 20, ForwardHeaders: []string{}, Redirects: "deny"},
+		ContractDigest: sha256Hex("plants.list.v1"),
+		RecordScope: &pdp.HTTPRecordScopePolicy{
+			FilterParameter: "filter",
+			RowKey:          "id",
+			Grammar:         "fexpr",
+			MaxIDs:          2,
+			MaxFilterBytes:  8192,
+			AllowedFields:   []string{"id", "name"},
+			ContainerScope: &pdp.HTTPRecordScopeContainer{
+				ResourceType: "collection",
+				ResourceID:   "plants",
+				ActionID:     actionID,
+				TenantField:  "organization",
+			},
+			ResponseEnvelope: &pdp.HTTPRecordScopeEnvelope{
+				RecordsPointer: "/items",
+			},
+		},
+		ResponseAuthorization: &pdp.HTTPResponseAuthorization{
+			RootKey:            "plant",
+			RecordsPointer:     "/items",
+			ExpansionField:     "expand",
+			QueryParameter:     "expand",
+			MaxDepth:           2,
+			MaxRecords:         100,
+			UnauthorizedPolicy: "omit",
+		},
+	}
+	respResources := []pdp.HTTPResponseResource{
+		{
+			Key: "plant", ActionID: actionID, ResourceType: "plant",
+			IDField: "id", IDFormat: "asciiToken", IdentityField: "collectionName", IdentityValue: "plants",
+			Relations: []pdp.HTTPResponseRelation{{Field: "owner", TargetKey: "owner"}},
+		},
+		{
+			Key: "owner", ActionID: "patch-data.owner.read", ResourceType: "owner",
+			IDField: "id", IDFormat: "asciiToken", IdentityField: "collectionName", IdentityValue: "owners",
+		},
+	}
+	catalogJSON, err := json.Marshal(map[string]any{
+		"capabilities":      []pdp.HTTPCapability{listCap},
+		"responseResources": respResources,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogDigest := sha256Hex(string(catalogJSON))
+	catPayload, _ := json.Marshal(map[string]any{
+		"generation":    1,
+		"catalogDigest": catalogDigest,
+		"activatedAt":   "2026-12-25T00:00:00Z",
+		"canonicalJson": string(catalogJSON),
+	})
+
+	// mode: 1 = Tier 1 (2 IDs), 2 = Tier 2 (3 IDs > MaxIDs=2 -> overflow), 3 = Tier 0 (container grant)
+	var mode atomic.Int32
+	mode.Store(1)
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	source := func(ctx context.Context) (partition.Snapshot, error) {
+		m := mode.Load()
+		rows := [][]any{
+			{"patch-data", "provider:patch-data", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
+			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":5}`},
+			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, string(catPayload)},
+			{"patch-data", "grant:p1", "role_grant", "org-1", "user", "u1", actionID, "plant", "p1", int64(1), nil, nil, nil},
+			{"patch-data", "grant:p2", "role_grant", "org-1", "user", "u1", actionID, "plant", "p2", int64(1), nil, nil, nil},
+			{"patch-data", "grant:o1", "role_grant", "org-1", "user", "u1", "patch-data.owner.read", "owner", "o1", int64(1), nil, nil, nil},
+		}
+		if m >= 2 {
+			rows = append(rows, []any{"patch-data", "grant:p3", "role_grant", "org-1", "user", "u1", actionID, "plant", "p3", int64(1), nil, nil, nil})
+		}
+		if m == 3 {
+			rows = append(rows, []any{"patch-data", "grant:container", "role_grant", "org-1", "user", "u1", actionID, "collection", "plants", int64(1), nil, nil, nil})
+		}
+		return partition.Snapshot{
+			SourceID: "src-rs", Partition: "patch-data", Table: "provider_authz_projection", Slot: uint64(10 + m), Columns: cols, Rows: rows,
+		}, nil
+	}
+	feedSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	defer feedSrv.Close()
+
+	learner, err := pdp.Open(pdp.Config{Endpoint: feedSrv.URL + "/partition", Token: token, ProviderID: "patch-data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer learner.Close()
+	ctx := context.Background()
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := pdp.NewJWKSVerifier(pdp.JWTConfig{JWKSURL: jwksSrv.URL, Issuer: jwksSrv.URL, Audience: "grant-test"}, jwksSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := pdp.New(learner, verifier, pdp.PDPConfig{PEPClientID: "pep-1", MaxStaleness: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ActiveHttpCapabilityCatalog must preserve ResponseResources.
+	cat, err := engine.ActiveHttpCapabilityCatalog(ctx, "patch-data")
+	if err != nil || len(cat.ResponseResources) != 2 {
+		t.Fatalf("expected 2 ResponseResources in projected catalog, got len=%d err=%v", len(cat.ResponseResources), err)
+	}
+
+	bearer := signJWT("ext-u1", time.Now().Add(time.Hour))
+	emptyHash := sha256Hex("")
+	baseInput := pdp.HTTPDecisionInput{
+		WireVersion:              2,
+		PEPPolicyRevision:        5,
+		ProviderID:               "patch-data",
+		PEPClientID:              "pep-1",
+		CatalogGeneration:        1,
+		CatalogDigest:            catalogDigest,
+		CapabilityID:             "plants.list",
+		CapabilityVersion:        1,
+		ContractDigest:           listCap.ContractDigest,
+		Method:                   "GET",
+		CanonicalPath:            "/api/collections/plants/records",
+		CanonicalQuery:           "expand=owner",
+		CanonicalQueryDigest:     sha256Hex("expand=owner"),
+		ForwardedHeaderDigest:    emptyHash,
+		BodyDigest:               emptyHash,
+		BodyLength:               0,
+		ProviderCredentialDigest: pdp.CredentialDigest(bearer),
+		ResourceEvidence:         pdp.HTTPResourceEvidence{Kind: "constant", CanonicalValue: "plants"},
+		ResourceType:             "plant",
+		ResourceID:               "plants",
+		RequestBinding:           "0123456789abcdef01234567",
+	}
+
+	// 2. Tier 1: DecideHttpCapability returns 2 sorted IDs, and ResolveRecordScope caches by slot.
+	dec1, err := engine.DecideHttpCapability(ctx, bearer, "org-1", baseInput)
+	if err != nil || !dec1.Allowed || dec1.RecordScope == nil || dec1.RecordScope.Overflow || dec1.RecordScope.ContainerAllowed || len(dec1.RecordScope.IDs) != 2 {
+		t.Fatalf("Tier 1 DecideHttpCapability: dec=%+v err=%v", dec1, err)
+	}
+	snap1, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || snap1.Slot() != 11 || snap1.Len() != 2 || !snap1.Contains("p1") || snap1.Contains("p99") {
+		t.Fatalf("Tier 1 ResolveRecordScope: snap=%+v err=%v", snap1, err)
+	}
+	// Second call on same slot returns cached immutable ScopeSnapshot pointer.
+	snap1Again, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || snap1Again != snap1 {
+		t.Fatalf("expected slot-pinned cache hit returning same snapshot pointer")
+	}
+
+	// 3. ResponseAuthorization: VerifyResponseReferences returns per-ref allow mask (p1 allowed, o1 allowed, o2 denied).
+	parent0 := uint64(0)
+	refs := []pdp.HTTPResponseReference{
+		{ResourceKey: "plant", ID: "p1"},
+		{ResourceKey: "owner", ID: "o1", ParentIndex: &parent0, RelationField: "owner"},
+		{ResourceKey: "owner", ID: "o2", ParentIndex: &parent0, RelationField: "owner"},
+	}
+	refsCanonical := `[{"id":"p1","resourceKey":"plant"},{"id":"o1","parentIndex":0,"relationField":"owner","resourceKey":"owner"},{"id":"o2","parentIndex":0,"relationField":"owner","resourceKey":"owner"}]`
+	respInput := baseInput
+	respInput.ResponseDigest = sha256Hex(`{"items":[]}`)
+	respInput.ResponseLength = 12
+	respInput.ResponseReferences = refs
+	respInput.ResponseReferencesDigest = sha256Hex(refsCanonical)
+
+	mask, allOK, err := engine.VerifyResponseReferences(ctx, bearer, "org-1", respInput)
+	if err != nil || allOK || len(mask) != 3 || !mask[0] || !mask[1] || mask[2] {
+		t.Fatalf("VerifyResponseReferences: mask=%v allOK=%v err=%v", mask, allOK, err)
+	}
+	// DecideHttpCapability with unauthorized child returns Allowed: false, Reason: "response_denied".
+	decDenied, err := engine.DecideHttpCapability(ctx, bearer, "org-1", respInput)
+	if err != nil || decDenied.Allowed || decDenied.Reason != "response_denied" {
+		t.Fatalf("DecideHttpCapability response_denied: dec=%+v err=%v", decDenied, err)
+	}
+	// DecideHttpCapability with all-allowed refs succeeds with Reason: "response_allowed".
+	okRefs := refs[:2]
+	okRefsCanonical := `[{"id":"p1","resourceKey":"plant"},{"id":"o1","parentIndex":0,"relationField":"owner","resourceKey":"owner"}]`
+	respInputOK := respInput
+	respInputOK.ResponseReferences = okRefs
+	respInputOK.ResponseReferencesDigest = sha256Hex(okRefsCanonical)
+	decResp, err := engine.DecideHttpCapability(ctx, bearer, "org-1", respInputOK)
+	if err != nil || !decResp.Allowed || decResp.Reason != "response_allowed" {
+		t.Fatalf("DecideHttpCapability response_allowed: dec=%+v err=%v", decResp, err)
+	}
+
+	// 4. Tier 2: 3 IDs > MaxIDs(2) with ResponseEnvelope -> overflow: true (and ResolveRecordScope returns all 3).
+	mode.Store(2)
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dec2, err := engine.DecideHttpCapability(ctx, bearer, "org-1", baseInput)
+	if err != nil || !dec2.Allowed || dec2.RecordScope == nil || !dec2.RecordScope.Overflow {
+		t.Fatalf("Tier 2 overflow DecideHttpCapability: dec=%+v err=%v", dec2, err)
+	}
+	snap2, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || snap2.Slot() != 12 || snap2.Len() != 3 {
+		t.Fatalf("Tier 2 ResolveRecordScope: snap=%+v err=%v", snap2, err)
+	}
+
+	// 5. Tier 0: ContainerScope grant -> containerAllowed: true, 0 IDs pushed.
+	mode.Store(3)
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dec0, err := engine.DecideHttpCapability(ctx, bearer, "org-1", baseInput)
+	if err != nil || !dec0.Allowed || dec0.RecordScope == nil || !dec0.RecordScope.ContainerAllowed || len(dec0.RecordScope.IDs) != 0 {
+		t.Fatalf("Tier 0 container DecideHttpCapability: dec=%+v err=%v", dec0, err)
+	}
+	snap0, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || !snap0.ContainerAllowed() || !snap0.Contains("any-plant") {
+		t.Fatalf("Tier 0 ResolveRecordScope: snap=%+v err=%v", snap0, err)
+	}
+}
+
+func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
+	const token = "pkg-pdp-window-boundary-token-0123456"
+	jwksSrv, signJWT := newTestJWKS(t)
+
+	actionID := "patch-data.plant.read"
+	listCap := pdp.HTTPCapability{
+		CapabilityID: "plants.list",
+		Version:      1,
+		Enabled:      true,
+		AccessMode:   "authorized",
+		Method:       "GET",
+		PathTemplate: "/api/collections/plants/records",
+		ActionID:     &actionID,
+		Resource: &pdp.HTTPCapabilityResource{
+			ResourceType: "plant",
+			ID:           pdp.HTTPResourceExtractor{Kind: "constant", Value: "plants"},
+		},
+		Query:          pdp.HTTPQueryPolicy{Mode: "exact", Parameters: []pdp.HTTPQueryParameter{{Name: "filter", Format: "text", MaxBytes: 4096}}},
+		Request:        pdp.HTTPRequestPolicy{Body: "none", ForwardHeaders: []string{}},
+		Response:       pdp.HTTPResponsePolicy{MaxBytes: 1 << 20, ForwardHeaders: []string{}, Redirects: "deny"},
+		ContractDigest: sha256Hex("plants.list.noenv"),
+		RecordScope: &pdp.HTTPRecordScopePolicy{
+			FilterParameter: "filter",
+			RowKey:          "id",
+			Grammar:         "fexpr",
+			MaxIDs:          1,
+			MaxFilterBytes:  8192,
+			AllowedFields:   []string{"id"},
+			ContainerScope: &pdp.HTTPRecordScopeContainer{
+				ResourceType: "collection",
+				ResourceID:   "plants",
+				ActionID:     actionID,
+			},
+		},
+	}
+	catalogJSON, _ := json.Marshal(map[string]any{"capabilities": []pdp.HTTPCapability{listCap}})
+	catalogDigest := sha256Hex(string(catalogJSON))
+	catPayload, _ := json.Marshal(map[string]any{
+		"generation": 1, "catalogDigest": catalogDigest, "activatedAt": "2026-12-25T00:00:00Z", "canonicalJson": string(catalogJSON),
+	})
+
+	var shortExpiry atomic.Value
+	shortExpiry.Store(time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+	var futureStart atomic.Value
+	futureStart.Store(time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+	var scenario atomic.Int32
+	scenario.Store(1) // 1 = expiring container grant; 2 = future valid_from + group/org overflow without envelope; 3 = empty set
+
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	source := func(ctx context.Context) (partition.Snapshot, error) {
+		sc := scenario.Load()
+		rows := [][]any{
+			{"patch-data", "provider:patch-data", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
+			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "gmem:org-1:g1:u1", "group_membership", "org-1", "g1", "u1", "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
+			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, string(catPayload)},
+		}
+		switch sc {
+		case 1:
+			rows = append(rows, []any{"patch-data", "grant:c1", "role_grant", "org-1", "user", "u1", actionID, "collection", "plants", int64(1), nil, shortExpiry.Load().(string), nil})
+		case 2:
+			rows = append(rows,
+				[]any{"patch-data", "grant:g1", "role_grant", "org-1", "group", "g1", actionID, "plant", "p-group", int64(1), nil, nil, nil},
+				[]any{"patch-data", "grant:org1", "role_grant", "org-1", "organization", "org-1", actionID, "plant", "p-org", int64(1), futureStart.Load().(string), nil, nil},
+			)
+		}
+		return partition.Snapshot{
+			SourceID: "src-win", Partition: "patch-data", Table: "provider_authz_projection", Slot: uint64(20 + sc), Columns: cols, Rows: rows,
+		}, nil
+	}
+	feedSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	defer feedSrv.Close()
+
+	learner, err := pdp.Open(pdp.Config{Endpoint: feedSrv.URL + "/partition", Token: token, ProviderID: "patch-data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer learner.Close()
+	ctx := context.Background()
+	verifier, err := pdp.NewJWKSVerifier(pdp.JWTConfig{JWKSURL: jwksSrv.URL, Issuer: jwksSrv.URL, Audience: "grant-test"}, jwksSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := pdp.New(learner, verifier, pdp.PDPConfig{PEPClientID: "pep-1", MaxStaleness: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearer := signJWT("ext-u1", time.Now().Add(time.Hour))
+	// Warm JWKS cache before timing-sensitive window assertions.
+	if _, err := verifier.Verify(ctx, bearer); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ContainerScope with short valid_until must expire without a slot change.
+	shortExpiry.Store(time.Now().UTC().Add(500 * time.Millisecond).Format(time.RFC3339Nano))
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || !s1.ContainerAllowed() || s1.NextWindowBoundary().IsZero() {
+		t.Fatalf("expected active expiring container scope, got allowed=%v boundary=%v err=%v", s1.ContainerAllowed(), s1.NextWindowBoundary(), err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	s1After, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || s1After.ContainerAllowed() {
+		t.Fatalf("expected container scope expired on same slot, got allowed=%v err=%v", s1After.ContainerAllowed(), err)
+	}
+
+	// 2. Group grant active now + org grant future valid_from -> starts as 1 ID, becomes 2 IDs on same slot -> 503 without ResponseEnvelope.
+	futureStart.Store(time.Now().UTC().Add(500 * time.Millisecond).Format(time.RFC3339Nano))
+	scenario.Store(2)
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s2Before, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || s2Before.Len() != 1 || s2Before.NextWindowBoundary().IsZero() {
+		t.Fatalf("expected 1 ID before futureStart with boundary set, got len=%d boundary=%v err=%v", s2Before.Len(), s2Before.NextWindowBoundary(), err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	s2, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1)
+	if err != nil || s2.Len() != 2 {
+		t.Fatalf("expected 2 IDs (group + org) after futureStart on same slot, got len=%d err=%v", s2.Len(), err)
+	}
+	emptyHash := sha256Hex("")
+	decOverflowErr := pdp.HTTPDecisionInput{
+		WireVersion: 2, PEPPolicyRevision: 1, ProviderID: "patch-data", PEPClientID: "pep-1",
+		CatalogGeneration: 1, CatalogDigest: catalogDigest, CapabilityID: "plants.list", CapabilityVersion: 1,
+		ContractDigest: listCap.ContractDigest, Method: "GET", CanonicalPath: "/api/collections/plants/records",
+		CanonicalQueryDigest: emptyHash, ForwardedHeaderDigest: emptyHash, BodyDigest: emptyHash,
+		ProviderCredentialDigest: pdp.CredentialDigest(bearer),
+		ResourceEvidence:         pdp.HTTPResourceEvidence{Kind: "constant", CanonicalValue: "plants"},
+		ResourceType: "plant", ResourceID: "plants", RequestBinding: "0123456789abcdef01234567",
+	}
+	if _, err := engine.DecideHttpCapability(ctx, bearer, "org-1", decOverflowErr); pdp.ErrorStatus(err) != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when exceeding MaxIDs without ResponseEnvelope, got status=%d err=%v", pdp.ErrorStatus(err), err)
+	}
+
+	// 3. Empty authorized set returns Allowed: true with empty IDs slice.
+	scenario.Store(3)
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	decEmpty, err := engine.DecideHttpCapability(ctx, bearer, "org-1", decOverflowErr)
+	if err != nil || !decEmpty.Allowed || decEmpty.RecordScope == nil || len(decEmpty.RecordScope.IDs) != 0 || decEmpty.RecordScope.Overflow || decEmpty.RecordScope.ContainerAllowed {
+		t.Fatalf("expected empty RecordScope, got dec=%+v err=%v", decEmpty, err)
 	}
 }

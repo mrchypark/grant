@@ -123,6 +123,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant task delegations", Statements: tasks})
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant provider authz projection", Statements: []Statement{{SQL: strings.TrimSpace(authzProjectionDDL)}}})
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant record scope org index", Statements: []Statement{{SQL: "CREATE INDEX IF NOT EXISTS idx_role_bindings_org_scope ON role_bindings (provider_id, resource_type, subject_organization_id, state, resource_id)"}}})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {

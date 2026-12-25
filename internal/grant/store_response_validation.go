@@ -21,8 +21,11 @@ func validateResponsePolicy(cap HttpCapability) error {
 	if p == nil {
 		return nil
 	}
-	if cap.AccessMode != "authorized" || cap.Method != "GET" || cap.Batch != nil || cap.Resource == nil || cap.Request.Body != "none" || cap.Query.Mode != "exact" || !capabilityToken(p.RootKey) || !fieldIdentifier(p.ExpansionField) || !fieldIdentifier(p.QueryParameter) || p.MaxDepth == 0 || p.MaxDepth > 6 || p.MaxRecords == 0 || p.MaxRecords > 200 {
+	if cap.AccessMode != "authorized" || cap.Method != "GET" || cap.Batch != nil || cap.Resource == nil || cap.Request.Body != "none" || cap.Query.Mode != "exact" || !capabilityToken(p.RootKey) || !fieldIdentifier(p.ExpansionField) || !fieldIdentifier(p.QueryParameter) || p.MaxDepth == 0 || p.MaxDepth > 6 || p.MaxRecords == 0 || p.MaxRecords > 2000 {
 		return fmt.Errorf("invalid response authorization policy")
+	}
+	if p.UnauthorizedPolicy != "" && p.UnauthorizedPolicy != "deny" && p.UnauthorizedPolicy != "omit" {
+		return fmt.Errorf("invalid response authorization unauthorizedPolicy")
 	}
 	if p.RecordsPointer != "" && (!strings.HasPrefix(p.RecordsPointer, "/") || !fieldIdentifier(strings.TrimPrefix(p.RecordsPointer, "/"))) {
 		return fmt.Errorf("response recordsPointer must select a root field")

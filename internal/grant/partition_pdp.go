@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -51,13 +53,91 @@ type PartitionPDPConfig struct {
 	MaxStaleness time.Duration
 }
 
+// ScopeSnapshot holds an immutable, slot-pinned set of authorized resource IDs
+// for a (slot, org, user, action, resourceType, containerScope) tuple.
+// Concurrent callers may safely invoke Contains, Len, and SortedIDs without locks.
+type ScopeSnapshot struct {
+	slot               uint64
+	nextWindowBoundary time.Time
+	containerAllowed   bool
+	sortedIDs          []string
+	idSet              map[string]struct{}
+}
+
+// Slot returns the partition projection slot at which this snapshot was computed.
+func (s *ScopeSnapshot) Slot() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.slot
+}
+
+// NextWindowBoundary returns the earliest future valid_from/valid_until boundary
+// strictly after the evaluation time (zero if unbounded).
+func (s *ScopeSnapshot) NextWindowBoundary() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	return s.nextWindowBoundary
+}
+
+// ContainerAllowed reports whether the capability's containerScope grant allows
+// collection-wide access without enumerating individual IDs.
+func (s *ScopeSnapshot) ContainerAllowed() bool {
+	return s != nil && s.containerAllowed
+}
+
+// Len returns the number of individually authorized resource IDs.
+func (s *ScopeSnapshot) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.sortedIDs)
+}
+
+// Contains reports whether resourceID is in the authorized set (O(1), 0-copy).
+func (s *ScopeSnapshot) Contains(resourceID string) bool {
+	if s == nil {
+		return false
+	}
+	if s.containerAllowed {
+		return true
+	}
+	_, ok := s.idSet[resourceID]
+	return ok
+}
+
+// SortedIDs returns a defensive copy of the lexicographically sorted authorized IDs.
+func (s *ScopeSnapshot) SortedIDs() []string {
+	if s == nil || len(s.sortedIDs) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(s.sortedIDs))
+	copy(out, s.sortedIDs)
+	return out
+}
+
+type scopeCacheKey struct {
+	slot         uint64
+	orgID        string
+	userID       string
+	actionID     string
+	resourceType string
+	containerKey string
+}
+
+const maxScopeCacheEntries = 1024
+
 // PartitionPDP evaluates HTTP/gRPC capability catalogs, decisions, and
 // user-mode batch checks purely against the PartitionLearner's in-memory SQLite
 // projection without calling a voter on the request path.
 type PartitionPDP struct {
-	learner  *PartitionLearner
-	verifier *JWKSVerifier
-	cfg      PartitionPDPConfig
+	learner    *PartitionLearner
+	verifier   *JWKSVerifier
+	cfg        PartitionPDPConfig
+	scopeMu    sync.RWMutex
+	scopeSlot  uint64
+	scopeCache map[scopeCacheKey]*ScopeSnapshot
 }
 
 // NewPartitionPDP constructs a PartitionPDP.
@@ -265,35 +345,38 @@ func pepLease(provider string, pep ProjectedPEPClient, ttl time.Duration) (time.
 	return now, exp, err
 }
 
-func decodeProjectedCatalog[T any](ctx context.Context, learner *PartitionLearner, entryKind, provider string, pep ProjectedPEPClient, pin *slotPin) (*ProjectedHTTPCatalog, []T, time.Time, time.Time, error) {
+func decodeProjectedCatalog[T any](ctx context.Context, learner *PartitionLearner, entryKind, provider string, pep ProjectedPEPClient, pin *slotPin) (*ProjectedHTTPCatalog, []T, []HttpResponseResource, time.Time, time.Time, error) {
 	cat, slot, err := learner.getActiveCatalog(ctx, entryKind, "local")
 	if err != nil {
-		return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: capability catalog read failed")
+		return nil, nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: capability catalog read failed")
 	}
 	if err := pin.check(slot); err != nil {
-		return nil, nil, time.Time{}, time.Time{}, err
+		return nil, nil, nil, time.Time{}, time.Time{}, err
 	}
 	if cat == nil {
-		return nil, nil, time.Time{}, time.Time{}, serviceError(404, "active capability catalog not found")
+		return nil, nil, nil, time.Time{}, time.Time{}, serviceError(404, "active capability catalog not found")
 	}
 	if cat.Generation <= 0 || cat.CatalogDigest == "" {
-		return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog metadata")
+		return nil, nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog metadata")
 	}
 	var caps []T
+	var respResources []HttpResponseResource
 	if err := json.Unmarshal([]byte(cat.CanonicalJSON), &caps); err != nil {
 		var wrapped struct {
-			Capabilities *[]T `json:"capabilities"`
+			Capabilities      *[]T                   `json:"capabilities"`
+			ResponseResources []HttpResponseResource `json:"responseResources,omitempty"`
 		}
 		if err2 := json.Unmarshal([]byte(cat.CanonicalJSON), &wrapped); err2 != nil || wrapped.Capabilities == nil {
-			return nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog")
+			return nil, nil, nil, time.Time{}, time.Time{}, serviceError(503, "unavailable: invalid projected capability catalog")
 		}
 		caps = *wrapped.Capabilities
+		respResources = wrapped.ResponseResources
 	}
 	now, exp, err := pepLease(provider, pep, 30*time.Second)
 	if err != nil {
-		return nil, nil, time.Time{}, time.Time{}, err
+		return nil, nil, nil, time.Time{}, time.Time{}, err
 	}
-	return cat, caps, now, exp, nil
+	return cat, caps, respResources, now, exp, nil
 }
 
 func (p *PartitionPDP) httpCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient, pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
@@ -301,7 +384,7 @@ func (p *PartitionPDP) httpCatalogWithPEP(ctx context.Context, provider string, 
 }
 
 func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearner, provider string, pep ProjectedPEPClient, pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
-	cat, caps, now, exp, err := decodeProjectedCatalog[HttpCapability](ctx, learner, "http_capability_active", provider, pep, pin)
+	cat, caps, respResources, now, exp, err := decodeProjectedCatalog[HttpCapability](ctx, learner, "http_capability_active", provider, pep, pin)
 	if err != nil {
 		return ActiveHttpCapabilityCatalog{}, err
 	}
@@ -309,7 +392,8 @@ func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearne
 		SchemaVersion: 1, ProviderID: provider, PepClientID: pep.PepClientID,
 		AuthorizationMode: pep.AuthorizationMode, PEPPolicyRevision: pep.PolicyRevision,
 		Generation: uint64(cat.Generation), CatalogDigest: cat.CatalogDigest,
-		Capabilities: caps, IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: exp.Format(time.RFC3339Nano),
+		Capabilities: caps, ResponseResources: respResources,
+		IssuedAt: now.Format(time.RFC3339Nano), ExpiresAt: exp.Format(time.RFC3339Nano),
 	}, nil
 }
 
@@ -342,7 +426,7 @@ func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider
 }
 
 func (p *PartitionPDP) grpcCatalogWithPEP(ctx context.Context, provider string, pep ProjectedPEPClient, pin *slotPin) (ActiveGRPCCatalog, error) {
-	cat, caps, now, exp, err := decodeProjectedCatalog[GRPCCapability](ctx, p.learner, "grpc_capability_active", provider, pep, pin)
+	cat, caps, _, now, exp, err := decodeProjectedCatalog[GRPCCapability](ctx, p.learner, "grpc_capability_active", provider, pep, pin)
 	if err != nil {
 		return ActiveGRPCCatalog{}, err
 	}
@@ -397,8 +481,502 @@ func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider
 	})
 }
 
+func parseProjectionWindowTime(raw any) (time.Time, bool) {
+	if raw == nil {
+		return time.Time{}, false
+	}
+	s, ok := raw.(string)
+	if !ok || s == "" || !strings.HasSuffix(s, "Z") {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func earliestFutureBoundary(current time.Time, vfRaw, vuRaw any, now time.Time) time.Time {
+	vf, hasVF := parseProjectionWindowTime(vfRaw)
+	vu, hasVU := parseProjectionWindowTime(vuRaw)
+	// If already expired (now > vu), this row can never transition again.
+	if hasVU && now.After(vu) {
+		return current
+	}
+	// If valid_from is in the future (vf > now) and not already after valid_until, record vf.
+	if hasVF && now.Before(vf) {
+		if !hasVU || !vf.After(vu) {
+			if current.IsZero() || vf.Before(current) {
+				current = vf
+			}
+		}
+		return current
+	}
+	// Currently active row with valid_until >= now: transitions to expired strictly after vu.
+	if hasVU {
+		exp := vu.Add(time.Nanosecond)
+		if current.IsZero() || exp.Before(current) {
+			current = exp
+		}
+	}
+	return current
+}
+
+func (p *PartitionPDP) isActionAllowedWithBoundary(ctx context.Context, userID, org, actionID, resourceType, resourceID string, pin *slotPin) (bool, time.Time, error) {
+	now := time.Now().UTC()
+	res, err := p.learner.Query(ctx, "local",
+		`SELECT valid_from, valid_until FROM provider_authz_projection rb
+		 WHERE rb.entry_kind='role_grant'
+		   AND rb.partition_id=?
+		   AND rb.organization_id=?
+		   AND rb.action_id=?
+		   AND rb.resource_type=?
+		   AND rb.resource_id=?
+		   AND rb.allow=1
+		   AND (
+		     (rb.subject_type='user' AND rb.subject_id=?) OR
+		     (rb.subject_type='organization' AND rb.subject_id=?) OR
+		     (rb.subject_type='group' AND EXISTS (
+		       SELECT 1 FROM provider_authz_projection gm
+		       WHERE gm.entry_kind='group_membership'
+		         AND gm.partition_id=?
+		         AND gm.organization_id=?
+		         AND gm.subject_type=rb.subject_id
+		         AND gm.subject_id=?
+		         AND gm.allow=1
+		     ))
+		   )
+		   AND EXISTS (
+		     SELECT 1 FROM provider_authz_projection ps
+		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+		   )`,
+		p.learner.ProviderID(), org, actionID, resourceType, resourceID,
+		userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
+	if err != nil {
+		return false, time.Time{}, serviceError(503, "unavailable: authorization projection query failed")
+	}
+	if err := pin.check(res.AppliedSlot); err != nil {
+		return false, time.Time{}, err
+	}
+	var allowed bool
+	var nextBoundary time.Time
+	for _, row := range res.Rows {
+		nextBoundary = earliestFutureBoundary(nextBoundary, row[0], row[1], now)
+		if rowWindowValid(row[0], row[1], now) {
+			allowed = true
+		}
+	}
+	return allowed, nextBoundary, nil
+}
+
+func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org string, cap HttpCapability, pin *slotPin) (*ScopeSnapshot, error) {
+	if cap.ActionID == nil || cap.Resource == nil || cap.RecordScope == nil {
+		return nil, serviceError(503, "authorized record scope capability is incomplete")
+	}
+	actionID := *cap.ActionID
+	resourceType := cap.Resource.ResourceType
+	containerKey := ""
+	if cs := cap.RecordScope.ContainerScope; cs != nil {
+		containerKey = cs.ResourceType + "\x00" + cs.ResourceID + "\x00" + cs.ActionID
+	}
+
+	now := time.Now().UTC()
+	if pin != nil && pin.set {
+		key := scopeCacheKey{
+			slot:         pin.slot,
+			orgID:        org,
+			userID:       userID,
+			actionID:     actionID,
+			resourceType: resourceType,
+			containerKey: containerKey,
+		}
+		p.scopeMu.RLock()
+		if p.scopeSlot == pin.slot {
+			if cached, ok := p.scopeCache[key]; ok && (cached.nextWindowBoundary.IsZero() || now.Before(cached.nextWindowBoundary)) {
+				p.scopeMu.RUnlock()
+				return cached, nil
+			}
+		}
+		p.scopeMu.RUnlock()
+	}
+
+	var (
+		containerAllowed bool
+		minBoundary      time.Time
+		sortedIDs        []string
+		idSet            map[string]struct{}
+		slot             uint64
+	)
+	if cs := cap.RecordScope.ContainerScope; cs != nil {
+		ok, cBoundary, err := p.isActionAllowedWithBoundary(ctx, userID, org, cs.ActionID, cs.ResourceType, cs.ResourceID, pin)
+		if err != nil {
+			return nil, err
+		}
+		containerAllowed = ok
+		minBoundary = cBoundary
+	}
+	if pin != nil && pin.set {
+		slot = pin.slot
+	}
+	if !containerAllowed {
+		res, err := p.learner.Query(ctx, "local",
+			`SELECT rb.resource_id, rb.valid_from, rb.valid_until FROM provider_authz_projection rb
+			 WHERE rb.entry_kind='role_grant'
+			   AND rb.partition_id=?
+			   AND rb.organization_id=?
+			   AND rb.action_id=?
+			   AND rb.resource_type=?
+			   AND rb.allow=1
+			   AND (
+			     (rb.subject_type='user' AND rb.subject_id=?) OR
+			     (rb.subject_type='organization' AND rb.subject_id=?) OR
+			     (rb.subject_type='group' AND EXISTS (
+			       SELECT 1 FROM provider_authz_projection gm
+			       WHERE gm.entry_kind='group_membership'
+			         AND gm.partition_id=?
+			         AND gm.organization_id=?
+			         AND gm.subject_type=rb.subject_id
+			         AND gm.subject_id=?
+			         AND gm.allow=1
+			     ))
+			   )
+			   AND EXISTS (
+			     SELECT 1 FROM provider_authz_projection ps
+			     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+			   )`,
+			p.learner.ProviderID(), org, actionID, resourceType,
+			userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
+		if err != nil {
+			return nil, serviceError(503, "unavailable: record scope projection query failed")
+		}
+		if err := pin.check(res.AppliedSlot); err != nil {
+			return nil, err
+		}
+		slot = res.AppliedSlot
+		idSet = make(map[string]struct{}, len(res.Rows))
+		for _, row := range res.Rows {
+			minBoundary = earliestFutureBoundary(minBoundary, row[1], row[2], now)
+			if !rowWindowValid(row[1], row[2], now) {
+				continue
+			}
+			rid, ok := row[0].(string)
+			if !ok || rid == "" {
+				continue
+			}
+			if _, exists := idSet[rid]; !exists {
+				idSet[rid] = struct{}{}
+				sortedIDs = append(sortedIDs, rid)
+			}
+		}
+		sort.Strings(sortedIDs)
+	}
+	if sortedIDs == nil {
+		sortedIDs = []string{}
+	}
+	snap := &ScopeSnapshot{
+		slot:               slot,
+		nextWindowBoundary: minBoundary,
+		containerAllowed:   containerAllowed,
+		sortedIDs:          sortedIDs,
+		idSet:              idSet,
+	}
+	if slot > 0 {
+		key := scopeCacheKey{
+			slot:         slot,
+			orgID:        org,
+			userID:       userID,
+			actionID:     actionID,
+			resourceType: resourceType,
+			containerKey: containerKey,
+		}
+		p.scopeMu.Lock()
+		if slot < p.scopeSlot {
+			p.scopeMu.Unlock()
+			return snap, nil
+		}
+		if slot > p.scopeSlot {
+			p.scopeSlot = slot
+			p.scopeCache = make(map[scopeCacheKey]*ScopeSnapshot)
+		} else if p.scopeCache == nil {
+			p.scopeCache = make(map[scopeCacheKey]*ScopeSnapshot)
+		} else if len(p.scopeCache) >= maxScopeCacheEntries {
+			clear(p.scopeCache)
+		}
+		p.scopeCache[key] = snap
+		p.scopeMu.Unlock()
+	}
+	return snap, nil
+}
+
+func (p *PartitionPDP) checkResourcesBatchPinned(ctx context.Context, userID, org string, checks []AuthorizationCheck, pin *slotPin) ([]bool, error) {
+	if len(checks) == 0 {
+		return []bool{}, nil
+	}
+	type tupleKey struct {
+		actionID     string
+		resourceType string
+		resourceID   string
+	}
+	unique := make([]tupleKey, 0, len(checks))
+	seen := make(map[tupleKey]int, len(checks))
+	for _, c := range checks {
+		k := tupleKey{actionID: c.Action, resourceType: c.Resource.ResourceType, resourceID: c.Resource.ID}
+		if _, ok := seen[k]; !ok {
+			seen[k] = len(unique)
+			unique = append(unique, k)
+		}
+	}
+	uniqueAllowed := make([]bool, len(unique))
+	// Group unique checks by (actionID, resourceType) so each group runs 1 IN-list SQLite query.
+	type groupKey struct {
+		actionID     string
+		resourceType string
+	}
+	groups := make(map[groupKey][]int)
+	for idx, k := range unique {
+		gk := groupKey{actionID: k.actionID, resourceType: k.resourceType}
+		groups[gk] = append(groups[gk], idx)
+	}
+	now := time.Now().UTC()
+	for gk, idxs := range groups {
+		const chunkSize = 200
+		for start := 0; start < len(idxs); start += chunkSize {
+			end := start + chunkSize
+			if end > len(idxs) {
+				end = len(idxs)
+			}
+			chunk := idxs[start:end]
+			placeholders := strings.Repeat("?,", len(chunk))
+			placeholders = placeholders[:len(placeholders)-1]
+			args := make([]any, 0, 10+len(chunk))
+			args = append(args, p.learner.ProviderID(), org, gk.actionID, gk.resourceType)
+			for _, uIdx := range chunk {
+				args = append(args, unique[uIdx].resourceID)
+			}
+			args = append(args, userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
+			res, err := p.learner.Query(ctx, "local",
+				`SELECT rb.resource_id, rb.valid_from, rb.valid_until FROM provider_authz_projection rb
+				 WHERE rb.entry_kind='role_grant'
+				   AND rb.partition_id=?
+				   AND rb.organization_id=?
+				   AND rb.action_id=?
+				   AND rb.resource_type=?
+				   AND rb.resource_id IN (`+placeholders+`)
+				   AND rb.allow=1
+				   AND (
+				     (rb.subject_type='user' AND rb.subject_id=?) OR
+				     (rb.subject_type='organization' AND rb.subject_id=?) OR
+				     (rb.subject_type='group' AND EXISTS (
+				       SELECT 1 FROM provider_authz_projection gm
+				       WHERE gm.entry_kind='group_membership'
+				         AND gm.partition_id=?
+				         AND gm.organization_id=?
+				         AND gm.subject_type=rb.subject_id
+				         AND gm.subject_id=?
+				         AND gm.allow=1
+				     ))
+				   )
+				   AND EXISTS (
+				     SELECT 1 FROM provider_authz_projection ps
+				     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+				   )`,
+				args...)
+			if err != nil {
+				return nil, serviceError(503, "unavailable: batch authorization projection query failed")
+			}
+			if err := pin.check(res.AppliedSlot); err != nil {
+				return nil, err
+			}
+			for _, row := range res.Rows {
+				if !rowWindowValid(row[1], row[2], now) {
+					continue
+				}
+				rid, ok := row[0].(string)
+				if !ok {
+					continue
+				}
+				if uIdx, ok := seen[tupleKey{actionID: gk.actionID, resourceType: gk.resourceType, resourceID: rid}]; ok {
+					uniqueAllowed[uIdx] = true
+				}
+			}
+		}
+	}
+	out := make([]bool, len(checks))
+	for i, c := range checks {
+		uIdx := seen[tupleKey{actionID: c.Action, resourceType: c.Resource.ResourceType, resourceID: c.Resource.ID}]
+		out[i] = uniqueAllowed[uIdx]
+	}
+	return out, nil
+}
+
+// ResolveRecordScope evaluates and returns a slot-pinned ScopeSnapshot directly
+// in memory for in-process callers (such as Exposure embedding pkg/pdp).
+func (p *PartitionPDP) ResolveRecordScope(ctx context.Context, token, org, provider, capabilityID string, capabilityVersion uint64) (*ScopeSnapshot, error) {
+	token = strings.TrimSpace(token)
+	org = strings.TrimSpace(org)
+	if token == "" {
+		return nil, serviceError(401, "unauthorized: missing bearer token")
+	}
+	if err := p.checkFreshAndProvider(provider); err != nil {
+		return nil, err
+	}
+	return runWithSlotPin(func(pin *slotPin) (*ScopeSnapshot, error) {
+		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
+		if err != nil {
+			return nil, err
+		}
+		cat, err := p.httpCatalogWithPEP(ctx, provider, pep, pin)
+		if err != nil {
+			return nil, err
+		}
+		var matched *HttpCapability
+		for i := range cat.Capabilities {
+			c := &cat.Capabilities[i]
+			if c.Enabled && c.CapabilityID == capabilityID && c.Version == capabilityVersion {
+				matched = c
+				break
+			}
+		}
+		if matched == nil || matched.RecordScope == nil {
+			return nil, serviceError(403, "forbidden: record-scope capability is not active")
+		}
+		_, _, userID, _, _, err := p.verifyTokenAndResolve(ctx, token, org, provider, pep, "", "", pin)
+		if err != nil {
+			return nil, err
+		}
+		return p.resolveRecordScopePinned(ctx, userID, org, *matched, pin)
+	})
+}
+
+// VerifyResponseReferences evaluates per-reference authorization for an expanded
+// HTTP response in-process on a single pinned AppliedSlot, returning the per-reference
+// allow mask and whether all references were allowed.
+func (p *PartitionPDP) VerifyResponseReferences(ctx context.Context, token, org string, in HttpCapabilityDecisionInput) ([]bool, bool, error) {
+	token = strings.TrimSpace(token)
+	org = strings.TrimSpace(org)
+	if token == "" {
+		return nil, false, serviceError(401, "unauthorized: missing bearer token")
+	}
+	if in.WireVersion != 2 {
+		return nil, false, serviceError(400, "unsupported HTTP capability wire version")
+	}
+	if err := p.checkFreshAndProvider(in.ProviderID); err != nil {
+		return nil, false, err
+	}
+	if CredentialDigest(token) != in.ProviderCredentialDigest {
+		return nil, false, serviceError(403, "forbidden: provider credential digest mismatch")
+	}
+	type result struct {
+		mask []bool
+		all  bool
+	}
+	res, err := runWithSlotPin(func(pin *slotPin) (result, error) {
+		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
+		if err != nil {
+			return result{}, err
+		}
+		if in.PEPClientID != pep.PepClientID || in.PEPPolicyRevision != pep.PolicyRevision {
+			return result{}, serviceError(403, "forbidden: HTTP PEP policy binding mismatch")
+		}
+		cat, err := p.httpCatalogWithPEP(ctx, in.ProviderID, pep, pin)
+		if err != nil {
+			return result{}, err
+		}
+		if cat.Generation != in.CatalogGeneration || cat.CatalogDigest != in.CatalogDigest {
+			return result{}, serviceError(403, "forbidden: stale HTTP capability catalog")
+		}
+		var matched *HttpCapability
+		for i := range cat.Capabilities {
+			c := &cat.Capabilities[i]
+			if c.Enabled && c.CapabilityID == in.CapabilityID && c.Version == in.CapabilityVersion {
+				matched = c
+				break
+			}
+		}
+		if matched == nil || matched.ResponseAuthorization == nil {
+			return result{}, serviceError(403, "forbidden: response capability is inactive")
+		}
+		if matched.AccessMode != "authorized" {
+			return result{}, serviceError(403, "forbidden: HTTP capability is not authorized mode")
+		}
+		if matched.Batch != nil {
+			return result{}, serviceError(412, "precondition failed: partition PDP does not support batch capabilities")
+		}
+		if matched.ActionID == nil || matched.Resource == nil {
+			return result{}, serviceError(503, "authorized capability action or resource missing")
+		}
+		if err := validateHTTPRequestEvidence(*matched, in); err != nil {
+			return result{}, err
+		}
+		_, _, userID, _, _, err := p.verifyTokenAndResolve(ctx, token, org, in.ProviderID, pep, in.ProviderCredential.Subject, in.ProviderCredential.Audience, pin)
+		if err != nil {
+			return result{}, err
+		}
+		mask, all, err := p.evaluateResponseReferencesPinned(ctx, userID, org, *matched, cat.ResponseResources, in, pin)
+		return result{mask: mask, all: all}, err
+	})
+	return res.mask, res.all, err
+}
+
+func (p *PartitionPDP) evaluateResponseReferencesPinned(ctx context.Context, userID, org string, cap HttpCapability, resources []HttpResponseResource, in HttpCapabilityDecisionInput, pin *slotPin) ([]bool, bool, error) {
+	checks, err := validateResponseEvidence(cap, resources, in)
+	if err != nil {
+		return nil, false, err
+	}
+	mask := make([]bool, len(checks))
+	var childIdxs []int
+	var childChecks []AuthorizationCheck
+
+	if cap.RecordScope != nil {
+		snap, err := p.resolveRecordScopePinned(ctx, userID, org, cap, pin)
+		if err != nil {
+			return nil, false, err
+		}
+		for i, ref := range in.ResponseReferences {
+			if ref.ParentIndex == nil {
+				mask[i] = snap.Contains(ref.ID)
+			} else {
+				childIdxs = append(childIdxs, i)
+				childChecks = append(childChecks, checks[i])
+			}
+		}
+	} else {
+		rootOK, err := p.isActionAllowed(ctx, userID, org, *cap.ActionID, cap.Resource.ResourceType, in.ResourceID, pin)
+		if err != nil {
+			return nil, false, err
+		}
+		if !rootOK {
+			return mask, false, nil
+		}
+		for i := range checks {
+			childIdxs = append(childIdxs, i)
+			childChecks = append(childChecks, checks[i])
+		}
+	}
+
+	if len(childChecks) > 0 {
+		childAllowed, err := p.checkResourcesBatchPinned(ctx, userID, org, childChecks, pin)
+		if err != nil {
+			return nil, false, err
+		}
+		for j, idx := range childIdxs {
+			mask[idx] = childAllowed[j]
+		}
+	}
+
+	all := true
+	for _, ok := range mask {
+		if !ok {
+			all = false
+			break
+		}
+	}
+	return mask, all, nil
+}
+
 func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org string, in HttpCapabilityDecisionInput) (HttpCapabilityDecision, error) {
 	token = strings.TrimSpace(token)
+	org = strings.TrimSpace(org)
 	if token == "" {
 		return HttpCapabilityDecision{}, serviceError(401, "unauthorized: missing bearer token")
 	}
@@ -440,11 +1018,17 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 		if matched.AccessMode != "authorized" {
 			return HttpCapabilityDecision{}, serviceError(403, "forbidden: HTTP capability is not authorized mode")
 		}
-		if matched.Batch != nil || matched.ResponseAuthorization != nil || matched.RecordScope != nil {
-			return HttpCapabilityDecision{}, serviceError(412, "precondition failed: partition PDP does not support batch, response, or record-scope capabilities")
+		if matched.Batch != nil {
+			return HttpCapabilityDecision{}, serviceError(412, "precondition failed: partition PDP does not support batch capabilities")
+		}
+		if matched.ResponseAuthorization == nil && (in.ResponseDigest != "" || in.ResponseLength != 0 || in.ResponseReferencesDigest != "" || len(in.ResponseReferences) != 0) {
+			return HttpCapabilityDecision{}, serviceError(403, "forbidden: unexpected response evidence")
 		}
 		if matched.ActionID == nil || matched.Resource == nil {
 			return HttpCapabilityDecision{}, serviceError(503, "authorized capability action or resource missing")
+		}
+		if _, err := responseExpansionPaths(*matched, cat.ResponseResources, in.CanonicalQuery); err != nil {
+			return HttpCapabilityDecision{}, err
 		}
 		if err := validateHTTPRequestEvidence(*matched, in); err != nil {
 			return HttpCapabilityDecision{}, err
@@ -453,11 +1037,56 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 		if err != nil {
 			return HttpCapabilityDecision{}, err
 		}
-		allowed, err := p.isActionAllowed(ctx, userID, org, *matched.ActionID, matched.Resource.ResourceType, in.ResourceID, pin)
-		if err != nil {
-			return HttpCapabilityDecision{}, err
+		var (
+			allowed bool
+			reason  string
+			scope   *HttpRecordScope
+		)
+		switch {
+		case in.ResponseDigest != "":
+			_, allOK, err := p.evaluateResponseReferencesPinned(ctx, userID, org, *matched, cat.ResponseResources, in, pin)
+			if err != nil {
+				return HttpCapabilityDecision{}, err
+			}
+			allowed = allOK
+			if allowed {
+				reason = "response_allowed"
+			} else {
+				reason = "response_denied"
+			}
+		case in.ResponseLength != 0 || in.ResponseReferencesDigest != "" || len(in.ResponseReferences) != 0:
+			return HttpCapabilityDecision{}, serviceError(403, "forbidden: incomplete response evidence")
+		case matched.RecordScope != nil:
+			snap, err := p.resolveRecordScopePinned(ctx, userID, org, *matched, pin)
+			if err != nil {
+				return HttpCapabilityDecision{}, err
+			}
+			switch {
+			case snap.ContainerAllowed():
+				scope = &HttpRecordScope{IDs: []string{}, ContainerAllowed: true}
+			case uint64(snap.Len()) > matched.RecordScope.MaxIDs:
+				if matched.RecordScope.ResponseEnvelope != nil {
+					scope = &HttpRecordScope{IDs: []string{}, Overflow: true}
+				} else {
+					return HttpCapabilityDecision{}, serviceError(503, "record scope authorized identifier limit exceeded")
+				}
+			default:
+				ids := snap.SortedIDs()
+				for _, id := range ids {
+					if id == "" || boundedUTF8(id, 256) != nil {
+						return HttpCapabilityDecision{}, serviceError(503, "record scope has an unsupported resource identifier")
+					}
+				}
+				scope = &HttpRecordScope{IDs: ids}
+			}
+			allowed, reason = true, "record_scope"
+		default:
+			allowed, err = p.isActionAllowed(ctx, userID, org, *matched.ActionID, matched.Resource.ResourceType, in.ResourceID, pin)
+			if err != nil {
+				return HttpCapabilityDecision{}, err
+			}
+			reason = decisionReason(allowed)
 		}
-		reason := decisionReason(allowed)
 		return HttpCapabilityDecision{
 			WireVersion:              in.WireVersion,
 			PEPPolicyRevision:        pep.PolicyRevision,
@@ -486,6 +1115,10 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 			PrincipalDigest:          ExposurePrincipalDigest(userID, org, ""),
 			IssuedAt:                 now.Format(time.RFC3339Nano),
 			ExpiresAt:                expires.Format(time.RFC3339Nano),
+			RecordScope:              scope,
+			ResponseDigest:           in.ResponseDigest,
+			ResponseLength:           in.ResponseLength,
+			ResponseReferencesDigest: in.ResponseReferencesDigest,
 		}, nil
 	})
 }
@@ -595,15 +1228,23 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 		if err != nil {
 			return UserBatchCheckResult{}, err
 		}
-		results := make([]AuthorizationDecision, len(checks))
+		authChecks := make([]AuthorizationCheck, len(checks))
 		for i, check := range checks {
-			if err := ctx.Err(); err != nil {
-				return UserBatchCheckResult{}, serviceError(503, "unavailable: request canceled")
+			authChecks[i] = AuthorizationCheck{
+				Action: strings.TrimSpace(check.Action),
+				Resource: AuthorizationResource{
+					ProviderID:   provider,
+					ResourceType: strings.TrimSpace(check.Resource.ResourceType),
+					ID:           strings.TrimSpace(check.Resource.ID),
+				},
 			}
-			allowed, err := p.isActionAllowed(ctx, userID, org, strings.TrimSpace(check.Action), strings.TrimSpace(check.Resource.ResourceType), strings.TrimSpace(check.Resource.ID), pin)
-			if err != nil {
-				return UserBatchCheckResult{}, err
-			}
+		}
+		allowedMask, err := p.checkResourcesBatchPinned(ctx, userID, org, authChecks, pin)
+		if err != nil {
+			return UserBatchCheckResult{}, err
+		}
+		results := make([]AuthorizationDecision, len(checks))
+		for i, allowed := range allowedMask {
 			results[i] = AuthorizationDecision{Allowed: allowed, Reason: decisionReason(allowed)}
 		}
 		return UserBatchCheckResult{Results: results, PEPPolicyRevision: pep.PolicyRevision}, nil

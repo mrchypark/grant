@@ -220,6 +220,16 @@ func main() {
 }
 ```
 
-## 3. 에러 코드 매핑
+## 3. 고속 리스트 권한 스코프 & 응답 확장 검증 (`pkg/pdp`)
+
+Exposure처럼 외부 리스트 API를 프록시하면서 개별 레코드 권한을 고속 판정해야 하는 경우, `pkg/pdp`의 `PDP`는 `AppliedSlot`에 고정된 메모리 캐시(`ScopeSnapshot`)와 로컬 SQLite 커버링 인덱스(`idx_pap_scope_scan`, `idx_pap_resource_check`)를 사용해 네트워크 왕복 없이 스코프와 응답 확장을 판정합니다.
+
+- `pdp.ResolveRecordScope(ctx, bearer, orgID, providerID, capabilityID, capabilityVersion)` → `*pdp.ScopeSnapshot` (불변 스냅샷: `Slot()`, `ContainerAllowed()`, `Len()`, `Contains(id)` O(1) 0-copy 조회, `SortedIDs()` 방어적 복사본)
+- `pdp.VerifyResponseReferences(ctx, bearer, orgID, input)` → `([]bool, bool, error)` (참조별 허용 마스크와 전체 허용 여부를 동일 `AppliedSlot`에서 반환)
+- 사이드카(`grant-partition-learner`) 모드에서도 `DecideHttpCapability`가 `RecordScope`(`containerAllowed` / `ids` / `overflow`)와 `ResponseAuthorization`을 로컬 프로젝션으로 직접 처리합니다.
+
+상세 아키텍처는 [docs/designs/high-speed-list-record-scope.md](./designs/high-speed-list-record-scope.md)를 참고하세요.
+
+## 4. 에러 코드 매핑
 
 두 패키지 모두 `ErrorStatus(err)`를 제공하므로 HTTP/gRPC 핸들러에서 상태 코드(`400`, `401`, `403`, `404`, `412`, `503` 등)를 바로 추출할 수 있습니다.

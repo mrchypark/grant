@@ -195,7 +195,9 @@ type HttpCapabilityDecision struct {
 	ResponseReferencesDigest string           `json:"responseReferencesDigest,omitempty"`
 }
 type HttpRecordScope struct {
-	IDs []string `json:"ids"`
+	IDs              []string `json:"ids"`
+	ContainerAllowed bool     `json:"containerAllowed,omitempty"`
+	Overflow         bool     `json:"overflow,omitempty"`
 }
 
 type BackupInfo struct {

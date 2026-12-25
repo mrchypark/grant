@@ -20,14 +20,14 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 	var version atomic.Int64
 	version.Store(1)
 
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "allow"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow"}
 	providerASource := func(ctx context.Context) (partition.Snapshot, error) {
 		v := version.Load()
 		rows := [][]any{
-			{"provider-a", "k1", "role_grant", "org-1", "user", "user-1", "doc.read", int64(1)},
+			{"provider-a", "k1", "role_grant", "org-1", "user", "user-1", "doc.read", "doc", "d1", int64(1)},
 		}
 		if v >= 2 {
-			rows[0][7] = int64(0) // revoked on refresh
+			rows[0][9] = int64(0) // revoked on refresh
 		}
 		return partition.Snapshot{
 			SourceID:  "src-test-a",
@@ -93,7 +93,7 @@ func TestPartitionLearnerRejectsEmptyProviderAndUnmanagedVoter(t *testing.T) {
 
 func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 	const token = "partition-test-token-0123456789abcdef"
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "allow", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		return partition.Snapshot{
 			SourceID:  "src-cat-1",
@@ -102,9 +102,9 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 			Slot:      10,
 			Columns:   cols,
 			Rows: [][]any{
-				{"provider-a", "provider:provider-a", "provider_status", "", "", "", "", int64(1), nil, `{"name":"Provider A"}`},
-				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
-				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
+				{"provider-a", "provider:provider-a", "provider_status", "", "", "", "", "", "", int64(1), nil, `{"name":"Provider A"}`},
+				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
+				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
 			},
 		}, nil
 	}
