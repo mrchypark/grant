@@ -316,8 +316,8 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 	if err := os.WriteFile(orphan, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := preparePartitionDataDir(dataDir); err != nil {
-		t.Fatalf("preparePartitionDataDir: %v", err)
+	if err := grant.PreparePartitionDataDir(dataDir); err != nil {
+		t.Fatalf("PreparePartitionDataDir: %v", err)
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("expected orphan file %s to be removed on startup, err=%v", orphan, err)

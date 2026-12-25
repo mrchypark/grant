@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,32 +178,6 @@ func newPartitionLearnerMux(providerID string, learner *grant.PartitionLearner, 
 	return mux
 }
 
-func preparePartitionDataDir(dataDir string) error {
-	if dataDir == "" {
-		return nil
-	}
-	// Assumes one partition learner per host/dedicated dataDir, so sweeping
-	// leftover partition-view-*.db* files on startup cannot affect another learner.
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("create GRANT_PARTITION_DATA_DIR: %w", err)
-	}
-	entries, err := os.ReadDir(dataDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, "partition-view-") || !strings.Contains(name, ".db") {
-			continue
-		}
-		path := filepath.Join(dataDir, name)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove stale partition view %s: %w", path, err)
-		}
-	}
-	return nil
-}
-
 func run(ctx context.Context) error {
 	bindAddr := os.Getenv("GRANT_BIND_ADDR")
 	if bindAddr == "" {
@@ -212,11 +185,12 @@ func run(ctx context.Context) error {
 	}
 	guarded := strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARDED")) == "true"
 	var (
-		providerID string
-		endpoint   string
-		token      string
-		binding    partition.Binding
-		guardCfg   partition.GuardConfig
+		providerID        string
+		endpoint          string
+		token             string
+		allowInsecureHTTP = strings.TrimSpace(os.Getenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP")) == "true"
+		binding           partition.Binding
+		guardCfg          partition.GuardConfig
 	)
 	appAuthKey := os.Getenv("GRANT_APP_AUTH_KEY")
 	if guarded {
@@ -256,7 +230,6 @@ func run(ctx context.Context) error {
 		if err != nil || eu.Host == "" || eu.User != nil || eu.RawQuery != "" || eu.Fragment != "" || (eu.Scheme != "http" && eu.Scheme != "https") {
 			return fmt.Errorf("invalid GRANT_PARTITION_ENDPOINT")
 		}
-		allowInsecureHTTP := strings.TrimSpace(os.Getenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP")) == "true"
 		if eu.Scheme == "http" {
 			host := eu.Hostname()
 			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
@@ -270,9 +243,13 @@ func run(ctx context.Context) error {
 		if len(token) < 32 {
 			return fmt.Errorf("GRANT_PARTITION_TOKEN must be at least 32 bytes")
 		}
-		if appAuthKey != "" && secureKeyEqual(token, appAuthKey) {
-			return fmt.Errorf("GRANT_PARTITION_TOKEN must differ from GRANT_APP_AUTH_KEY")
-		}
+	}
+	effectiveToken := token
+	if guarded {
+		effectiveToken = guardCfg.Token
+	}
+	if appAuthKey != "" && effectiveToken != "" && secureKeyEqual(effectiveToken, appAuthKey) {
+		return fmt.Errorf("GRANT_PARTITION_TOKEN must differ from GRANT_APP_AUTH_KEY")
 	}
 	pepClientID := strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID"))
 	maxStaleness, err := parseDurationEnv("GRANT_PARTITION_MAX_STALENESS", 45*time.Second, false)
@@ -290,7 +267,7 @@ func run(ctx context.Context) error {
 	if refresh >= maxStaleness {
 		return fmt.Errorf("GRANT_PARTITION_REFRESH_INTERVAL (%s) must be less than GRANT_PARTITION_MAX_STALENESS (%s)", refresh, maxStaleness)
 	}
-	if longPollWait > 0 && refresh+longPollWait >= maxStaleness {
+	if !guarded && longPollWait > 0 && refresh+longPollWait >= maxStaleness {
 		return fmt.Errorf("GRANT_PARTITION_REFRESH_INTERVAL + GRANT_PARTITION_LONG_POLL_WAIT (%s) must be less than GRANT_PARTITION_MAX_STALENESS (%s)", refresh+longPollWait, maxStaleness)
 	}
 	pdpCfg, err := pdpserver.FromEnv("partition-learner")
@@ -342,20 +319,24 @@ func run(ctx context.Context) error {
 		defer func() { _ = pdpListener.Close() }()
 	}
 	dataDir := strings.TrimSpace(os.Getenv("GRANT_PARTITION_DATA_DIR"))
-	if err := preparePartitionDataDir(dataDir); err != nil {
-		return err
-	}
 	var learner *grant.PartitionLearner
 	if guarded {
-		learner, err = grant.OpenGuardedPartitionLearner(binding, guardCfg, dataDir)
+		learner, err = grant.OpenGuardedPartitionLearner(grant.GuardedPartitionLearnerConfig{
+			Binding:           binding,
+			Guard:             guardCfg,
+			DataDir:           dataDir,
+			RefreshInterval:   refresh,
+			AllowInsecureHTTP: allowInsecureHTTP,
+		})
 	} else {
 		learner, err = grant.OpenPartitionLearner(grant.PartitionLearnerConfig{
-			Endpoint:        endpoint,
-			Token:           token,
-			ProviderID:      providerID,
-			RefreshInterval: refresh,
-			LongPollWait:    longPollWait,
-			DataDir:         dataDir,
+			Endpoint:          endpoint,
+			Token:             token,
+			ProviderID:        providerID,
+			RefreshInterval:   refresh,
+			LongPollWait:      longPollWait,
+			DataDir:           dataDir,
+			AllowInsecureHTTP: allowInsecureHTTP,
 		})
 	}
 	if err != nil {

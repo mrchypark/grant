@@ -62,22 +62,53 @@ type PartitionPDP struct {
 
 // NewPartitionPDP constructs a PartitionPDP.
 func NewPartitionPDP(learner *PartitionLearner, verifier *JWKSVerifier, cfg PartitionPDPConfig) (*PartitionPDP, error) {
-	if learner == nil {
+	if learner == nil || learner.learner == nil {
 		return nil, fmt.Errorf("partition learner is required")
 	}
 	if learner.ProviderID() == "grant-management" {
 		return nil, fmt.Errorf("partition PDP does not support grant-management platform provider")
 	}
-	if verifier == nil {
+	if verifier == nil || verifier.client == nil {
 		return nil, fmt.Errorf("JWKS verifier is required")
 	}
-	if cfg.MaxStaleness <= 0 {
+	cfg.PEPClientID = strings.TrimSpace(cfg.PEPClientID)
+	if cfg.PEPClientID == "" {
+		return nil, fmt.Errorf("PEP client ID is required for partition PDP")
+	}
+	if cfg.MaxStaleness < 0 {
+		return nil, fmt.Errorf("MaxStaleness must not be negative")
+	}
+	if cfg.MaxStaleness == 0 {
 		cfg.MaxStaleness = 30 * time.Second
+	}
+	if learner.refreshInterval > 0 && learner.refreshInterval >= cfg.MaxStaleness {
+		return nil, fmt.Errorf("partition learner refreshInterval (%s) must be less than MaxStaleness (%s)", learner.refreshInterval, cfg.MaxStaleness)
+	}
+	if learner.longPollWait > 0 && learner.longPollWait >= cfg.MaxStaleness {
+		return nil, fmt.Errorf("partition learner longPollWait (%s) must be less than MaxStaleness (%s)", learner.longPollWait, cfg.MaxStaleness)
+	}
+	if learner.longPollWait > 0 && learner.refreshInterval > 0 && learner.refreshInterval+learner.longPollWait >= cfg.MaxStaleness {
+		return nil, fmt.Errorf("partition learner refreshInterval + longPollWait (%s) must be less than MaxStaleness (%s)", learner.refreshInterval+learner.longPollWait, cfg.MaxStaleness)
 	}
 	return &PartitionPDP{learner: learner, verifier: verifier, cfg: cfg}, nil
 }
 
+// CheckPermission evaluates a direct subject/action/resource permission check
+// against the learner's projection while enforcing MaxStaleness fail-closed.
+func (p *PartitionPDP) CheckPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
+	if p == nil || p.learner == nil {
+		return false, 0, serviceError(503, "unavailable: partition PDP is not initialized")
+	}
+	if !p.learner.IsFresh(p.cfg.MaxStaleness) {
+		return false, 0, serviceError(503, "unavailable: partition projection is stale")
+	}
+	return p.learner.CheckProjectionPermission(ctx, req)
+}
+
 func (p *PartitionPDP) checkFreshAndProvider(provider string) error {
+	if p == nil || p.learner == nil || p.verifier == nil {
+		return serviceError(503, "unavailable: partition PDP is not initialized")
+	}
 	if provider != p.learner.ProviderID() {
 		return serviceError(403, "forbidden: provider partition mismatch")
 	}
@@ -285,6 +316,9 @@ func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearne
 // BuildActiveHTTPCatalog returns the active user-mode HTTP capability catalog
 // envelope (with PEP metadata and lease bounds) for this learner's provider.
 func (p *PartitionLearner) BuildActiveHTTPCatalog(ctx context.Context, pepClientID string) (ActiveHttpCapabilityCatalog, error) {
+	if p == nil || p.learner == nil {
+		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: partition learner is not initialized")
+	}
 	return runWithSlotPin(func(pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
 		pep, err := activeUserPEPPinned(ctx, p, pepClientID, pin)
 		if err != nil {

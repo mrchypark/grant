@@ -44,10 +44,19 @@ type JWKSVerifier struct {
 
 // NewJWKSVerifier creates a standalone JWKS verifier.
 func NewJWKSVerifier(cfg JWTConfig, client *http.Client) *JWKSVerifier {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+	var c http.Client
+	if client != nil {
+		c = *client
 	}
-	return &JWKSVerifier{cfg: cfg, client: client}
+	if c.Timeout <= 0 {
+		c.Timeout = 5 * time.Second
+	}
+	if c.CheckRedirect == nil {
+		c.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return &JWKSVerifier{cfg: cfg, client: &c}
 }
 
 func (s *Service) jwksIdentity(ctx context.Context, authorization string) (ExternalIdentity, error) {
@@ -61,7 +70,7 @@ func (s *Service) jwksIdentity(ctx context.Context, authorization string) (Exter
 // Verify validates an Authorization: Bearer <JWT> header using this verifier's
 // JWKS cache.
 func (v *JWKSVerifier) Verify(ctx context.Context, authorization string) (ExternalIdentity, error) {
-	if v == nil {
+	if v == nil || v.client == nil {
 		return ExternalIdentity{}, serviceError(503, "JWT JWKS verifier is not configured")
 	}
 	return verifyJWTWithCache(ctx, v.cfg, v.client, &v.cache, authorization)

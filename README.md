@@ -21,6 +21,8 @@ Exposure 전용 판정과 고정 `plant.get` 계약, 권한 행을 반영하지 
 
 이번 정리는 의도적인 비호환 변경이다. 이전 스키마 checksum을 가진 DB는 시작 시 거부되고 이전 backup도 현재 스키마와 호환되지 않으므로 새 DB로 시작해야 한다. 기존 데이터를 삭제하거나 자동 변환하지 않는다. 폐기한 snapshot 수신 경로는 404를 반환하고 exporter 실행 파일은 더 이상 제공하지 않는다.
 
+- `pkg/pdp`: 사이드카 없이 Go 서비스에 임베드하는 초경량 인프로세스 Partition 권한 판정 엔진 ([Go SDK 안내](docs/go-sdk.md))
+- `pkg/engine`: 저장소·쓰기·역조회까지 포함한 전체 임베디드 Grant 엔진 ([Go SDK 안내](docs/go-sdk.md))
 - `internal/grant`: 설정, 모델, JWT/JWKS 검증, 권한 서비스, Rhiza 저장소, Partition PDP와 스키마
 - `internal/api`: HTTP route, gRPC PDP 서버, JSON 계약과 인증 경계
 - `cmd/grant`: Voter 서버와 명시적 데이터 이전 명령

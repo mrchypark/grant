@@ -8,7 +8,11 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,46 +38,122 @@ type PartitionLearnerConfig struct {
 	// DataDir optionally stores ephemeral file-backed SQLite view databases
 	// on disk instead of :memory: via Rhiza Learner.SetDataDir.
 	DataDir string
+	// AllowInsecureHTTP permits plain http:// endpoints on non-loopback hosts
+	// (e.g. inside an isolated Kubernetes cluster network). Defaults to false.
+	AllowInsecureHTTP bool
+}
+
+// GuardedPartitionLearnerConfig configures a Kubernetes-guarded single-provider
+// partition learner backed by Rhiza's GuardedLearner.
+type GuardedPartitionLearnerConfig struct {
+	Binding           partition.Binding
+	Guard             partition.GuardConfig
+	DataDir           string
+	RefreshInterval   time.Duration
+	AllowInsecureHTTP bool
 }
 
 // PartitionLearner wraps Rhiza's partition.Learner for one provider's CQRS
 // authorization projection.
 type PartitionLearner struct {
-	providerID   string
-	learner      *partition.Learner
-	lastSync     atomic.Pointer[time.Time]
-	longPollWait time.Duration
+	providerID      string
+	learner         *partition.Learner
+	lastSync        atomic.Pointer[time.Time]
+	longPollWait    time.Duration
+	refreshInterval time.Duration
+}
+
+func validatePartitionEndpoint(raw string, allowInsecureHTTP bool) (string, error) {
+	endpoint := strings.TrimSpace(raw)
+	eu, err := url.Parse(endpoint)
+	if err != nil || eu.Host == "" || eu.User != nil || eu.RawQuery != "" || eu.Fragment != "" || (eu.Scheme != "http" && eu.Scheme != "https") {
+		return "", fmt.Errorf("invalid partition endpoint")
+	}
+	if eu.Scheme == "http" {
+		host := eu.Hostname()
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" && !allowInsecureHTTP {
+			return "", fmt.Errorf("partition endpoint must use https for non-loopback hosts (set AllowInsecureHTTP=true to allow plain http)")
+		}
+	}
+	return endpoint, nil
+}
+
+// PreparePartitionDataDir ensures dataDir exists with 0700 permissions and
+// removes any stale ephemeral partition-view-*.db* files from prior runs.
+// Assumes one partition learner per dedicated dataDir.
+func PreparePartitionDataDir(dataDir string) error {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("create partition data dir: %w", err)
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "partition-view-") || !strings.Contains(name, ".db") {
+			continue
+		}
+		path := filepath.Join(dataDir, name)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove stale partition view %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // OpenPartitionLearner creates a single-provider partition learner backed by a
 // voter's /partition endpoint (using RemoteFeedSource when LongPollWait > 0).
 func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error) {
-	if cfg.ProviderID == "" {
+	providerID := strings.TrimSpace(cfg.ProviderID)
+	if providerID == "" {
 		return nil, fmt.Errorf("provider ID is required for partition learner")
 	}
-	var (
-		source partition.Source
-		err    error
-	)
+	if providerID == "grant-management" {
+		return nil, fmt.Errorf("partition learner does not support grant-management platform provider")
+	}
+	endpoint, err := validatePartitionEndpoint(cfg.Endpoint, cfg.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.Token) < 32 {
+		return nil, fmt.Errorf("partition token must be at least 32 bytes")
+	}
+	if cfg.LongPollWait < 0 {
+		return nil, fmt.Errorf("longPollWait must not be negative")
+	}
+	if cfg.RefreshInterval < 0 {
+		return nil, fmt.Errorf("refreshInterval must not be negative")
+	}
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if err := PreparePartitionDataDir(dataDir); err != nil {
+		return nil, err
+	}
+	var source partition.Source
 	if cfg.LongPollWait > 0 {
-		source, err = partition.RemoteFeedSource(cfg.Endpoint, cfg.Token, cfg.LongPollWait)
+		source, err = partition.RemoteFeedSource(endpoint, cfg.Token, cfg.LongPollWait)
 	} else {
-		source, err = partition.RemoteSource(cfg.Endpoint, cfg.Token)
+		source, err = partition.RemoteSource(endpoint, cfg.Token)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open remote partition source: %w", err)
 	}
-	p, err := newPartitionLearner(cfg.ProviderID, source)
+	p, err := newPartitionLearner(providerID, source)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.DataDir != "" {
-		if err := p.learner.SetDataDir(cfg.DataDir); err != nil {
+	if dataDir != "" {
+		if err := p.learner.SetDataDir(dataDir); err != nil {
 			_ = p.Close()
 			return nil, fmt.Errorf("configure partition learner data dir: %w", err)
 		}
 	}
 	p.longPollWait = cfg.LongPollWait
+	p.refreshInterval = cfg.RefreshInterval
 	return p, nil
 }
 
@@ -93,10 +173,18 @@ func newPartitionLearner(providerID string, source partition.Source) (*Partition
 }
 
 // ProviderID returns the single provider partition owned by this learner.
-func (p *PartitionLearner) ProviderID() string { return p.providerID }
+func (p *PartitionLearner) ProviderID() string {
+	if p == nil {
+		return ""
+	}
+	return p.providerID
+}
 
 // Sync fetches and atomically replaces this provider's in-memory projection.
 func (p *PartitionLearner) Sync(ctx context.Context) error {
+	if p == nil || p.learner == nil {
+		return serviceError(503, "unavailable: partition learner is not initialized")
+	}
 	if err := p.learner.Sync(ctx); err != nil {
 		return err
 	}
@@ -108,6 +196,9 @@ func (p *PartitionLearner) Sync(ctx context.Context) error {
 // LastSyncAge returns the duration since the last successful projection sync.
 // Returns false if no sync has succeeded yet.
 func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
+	if p == nil {
+		return 0, false
+	}
 	t := p.lastSync.Load()
 	if t == nil {
 		return 0, false
@@ -118,7 +209,7 @@ func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
 // IsFresh reports whether the learner has synced within maxStaleness.
 // Fails closed when maxStaleness <= 0 or no sync has succeeded.
 func (p *PartitionLearner) IsFresh(maxStaleness time.Duration) bool {
-	if maxStaleness <= 0 {
+	if p == nil || p.learner == nil || maxStaleness <= 0 {
 		return false
 	}
 	age, ok := p.LastSyncAge()
@@ -165,6 +256,12 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 // and wakes up immediately when the voter calls NotifyHint.
 // Failures use bounded exponential backoff with jitter to avoid thundering herds.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
+	if p == nil || p.learner == nil {
+		return serviceError(503, "unavailable: partition learner is not initialized")
+	}
+	if interval <= 0 {
+		interval = p.refreshInterval
+	}
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
@@ -224,14 +321,27 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 }
 
 // Status returns Rhiza's learner synchronization status.
-func (p *PartitionLearner) Status() partition.LearnerStatus { return p.learner.Status() }
+func (p *PartitionLearner) Status() partition.LearnerStatus {
+	if p == nil || p.learner == nil {
+		return partition.LearnerStatus{}
+	}
+	return p.learner.Status()
+}
 
 // Close releases the learner's in-memory SQLite projection.
-func (p *PartitionLearner) Close() error { return p.learner.Close() }
+func (p *PartitionLearner) Close() error {
+	if p == nil || p.learner == nil {
+		return nil
+	}
+	return p.learner.Close()
+}
 
 // Query executes a read-only SQL query against the local in-memory projection.
 // consistency must be "local" or "linearizable" (defaults to "local").
 func (p *PartitionLearner) Query(ctx context.Context, consistency, query string, args ...any) (network.QueryResponse, error) {
+	if p == nil || p.learner == nil {
+		return network.QueryResponse{}, serviceError(503, "unavailable: partition learner is not initialized")
+	}
 	if consistency == "" {
 		consistency = "local"
 	}
@@ -259,9 +369,20 @@ type ProjectionCheckRequest struct {
 // enforcing provider_status, org_status, and (for user subjects) org_membership
 // and group_membership grants consistently with PartitionPDP.
 func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
+	if p == nil || p.learner == nil {
+		return false, 0, serviceError(503, "unavailable: partition learner is not initialized")
+	}
+	if req.OrganizationID == "" || req.SubjectID == "" || req.ActionID == "" || req.ResourceType == "" || req.ResourceID == "" {
+		return false, 0, serviceError(400, "missing required projection check fields")
+	}
 	consistency := req.Consistency
 	if consistency == "" {
 		consistency = "local"
+	} else if consistency != "local" && consistency != "linearizable" {
+		return false, 0, serviceError(400, "invalid consistency")
+	}
+	if req.SubjectType == "" {
+		req.SubjectType = "user"
 	}
 	res, err := p.Query(ctx, consistency,
 		`SELECT rb.valid_from, rb.valid_until FROM provider_authz_projection rb
@@ -340,6 +461,9 @@ type ProjectedHTTPCatalog struct {
 }
 
 func (p *PartitionLearner) getActiveCatalog(ctx context.Context, entryKind, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
+	if p == nil || p.learner == nil {
+		return nil, 0, serviceError(503, "unavailable: partition learner is not initialized")
+	}
 	if consistency == "" {
 		consistency = "local"
 	}
@@ -393,6 +517,9 @@ type ProjectedPEPClient struct {
 // GetPEPClient returns a PEP client's projected status for this provider,
 // marking expired valid_until entries inactive.
 func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
+	if p == nil || p.learner == nil {
+		return nil, 0, serviceError(503, "unavailable: partition learner is not initialized")
+	}
 	res, err := p.Query(ctx, "local",
 		`SELECT allow, valid_until, payload_json FROM provider_authz_projection
 		 WHERE entry_kind='pep_client'
@@ -608,21 +735,44 @@ type partitionEntry struct {
 // PartitionTokenRegistry holds a live, atomically swappable map of provider
 // partition bearer tokens backed by a single Rhiza FeedStore/FeedHandler.
 type PartitionTokenRegistry struct {
-	store   *Store
-	fs      *partition.FeedStore
-	entries atomic.Pointer[[]partitionEntry]
+	store    *Store
+	fs       *partition.FeedStore
+	updateMu sync.Mutex
+	entries  atomic.Pointer[[]partitionEntry]
 }
 
 // OpenGuardedPartitionLearner creates a single-provider partition learner
 // pinned to a Kubernetes Service and RhizaCluster via Rhiza's GuardedLearner.
-func OpenGuardedPartitionLearner(binding partition.Binding, guard partition.GuardConfig, dataDir string) (*PartitionLearner, error) {
-	if binding.Partition == "" {
+func OpenGuardedPartitionLearner(cfg GuardedPartitionLearnerConfig) (*PartitionLearner, error) {
+	providerID := strings.TrimSpace(cfg.Binding.Partition)
+	if providerID == "" {
 		return nil, fmt.Errorf("binding partition (provider ID) is required for guarded partition learner")
 	}
-	if binding.Table == "" {
-		binding.Table = AuthzProjectionTable
+	if providerID == "grant-management" {
+		return nil, fmt.Errorf("partition learner does not support grant-management platform provider")
 	}
-	learner, err := partition.NewGuardedLearnerFromBinding(binding, guard)
+	cfg.Binding.Partition = providerID
+	if cfg.Binding.Table == "" {
+		cfg.Binding.Table = AuthzProjectionTable
+	} else if cfg.Binding.Table != AuthzProjectionTable {
+		return nil, fmt.Errorf("guarded partition binding table %q does not match %q", cfg.Binding.Table, AuthzProjectionTable)
+	}
+	ep, err := validatePartitionEndpoint(cfg.Guard.Endpoint, cfg.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Guard.Endpoint = ep
+	if len(cfg.Guard.Token) < 32 {
+		return nil, fmt.Errorf("guarded partition token must be at least 32 bytes")
+	}
+	if cfg.RefreshInterval < 0 {
+		return nil, fmt.Errorf("refreshInterval must not be negative")
+	}
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if err := PreparePartitionDataDir(dataDir); err != nil {
+		return nil, err
+	}
+	learner, err := partition.NewGuardedLearnerFromBinding(cfg.Binding, cfg.Guard)
 	if err != nil {
 		return nil, fmt.Errorf("open guarded partition learner: %w", err)
 	}
@@ -633,7 +783,11 @@ func OpenGuardedPartitionLearner(binding partition.Binding, guard partition.Guar
 		_ = learner.Close()
 		return nil, fmt.Errorf("configure guarded partition learner indexes: %w", err)
 	}
-	p := &PartitionLearner{providerID: binding.Partition, learner: learner}
+	p := &PartitionLearner{
+		providerID:      providerID,
+		learner:         learner,
+		refreshInterval: cfg.RefreshInterval,
+	}
 	if dataDir != "" {
 		if err := p.learner.SetDataDir(dataDir); err != nil {
 			_ = p.Close()
@@ -644,13 +798,20 @@ func OpenGuardedPartitionLearner(binding partition.Binding, guard partition.Guar
 }
 
 // ConfigurePartitionFeedCache enables Rhiza's DiskCache on this voter's
-// partition FeedStore to bound in-memory snapshot caching.
+// partition FeedStore to bound in-memory snapshot caching. Must be called
+// before NewPartitionTokenRegistry.
 func (s *Store) ConfigurePartitionFeedCache(dir string, maxBytes int64) error {
 	if s == nil {
 		return fmt.Errorf("local Rhiza voter runtime required for partition feed cache")
 	}
 	if dir == "" {
 		return nil
+	}
+	s.feedMu.Lock()
+	alreadyInit := s.feedStore != nil
+	s.feedMu.Unlock()
+	if alreadyInit {
+		return fmt.Errorf("partition feed cache must be configured before initializing partition token registry")
 	}
 	if maxBytes <= 0 {
 		maxBytes = 128 << 20 // 128 MiB default cap
@@ -660,39 +821,15 @@ func (s *Store) ConfigurePartitionFeedCache(dir string, maxBytes int64) error {
 		return fmt.Errorf("configure partition disk cache: %w", err)
 	}
 	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+	if s.feedStore != nil {
+		return fmt.Errorf("partition feed cache must be configured before initializing partition token registry")
+	}
 	s.feedCache = cache
-	s.feedMu.Unlock()
 	return nil
 }
 
-// NewPartitionTokenRegistry creates a PartitionTokenRegistry initialized with
-// initial provider tokens.
-func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*PartitionTokenRegistry, error) {
-	if s == nil {
-		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
-	}
-	s.feedMu.Lock()
-	if s.feedStore == nil {
-		s.feedStore = partition.NewFeedStore(partition.FeedConfig{Cache: s.feedCache})
-	}
-	if s.feedScopes == nil {
-		s.feedScopes = make(map[string]partition.Scope)
-	}
-	fs := s.feedStore
-	s.startPartitionFeedWatcherLocked(fs)
-	s.feedMu.Unlock()
-
-	reg := &PartitionTokenRegistry{store: s, fs: fs}
-	if _, err := reg.Update(initial); err != nil {
-		return nil, err
-	}
-	return reg, nil
-}
-
-// Update atomically replaces the active provider token mapping, returning the
-// IDs of any newly added providers. Existing entries remain active if Update
-// returns an error.
-func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, error) {
+func (s *Store) buildPartitionEntries(providers map[string]string) ([]partitionEntry, error) {
 	if len(providers) == 0 {
 		return nil, fmt.Errorf("at least one provider is required for partition handler")
 	}
@@ -712,7 +849,7 @@ func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, 
 			return nil, fmt.Errorf("partition read tokens must be distinct (%q and %q share a token)", prev, providerID)
 		}
 		seenTokens[token] = providerID
-		scope, source, err := r.store.buildPartitionSource(providerID)
+		scope, source, err := s.buildPartitionSource(providerID)
 		if err != nil {
 			return nil, err
 		}
@@ -724,6 +861,54 @@ func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, 
 			source:       source,
 		})
 	}
+	return next, nil
+}
+
+// NewPartitionTokenRegistry creates a PartitionTokenRegistry initialized with
+// initial provider tokens.
+func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*PartitionTokenRegistry, error) {
+	if s == nil {
+		return nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
+	}
+	// Validate initial entries before initializing FeedStore or starting WatchTables
+	// so failed calls never mutate store state or block ConfigurePartitionFeedCache.
+	next, err := s.buildPartitionEntries(initial)
+	if err != nil {
+		return nil, err
+	}
+	s.feedMu.Lock()
+	if s.feedStore == nil {
+		s.feedStore = partition.NewFeedStore(partition.FeedConfig{Cache: s.feedCache})
+	}
+	if s.feedScopes == nil {
+		s.feedScopes = make(map[string]partition.Scope)
+	}
+	for _, e := range next {
+		s.feedScopes[e.providerID] = e.scope
+	}
+	fs := s.feedStore
+	s.startPartitionFeedWatcherLocked(fs)
+	s.feedMu.Unlock()
+
+	reg := &PartitionTokenRegistry{store: s, fs: fs}
+	reg.entries.Store(&next)
+	return reg, nil
+}
+
+// Update atomically replaces the active provider token mapping, returning the
+// IDs of any newly added providers. Existing entries remain active if Update
+// returns an error.
+func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, error) {
+	if r == nil || r.store == nil {
+		return nil, fmt.Errorf("partition token registry is not initialized")
+	}
+	next, err := r.store.buildPartitionEntries(providers)
+	if err != nil {
+		return nil, err
+	}
+
+	r.updateMu.Lock()
+	defer r.updateMu.Unlock()
 
 	prevPtr := r.entries.Load()
 	prevSet := make(map[string]struct{})
@@ -758,6 +943,9 @@ func (r *PartitionTokenRegistry) Update(providers map[string]string) ([]string, 
 
 // Providers returns the currently registered provider IDs.
 func (r *PartitionTokenRegistry) Providers() []string {
+	if r == nil {
+		return nil
+	}
 	ptr := r.entries.Load()
 	if ptr == nil {
 		return nil
@@ -771,6 +959,9 @@ func (r *PartitionTokenRegistry) Providers() []string {
 
 // Has reports whether providerID is currently registered.
 func (r *PartitionTokenRegistry) Has(providerID string) bool {
+	if r == nil {
+		return false
+	}
 	ptr := r.entries.Load()
 	if ptr == nil {
 		return false
@@ -785,6 +976,11 @@ func (r *PartitionTokenRegistry) Has(providerID string) bool {
 
 // Handler returns the HTTP FeedHandler backed by this live registry.
 func (r *PartitionTokenRegistry) Handler() http.Handler {
+	if r == nil || r.fs == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "partition token registry is not initialized", http.StatusServiceUnavailable)
+		})
+	}
 	resolver := func(req *http.Request) (partition.ResolvedSource, error) {
 		authVals := req.Header.Values("Authorization")
 		if len(authVals) != 1 {
