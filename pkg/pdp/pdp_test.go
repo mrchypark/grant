@@ -775,3 +775,30 @@ func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
 		t.Fatalf("expected empty RecordScope, got dec=%+v err=%v", decEmpty, err)
 	}
 }
+
+func TestAuthorizationResourceUnmarshalBothKeyFormats(t *testing.T) {
+	// Wire JSON format (provider, type, id).
+	var wire pdp.ApplicationCheck
+	if err := json.Unmarshal([]byte(`{"action":"docs.read","resource":{"provider":"docs","type":"file","id":"f1"}}`), &wire); err != nil {
+		t.Fatalf("wire unmarshal: %v", err)
+	}
+	if wire.Resource.ProviderID != "docs" || wire.Resource.ResourceType != "file" || wire.Resource.ID != "f1" {
+		t.Fatalf("unexpected wire resource: %+v", wire.Resource)
+	}
+	// Canonical Go JSON format (providerId, resourceType, id).
+	var canon pdp.ApplicationCheck
+	if err := json.Unmarshal([]byte(`{"action":"docs.read","resource":{"providerId":"docs","resourceType":"file","id":"f1"}}`), &canon); err != nil {
+		t.Fatalf("canonical unmarshal: %v", err)
+	}
+	if canon.Resource != wire.Resource {
+		t.Fatalf("canonical mismatch: %+v != %+v", canon.Resource, wire.Resource)
+	}
+	// Conflicting aliases must fail.
+	var bad pdp.AuthorizationResource
+	if err := json.Unmarshal([]byte(`{"provider":"a","providerId":"b","type":"file","id":"f1"}`), &bad); err == nil {
+		t.Fatal("expected error for conflicting provider/providerId")
+	}
+	if err := json.Unmarshal([]byte(`{"provider":"a","type":"file","resourceType":"doc","id":"f1"}`), &bad); err == nil {
+		t.Fatal("expected error for conflicting type/resourceType")
+	}
+}

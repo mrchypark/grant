@@ -1,5 +1,11 @@
 package grant
 
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
 type CreateApplicationInput struct {
 	ID              string             `json:"id"`
 	Slug            string             `json:"slug"`
@@ -71,6 +77,47 @@ type AuthorizationResource struct {
 	ProviderID   string `json:"providerId"`
 	ResourceType string `json:"resourceType"`
 	ID           string `json:"id"`
+}
+
+// UnmarshalJSON accepts both canonical Go JSON keys ("providerId", "resourceType", "id")
+// and Grant HTTP/gRPC wire JSON keys ("provider", "type", "id"), rejecting unknown
+// fields or conflicting alias values.
+func (r *AuthorizationResource) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ProviderID   *string `json:"providerId"`
+		Provider     *string `json:"provider"`
+		ResourceType *string `json:"resourceType"`
+		Type         *string `json:"type"`
+		ID           string  `json:"id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	if raw.ProviderID != nil && raw.Provider != nil && *raw.ProviderID != *raw.Provider {
+		return fmt.Errorf("conflicting providerId and provider values")
+	}
+	if raw.ResourceType != nil && raw.Type != nil && *raw.ResourceType != *raw.Type {
+		return fmt.Errorf("conflicting resourceType and type values")
+	}
+	var providerID, resourceType string
+	if raw.ProviderID != nil {
+		providerID = *raw.ProviderID
+	} else if raw.Provider != nil {
+		providerID = *raw.Provider
+	}
+	if raw.ResourceType != nil {
+		resourceType = *raw.ResourceType
+	} else if raw.Type != nil {
+		resourceType = *raw.Type
+	}
+	*r = AuthorizationResource{
+		ProviderID:   providerID,
+		ResourceType: resourceType,
+		ID:           raw.ID,
+	}
+	return nil
 }
 
 type AuthorizationCheck struct {

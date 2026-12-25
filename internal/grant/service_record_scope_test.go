@@ -98,6 +98,41 @@ func TestRecordScopePolicyIsBoundedAndExplicit(t *testing.T) {
 	if e := validateTestCapability(c); e == nil {
 		t.Fatal("repeated filter")
 	}
+
+	// Cross-validation for responseEnvelope + pagination + duplicate fields + containerScope tenantField.
+	c.Query.Parameters[0].Repeated = false
+	c.Query.Parameters = append(c.Query.Parameters,
+		HttpQueryParameter{Name: "page", Format: "uint"},
+		HttpQueryParameter{Name: "perPage", Format: "uint"},
+	)
+	c.RecordScope.AllowedFields = []string{"id", "organization"}
+	c.RecordScope.Pagination = &HttpPaginationPolicy{PageParameter: "page", PageSizeParameter: "perPage"}
+	c.RecordScope.ResponseEnvelope = &HttpRecordScopeEnvelope{RecordsPointer: "/items", TotalItemsField: "totalItems", TotalPagesField: "totalPages", PageField: "page", PerPageField: "perPage"}
+	c.RecordScope.ContainerScope = &HttpRecordScopeContainer{ResourceType: "collection", ResourceID: "plants", ActionID: action, TenantField: "organization"}
+	if e := validateTestCapability(c); e != nil {
+		t.Fatalf("valid responseEnvelope + containerScope should pass: %v", e)
+	}
+	// Missing pagination pageSizeParameter must fail.
+	c.RecordScope.Pagination = &HttpPaginationPolicy{PageParameter: "page"}
+	if e := validateTestCapability(c); e == nil {
+		t.Fatal("responseEnvelope without pageSizeParameter should fail")
+	}
+	// Duplicate envelope field name must fail.
+	c.RecordScope.Pagination = &HttpPaginationPolicy{PageParameter: "page", PageSizeParameter: "perPage"}
+	c.RecordScope.ResponseEnvelope.TotalItemsField = "items"
+	if e := validateTestCapability(c); e == nil {
+		t.Fatal("duplicate responseEnvelope field matching recordsPointer should fail")
+	}
+	c.RecordScope.ResponseEnvelope.TotalItemsField = "page"
+	if e := validateTestCapability(c); e == nil {
+		t.Fatal("duplicate responseEnvelope field should fail")
+	}
+	// tenantField not in allowedFields must fail.
+	c.RecordScope.ResponseEnvelope.TotalItemsField = "totalItems"
+	c.RecordScope.ContainerScope.TenantField = "tenant"
+	if e := validateTestCapability(c); e == nil {
+		t.Fatal("containerScope tenantField outside allowedFields should fail")
+	}
 }
 
 func TestVoterSnapshotRetriesRatherThanCombiningViews(t *testing.T) {

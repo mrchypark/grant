@@ -268,25 +268,40 @@ func validateCapability(c HttpCapability) error {
 			if !strings.HasPrefix(env.RecordsPointer, "/") || !fieldIdentifier(strings.TrimPrefix(env.RecordsPointer, "/")) {
 				return fmt.Errorf("invalid recordScope responseEnvelope recordsPointer")
 			}
-			if c.ResponseAuthorization != nil && c.ResponseAuthorization.RecordsPointer != env.RecordsPointer {
+			if p.Pagination == nil || p.Pagination.PageParameter == "" || p.Pagination.PageSizeParameter == "" {
+				return fmt.Errorf("recordScope responseEnvelope requires pagination pageParameter and pageSizeParameter")
+			}
+			if c.ResponseAuthorization != nil && c.ResponseAuthorization.RecordsPointer != "" && c.ResponseAuthorization.RecordsPointer != env.RecordsPointer {
 				return fmt.Errorf("recordScope responseEnvelope recordsPointer must match responseAuthorization recordsPointer")
 			}
+			seenEnv := map[string]bool{strings.TrimPrefix(env.RecordsPointer, "/"): true}
 			for _, f := range []string{env.TotalItemsField, env.TotalPagesField, env.PageField, env.PerPageField} {
-				if f != "" && !fieldIdentifier(f) {
-					return fmt.Errorf("invalid recordScope responseEnvelope field")
+				if f == "" {
+					continue
 				}
+				if !fieldIdentifier(f) || seenEnv[f] {
+					return fmt.Errorf("invalid or duplicate recordScope responseEnvelope field")
+				}
+				seenEnv[f] = true
 			}
 		}
 		previous, rowKeyFound := "", false
+		tenantFieldFound := p.ContainerScope == nil || p.ContainerScope.TenantField == ""
 		for _, field := range p.AllowedFields {
 			if !fieldIdentifier(field) || field <= previous {
 				return fmt.Errorf("invalid recordScope allowedFields")
 			}
 			rowKeyFound = rowKeyFound || field == p.RowKey
+			if !tenantFieldFound && field == p.ContainerScope.TenantField {
+				tenantFieldFound = true
+			}
 			previous = field
 		}
 		if !rowKeyFound {
 			return fmt.Errorf("recordScope rowKey must be allowed")
+		}
+		if !tenantFieldFound {
+			return fmt.Errorf("recordScope containerScope tenantField must be allowed")
 		}
 		filterFound, sortFound := false, p.SortParameter == ""
 		if p.SortParameter != "" && (!fieldIdentifier(p.SortParameter) || p.SortParameter == p.FilterParameter) {

@@ -227,6 +227,7 @@ Exposure처럼 외부 리스트 API를 프록시하면서 개별 레코드 권�
 - `pdp.ResolveRecordScope(ctx, bearer, orgID, providerID, capabilityID, capabilityVersion)` → `*pdp.ScopeSnapshot` (불변 스냅샷: `Slot()`, `ContainerAllowed()`, `Len()`, `Contains(id)` O(1) 0-copy 조회, `SortedIDs()` 방어적 복사본)
 - `pdp.VerifyResponseReferences(ctx, bearer, orgID, input)` → `([]bool, bool, error)` (참조별 허용 마스크와 전체 허용 여부를 동일 `AppliedSlot`에서 반환)
 - 사이드카(`grant-partition-learner`) 모드에서도 `DecideHttpCapability`가 `RecordScope`(`containerAllowed` / `ids` / `overflow`)와 `ResponseAuthorization`을 로컬 프로젝션으로 직접 처리합니다.
+- `pdp.AuthorizationResource`는 JSON 언마샬링 시 Go 정식 키(`providerId`, `resourceType`, `id`)와 HTTP/gRPC 와이어 키(`provider`, `type`, `id`)를 모두 수용합니다(서로 충돌하는 별칭이 동시에 오면 에러 반환).
 
 상세 아키텍처는 [docs/designs/high-speed-list-record-scope.md](./designs/high-speed-list-record-scope.md)를 참고하세요.
 
