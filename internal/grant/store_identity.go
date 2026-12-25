@@ -102,15 +102,12 @@ type GoauthyIdentityLinkInput struct {
 
 func (s *Store) EnrollActiveMember(ctx context.Context, org, user string) (OrganizationMembership, error) {
 	now := nowString()
-	q := Statement{SQL: "INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) SELECT ?,?,?,'member','active',?,? FROM users u JOIN organizations o ON o.id=? WHERE u.id=? AND u.active=1 AND o.inactivated_at IS NULL ON CONFLICT(organization_id,user_id) DO UPDATE SET status='active',updated_at=excluded.updated_at WHERE organization_memberships.membership_role='member'", Args: []any{requestID(), org, user, now, now, org, user}, ExpectedRowsAffected: requireOne()}
-	if e := s.Transaction(ctx, []Statement{q}); e != nil {
-		return OrganizationMembership{}, e
-	}
-	r, e := s.Query(ctx, ReadStrong, "SELECT * FROM organization_memberships WHERE organization_id=? AND user_id=?", org, user)
+	q := Statement{SQL: "INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) SELECT ?,?,?,'member','active',?,? FROM users u JOIN organizations o ON o.id=? WHERE u.id=? AND u.active=1 AND o.inactivated_at IS NULL ON CONFLICT(organization_id,user_id) DO UPDATE SET status='active',updated_at=excluded.updated_at WHERE organization_memberships.membership_role='member' RETURNING *", Args: []any{requestID(), org, user, now, now, org, user}, ExpectedRowsAffected: requireOne()}
+	row, e := s.ExecuteReturningRow(ctx, q, "SELECT * FROM organization_memberships WHERE organization_id=? AND user_id=?", org, user)
 	if e != nil {
 		return OrganizationMembership{}, e
 	}
-	return decodeRow[OrganizationMembership](r[0])
+	return decodeRow[OrganizationMembership](row)
 }
 
 func (s *Store) BootstrapOwnerAtomic(ctx context.Context, c OwnerBootstrapCommand) (OwnerBootstrapResult, error) {

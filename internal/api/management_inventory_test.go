@@ -17,6 +17,7 @@ func TestManagementCatalogCoversRegisteredRoutes(t *testing.T) {
 		"POST /api/v1/admin/bootstrap/owner":                                              true,
 		"POST /api/v1/admin/identity-links/goauthy":                                       true,
 		"GET /ops/providers/{providerId}/enforcers/{pepClientId}": true,
+		"GET /ops/storage-status":                                 true,
 		"PUT /ops/providers/{providerId}/enforcers/{pepClientId}": true,
 		"PUT /ops/orgless-bindings/{bindingId}":                   true,
 		"POST /api/v1/authz/check":                                true,

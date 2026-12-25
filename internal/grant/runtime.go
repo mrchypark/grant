@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/mrchypark/rhiza"
 	"github.com/mrchypark/rhiza/pkg/managedruntime"
+	"github.com/mrchypark/rhiza/pkg/network"
 	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ type Store struct {
 	dirtyInitOnce sync.Once
 	feedMu          sync.Mutex
 	feedStore       *partition.FeedStore
+	feedCache       *partition.DiskCache
 	feedScopes      map[string]partition.Scope
 	feedWatchStop   chan struct{}
 	feedWatchCancel func()
@@ -202,26 +204,39 @@ func (s *Store) waitForReady(ctx context.Context, requireVoter bool) error {
 	if s.db == nil {
 		return fmt.Errorf("local Rhiza voter required")
 	}
+	tipCh, cancelTip, tipErr := s.db.WatchTip()
+	if tipErr == nil && cancelTip != nil {
+		defer cancelTip()
+	}
 	for {
-		_, e := s.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
-		if e == nil && !requireVoter {
-			break
-		}
-		if e == nil {
-			status, statusErr := s.db.MembershipStatus()
-			if statusErr == nil && status.Voting {
+		if s.db.Ready() {
+			_, e := s.db.Query(ctx, rhiza.QueryRequest{SQL: "SELECT 1", Consistency: rhiza.ConsistencyLinearizable})
+			if e == nil && !requireVoter {
 				break
 			}
-			if statusErr != nil && !errors.Is(statusErr, rhiza.ErrNotReady) {
-				return fmt.Errorf("read Rhiza membership status: %w", statusErr)
+			if e == nil {
+				status, statusErr := s.db.MembershipStatus()
+				if statusErr == nil && status.Voting {
+					break
+				}
+				if statusErr != nil && !errors.Is(statusErr, rhiza.ErrNotReady) {
+					return fmt.Errorf("read Rhiza membership status: %w", statusErr)
+				}
+			} else if !errors.Is(e, rhiza.ErrNotReady) && !errors.Is(e, rhiza.ErrQuorumUnavailable) {
+				return fmt.Errorf("startup strong read: %w", e)
 			}
-		} else if !errors.Is(e, rhiza.ErrNotReady) && !errors.Is(e, rhiza.ErrQuorumUnavailable) {
-			return fmt.Errorf("startup strong read: %w", e)
 		}
+		timer := time.NewTimer(250 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return fmt.Errorf("wait for Rhiza quorum readiness: %w", ctx.Err())
-		case <-time.After(250 * time.Millisecond):
+		case _, ok := <-tipCh:
+			timer.Stop()
+			if !ok {
+				tipCh = nil
+			}
+		case <-timer.C:
 		}
 	}
 	if err := s.Migrate(ctx); err != nil {
@@ -382,6 +397,12 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 	var r rhiza.ExecuteResponse
 	request := rhiza.ExecuteRequest{RequestID: id, Statements: copied}
 	err := retryNativeOutcome(ctx, func(attempt context.Context) error { var e error; r, e = s.dbExecute(attempt, request); return e })
+	if errors.Is(err, rhiza.ErrCommitUnknown) && s.db != nil {
+		if resolved, rerr := s.db.ResolveExecute(ctx, request); rerr == nil && resolved.State == network.ResolveExecuteRetained && resolved.Receipt != nil {
+			r = rhiza.ExecuteResponse{MutationReceipt: *resolved.Receipt, Statements: resolved.Statements}
+			err = nil
+		}
+	}
 	if err != nil {
 		return r, err
 	}
@@ -403,12 +424,102 @@ func (s *Store) Transaction(ctx context.Context, stmts []Statement) error {
 	_, e := s.Execute(ctx, requestID(), stmts...)
 	return e
 }
+
+// ExecuteReturningRow executes a single SQLite RETURNING statement in one
+// consensus round via Rhiza ExecuteReturningOne when running on an embedded
+// voter, falling back to Transaction + strong Query on managed runtimes.
+func (s *Store) ExecuteReturningRow(ctx context.Context, returningStmt Statement, fallbackSQL string, fallbackArgs ...any) (map[string]any, error) {
+	if pinnedReadScope(ctx) != nil {
+		return nil, serviceError(503, "unavailable: read-only decision cannot mutate authority")
+	}
+	if s.cfg.Database.LocalNodeRole == "learner" {
+		return nil, fmt.Errorf("mutation requires voter")
+	}
+	if s.db != nil {
+		req := rhiza.ExecuteRequest{RequestID: requestID(), SQL: returningStmt.SQL, Args: sqlArgs(returningStmt.Args)}
+		var r rhiza.ExecuteResponse
+		err := retryNativeOutcome(ctx, func(attempt context.Context) error {
+			var e error
+			r, e = s.db.ExecuteReturningOne(attempt, req)
+			return e
+		})
+		if errors.Is(err, rhiza.ErrCommitUnknown) {
+			if resolved, rerr := s.db.ResolveExecute(ctx, req); rerr == nil && resolved.State == network.ResolveExecuteRetained && resolved.Receipt != nil {
+				r = rhiza.ExecuteResponse{MutationReceipt: *resolved.Receipt, Statements: resolved.Statements}
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if r.Status != rhiza.MutationCommitted {
+			return nil, fmt.Errorf("transaction rejected: %+v", r.MutationReceipt)
+		}
+		if len(r.Statements) == 1 && len(r.Statements[0].Rows) == 1 {
+			st := r.Statements[0]
+			row := make(map[string]any, len(st.Columns))
+			for i, col := range st.Columns {
+				row[col] = st.Rows[0][i]
+			}
+			return row, nil
+		}
+	}
+	// Managed runtime fallback (or empty statement result): strip RETURNING if needed via Execute + strong read.
+	if err := s.Transaction(ctx, []Statement{returningStmt}); err != nil {
+		return nil, err
+	}
+	rows, err := s.Query(ctx, ReadStrong, fallbackSQL, fallbackArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("expected 1 row after mutation, got %d", len(rows))
+	}
+	return rows[0], nil
+}
+
+// StorageStatus captures live Rhiza storage, replication, and retention
+// telemetry from the underlying voter or read-replica.
+type StorageStatus struct {
+	RuntimeMode       string                         `json:"runtimeMode"`
+	Ready             bool                           `json:"ready"`
+	ObjectStore       *rhiza.ObjectStoreStats        `json:"objectStore,omitempty"`
+	RetentionBarriers *rhiza.SQLRetentionBarrierStatus `json:"retentionBarriers,omitempty"`
+	Replica           *rhiza.ReplicaStatus           `json:"replica,omitempty"`
+}
+
+// StorageStatus returns live Rhiza runtime telemetry without executing SQL.
+func (s *Store) StorageStatus() StorageStatus {
+	mode := s.cfg.Database.RuntimeMode
+	if mode == "" {
+		mode = "embedded"
+	}
+	out := StorageStatus{RuntimeMode: mode}
+	if s.replica != nil {
+		out.Ready = s.replica.Ready()
+		st := s.replica.Status()
+		out.Replica = &st
+		obj := s.replica.ObjectStoreStats()
+		out.ObjectStore = &obj
+		return out
+	}
+	if s.db != nil {
+		out.Ready = s.db.Ready()
+		if stats, ok := s.db.ObjectStoreStats(); ok {
+			out.ObjectStore = &stats
+		}
+		barriers := s.db.SQLRetentionBarriers()
+		out.RetentionBarriers = &barriers
+		return out
+	}
+	if s.managed != nil {
+		out.Ready = s.managed.Host().Ready(context.Background()) == nil
+	}
+	return out
+}
+
 func (s *Store) Health(ctx context.Context) HealthStatus {
-	// Each check has its own deadline so a healthy local fallback is observable
-	// even when the quorum is unavailable. Kubernetes readiness allows 3 seconds.
-	localCtx, cancelLocal := context.WithTimeout(ctx, time.Second)
-	re := s.verifySchemaAt(localCtx, ReadLocal)
-	cancelLocal()
+	// Fast-path lock-free readiness check before probing SQL schema.
 	mode := s.cfg.Database.RuntimeMode
 	if mode == "" {
 		mode = "embedded"
@@ -417,6 +528,14 @@ func (s *Store) Health(ctx context.Context) HealthStatus {
 	if cons == "" {
 		cons = ReadLocal
 	}
+	if s.replica != nil && !s.replica.Ready() {
+		return HealthStatus{Status: "down", ReadReady: false, WriteReady: false, RuntimeMode: mode, DefaultReadConsistency: cons}
+	}
+	// Each check has its own deadline so a healthy local fallback is observable
+	// even when the quorum is unavailable. Kubernetes readiness allows 3 seconds.
+	localCtx, cancelLocal := context.WithTimeout(ctx, time.Second)
+	re := s.verifySchemaAt(localCtx, ReadLocal)
+	cancelLocal()
 	if mode == "replica" {
 		status := "ok"
 		if re != nil {

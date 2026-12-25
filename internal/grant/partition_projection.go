@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/mrchypark/rhiza"
 )
 
 type partitionDirtyTracker struct {
@@ -339,17 +341,22 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 			Args: []any{providerID},
 		},
 	}
-	if err := s.Transaction(ctx, stmts); err != nil {
+	res, err := s.Execute(rhiza.WithAsyncWrite(ctx), requestID(), stmts...)
+	if err != nil {
 		return 0, fmt.Errorf("commit provider authz projection: %w", err)
 	}
-	raw, err := s.QueryRaw(ctx, ReadStrong, "SELECT COUNT(*) AS cnt FROM provider_authz_projection WHERE partition_id=?", providerID)
+	raw, err := s.QueryRaw(ctx, ReadLocal, "SELECT COUNT(*) AS cnt FROM provider_authz_projection WHERE partition_id=?", providerID)
 	if err != nil {
 		return 0, fmt.Errorf("count committed provider authz projection: %w", err)
 	}
 	if len(raw.Rows) == 0 || len(raw.Rows[0]) == 0 {
 		return 0, fmt.Errorf("count committed provider authz projection returned no rows")
 	}
-	s.notifyFeedHint(providerID, raw.AppliedSlot)
+	slot := res.Slot
+	if raw.AppliedSlot > slot {
+		slot = raw.AppliedSlot
+	}
+	s.notifyFeedHint(providerID, slot)
 	count, _ := raw.Rows[0][0].(int64)
 	return int(count), nil
 }

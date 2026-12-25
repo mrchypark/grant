@@ -613,6 +613,58 @@ type PartitionTokenRegistry struct {
 	entries atomic.Pointer[[]partitionEntry]
 }
 
+// OpenGuardedPartitionLearner creates a single-provider partition learner
+// pinned to a Kubernetes Service and RhizaCluster via Rhiza's GuardedLearner.
+func OpenGuardedPartitionLearner(binding partition.Binding, guard partition.GuardConfig, dataDir string) (*PartitionLearner, error) {
+	if binding.Partition == "" {
+		return nil, fmt.Errorf("binding partition (provider ID) is required for guarded partition learner")
+	}
+	if binding.Table == "" {
+		binding.Table = AuthzProjectionTable
+	}
+	learner, err := partition.NewGuardedLearnerFromBinding(binding, guard)
+	if err != nil {
+		return nil, fmt.Errorf("open guarded partition learner: %w", err)
+	}
+	if err := learner.SetIndexes(
+		partition.IndexSpec{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
+		partition.IndexSpec{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
+	); err != nil {
+		_ = learner.Close()
+		return nil, fmt.Errorf("configure guarded partition learner indexes: %w", err)
+	}
+	p := &PartitionLearner{providerID: binding.Partition, learner: learner}
+	if dataDir != "" {
+		if err := p.learner.SetDataDir(dataDir); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("configure guarded partition learner data dir: %w", err)
+		}
+	}
+	return p, nil
+}
+
+// ConfigurePartitionFeedCache enables Rhiza's DiskCache on this voter's
+// partition FeedStore to bound in-memory snapshot caching.
+func (s *Store) ConfigurePartitionFeedCache(dir string, maxBytes int64) error {
+	if s == nil {
+		return fmt.Errorf("local Rhiza voter runtime required for partition feed cache")
+	}
+	if dir == "" {
+		return nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = 128 << 20 // 128 MiB default cap
+	}
+	cache, err := partition.NewDiskCache(dir, maxBytes)
+	if err != nil {
+		return fmt.Errorf("configure partition disk cache: %w", err)
+	}
+	s.feedMu.Lock()
+	s.feedCache = cache
+	s.feedMu.Unlock()
+	return nil
+}
+
 // NewPartitionTokenRegistry creates a PartitionTokenRegistry initialized with
 // initial provider tokens.
 func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*PartitionTokenRegistry, error) {
@@ -621,7 +673,7 @@ func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*Partition
 	}
 	s.feedMu.Lock()
 	if s.feedStore == nil {
-		s.feedStore = partition.NewFeedStore(partition.FeedConfig{})
+		s.feedStore = partition.NewFeedStore(partition.FeedConfig{Cache: s.feedCache})
 	}
 	if s.feedScopes == nil {
 		s.feedScopes = make(map[string]partition.Scope)

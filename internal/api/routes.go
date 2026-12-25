@@ -188,6 +188,7 @@ func (s *Server) routes() {
 		v, e := s.service.BootstrapOwner(r.Context(), token, org)
 		return map[string]string{"userId": v.UserID, "organizationId": v.OrganizationID}, e
 	})
+	s.route("GET", "/ops/storage-status", "master", false, 200, func(r *request) (any, error) { return s.service.StorageStatus(), nil })
 	s.authorizationRoutes()
 	s.capabilityRoutes()
 	s.grpcCapabilityRoutes()

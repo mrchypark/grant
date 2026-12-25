@@ -295,3 +295,47 @@ func TestPartitionFeedWatchTablesWakesFollowerVoter(t *testing.T) {
 	revokeLatency := waitFor(false, "revoke")
 	t.Logf("cross-voter WatchTables revoke wakeup latency: %s", revokeLatency)
 }
+
+func TestStorageStatusAndPartitionDiskCache(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenStore(ctx, Config{Database: DatabaseConfig{DataDir: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.EnsureBootstrapData(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	status := st.StorageStatus()
+	if !status.Ready || status.RuntimeMode != "embedded" || status.RetentionBarriers == nil {
+		t.Fatalf("unexpected StorageStatus: %+v", status)
+	}
+
+	if err := st.ConfigurePartitionFeedCache(t.TempDir(), 16<<20); err != nil {
+		t.Fatalf("ConfigurePartitionFeedCache: %v", err)
+	}
+	const token = "disk-cache-partition-token-0123456789"
+	h, err := st.MultiPartitionHandler(map[string]string{"cached-provider": token})
+	if err != nil {
+		t.Fatalf("MultiPartitionHandler with DiskCache: %v", err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	learner, err := OpenPartitionLearner(PartitionLearnerConfig{
+		Endpoint:   srv.URL + "/partition",
+		Token:      token,
+		ProviderID: "cached-provider",
+	})
+	if err != nil {
+		t.Fatalf("OpenPartitionLearner: %v", err)
+	}
+	t.Cleanup(func() { _ = learner.Close() })
+	if err := learner.Sync(ctx); err != nil {
+		t.Fatalf("Sync through DiskCache: %v", err)
+	}
+	if !learner.Status().Ready {
+		t.Fatalf("learner not ready after DiskCache sync: %+v", learner.Status())
+	}
+}

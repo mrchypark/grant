@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,6 +128,19 @@ func mountVoterPartitionRoutes(ctx context.Context, base http.Handler, store *gr
 	}
 	if len(providers) == 0 {
 		return base, nil
+	}
+	if cacheDir := strings.TrimSpace(os.Getenv("GRANT_PARTITION_CACHE_DIR")); cacheDir != "" {
+		var maxBytes int64
+		if raw := strings.TrimSpace(os.Getenv("GRANT_PARTITION_CACHE_MAX_BYTES")); raw != "" {
+			parsed, parseErr := strconv.ParseInt(raw, 10, 64)
+			if parseErr != nil || parsed <= 0 {
+				return nil, fmt.Errorf("invalid GRANT_PARTITION_CACHE_MAX_BYTES")
+			}
+			maxBytes = parsed
+		}
+		if err := store.ConfigurePartitionFeedCache(cacheDir, maxBytes); err != nil {
+			return nil, err
+		}
 	}
 	reg, err := store.NewPartitionTokenRegistry(providers)
 	if err != nil {

@@ -66,8 +66,9 @@ type Service struct {
 func NewService(cfg Config, store *Store) *Service {
 	return &Service{cfg: cfg, store: store, jwks: &jwksCache{}, client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
 }
-func (s *Service) Config() Config           { return s.cfg }
-func (s *Service) AuthProviderMode() string { return "jwks" }
+func (s *Service) Config() Config               { return s.cfg }
+func (s *Service) AuthProviderMode() string     { return "jwks" }
+func (s *Service) StorageStatus() StorageStatus { return s.store.StorageStatus() }
 
 func (s *Service) CheckAuthorization(ctx context.Context, subject AuthorizationSubject, action string, resource AuthorizationResource, consistency ReadConsistency) (AuthorizationDecision, error) {
 	decisions, err := s.CheckAuthorizations(ctx, []AuthorizationCheck{{Subject: subject, Action: action, Resource: resource}}, consistency)

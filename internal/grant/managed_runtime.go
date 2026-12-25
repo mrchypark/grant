@@ -77,6 +77,10 @@ func (s *Store) WaitForManagedReady(ctx context.Context) error {
 	if s.managed == nil {
 		return nil
 	}
+	tipCh, cancelTip, tipErr := s.managed.Host().WatchTip()
+	if tipErr == nil && cancelTip != nil {
+		defer cancelTip()
+	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -86,6 +90,10 @@ func (s *Store) WaitForManagedReady(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case _, ok := <-tipCh:
+			if !ok {
+				tipCh = nil
+			}
 		case <-ticker.C:
 		}
 	}

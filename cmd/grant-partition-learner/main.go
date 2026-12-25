@@ -23,6 +23,7 @@ import (
 
 	"github.com/mrchypark/grant/internal/grant"
 	"github.com/mrchypark/grant/internal/pdpserver"
+	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
 func main() {
@@ -209,35 +210,69 @@ func run(ctx context.Context) error {
 	if bindAddr == "" {
 		bindAddr = "0.0.0.0:8080"
 	}
-	providerID := strings.TrimSpace(os.Getenv("GRANT_PARTITION_PROVIDER"))
-	if providerID == "" {
-		return fmt.Errorf("GRANT_PARTITION_PROVIDER is required")
-	}
-	if providerID == "grant-management" {
-		return fmt.Errorf("partition learner does not support grant-management platform provider")
-	}
-	endpoint := strings.TrimSpace(os.Getenv("GRANT_PARTITION_ENDPOINT"))
-	eu, err := url.Parse(endpoint)
-	if err != nil || eu.Host == "" || eu.User != nil || eu.RawQuery != "" || eu.Fragment != "" || (eu.Scheme != "http" && eu.Scheme != "https") {
-		return fmt.Errorf("invalid GRANT_PARTITION_ENDPOINT")
-	}
-	allowInsecureHTTP := strings.TrimSpace(os.Getenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP")) == "true"
-	if eu.Scheme == "http" {
-		host := eu.Hostname()
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			if !allowInsecureHTTP {
-				return fmt.Errorf("GRANT_PARTITION_ENDPOINT must use https for non-loopback hosts (set GRANT_PARTITION_ALLOW_INSECURE_HTTP=true to allow plain http)")
-			}
-			slog.Warn("using plain HTTP for non-loopback GRANT_PARTITION_ENDPOINT", "endpoint", endpoint)
-		}
-	}
-	token := os.Getenv("GRANT_PARTITION_TOKEN")
+	guarded := strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARDED")) == "true"
+	var (
+		providerID string
+		endpoint   string
+		token      string
+		binding    partition.Binding
+		guardCfg   partition.GuardConfig
+	)
 	appAuthKey := os.Getenv("GRANT_APP_AUTH_KEY")
-	if len(token) < 32 {
-		return fmt.Errorf("GRANT_PARTITION_TOKEN must be at least 32 bytes")
-	}
-	if appAuthKey != "" && secureKeyEqual(token, appAuthKey) {
-		return fmt.Errorf("GRANT_PARTITION_TOKEN must differ from GRANT_APP_AUTH_KEY")
+	if guarded {
+		var bErr error
+		binding, bErr = partition.BindingFromEnv(os.Getenv)
+		if bErr != nil {
+			return fmt.Errorf("load guarded partition binding: %w", bErr)
+		}
+		providerID = binding.Partition
+		if providerID == "grant-management" {
+			return fmt.Errorf("partition learner does not support grant-management platform provider")
+		}
+		k8s, ns, kErr := partition.NewInClusterServiceClient(strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARD_NAMESPACE")))
+		if kErr != nil {
+			return fmt.Errorf("create in-cluster Kubernetes service client for guarded partition learner: %w", kErr)
+		}
+		guardCfg = partition.GuardConfig{
+			Kubernetes:            k8s,
+			Namespace:             ns,
+			Endpoint:              strings.TrimSpace(os.Getenv("GRANT_PARTITION_ENDPOINT")),
+			Token:                 os.Getenv("GRANT_PARTITION_TOKEN"),
+			ServiceUID:            strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARD_SERVICE_UID")),
+			SourceUID:             strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARD_SOURCE_UID")),
+			Durability:            strings.TrimSpace(os.Getenv("GRANT_PARTITION_GUARD_DURABILITY")),
+			AllowAsyncLossConsent: binding.AllowAsyncLossConsent,
+		}
+	} else {
+		providerID = strings.TrimSpace(os.Getenv("GRANT_PARTITION_PROVIDER"))
+		if providerID == "" {
+			return fmt.Errorf("GRANT_PARTITION_PROVIDER is required")
+		}
+		if providerID == "grant-management" {
+			return fmt.Errorf("partition learner does not support grant-management platform provider")
+		}
+		endpoint = strings.TrimSpace(os.Getenv("GRANT_PARTITION_ENDPOINT"))
+		eu, err := url.Parse(endpoint)
+		if err != nil || eu.Host == "" || eu.User != nil || eu.RawQuery != "" || eu.Fragment != "" || (eu.Scheme != "http" && eu.Scheme != "https") {
+			return fmt.Errorf("invalid GRANT_PARTITION_ENDPOINT")
+		}
+		allowInsecureHTTP := strings.TrimSpace(os.Getenv("GRANT_PARTITION_ALLOW_INSECURE_HTTP")) == "true"
+		if eu.Scheme == "http" {
+			host := eu.Hostname()
+			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+				if !allowInsecureHTTP {
+					return fmt.Errorf("GRANT_PARTITION_ENDPOINT must use https for non-loopback hosts (set GRANT_PARTITION_ALLOW_INSECURE_HTTP=true to allow plain http)")
+				}
+				slog.Warn("using plain HTTP for non-loopback GRANT_PARTITION_ENDPOINT", "endpoint", endpoint)
+			}
+		}
+		token = os.Getenv("GRANT_PARTITION_TOKEN")
+		if len(token) < 32 {
+			return fmt.Errorf("GRANT_PARTITION_TOKEN must be at least 32 bytes")
+		}
+		if appAuthKey != "" && secureKeyEqual(token, appAuthKey) {
+			return fmt.Errorf("GRANT_PARTITION_TOKEN must differ from GRANT_APP_AUTH_KEY")
+		}
 	}
 	pepClientID := strings.TrimSpace(os.Getenv("GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID"))
 	maxStaleness, err := parseDurationEnv("GRANT_PARTITION_MAX_STALENESS", 45*time.Second, false)
@@ -310,14 +345,19 @@ func run(ctx context.Context) error {
 	if err := preparePartitionDataDir(dataDir); err != nil {
 		return err
 	}
-	learner, err := grant.OpenPartitionLearner(grant.PartitionLearnerConfig{
-		Endpoint:        endpoint,
-		Token:           token,
-		ProviderID:      providerID,
-		RefreshInterval: refresh,
-		LongPollWait:    longPollWait,
-		DataDir:         dataDir,
-	})
+	var learner *grant.PartitionLearner
+	if guarded {
+		learner, err = grant.OpenGuardedPartitionLearner(binding, guardCfg, dataDir)
+	} else {
+		learner, err = grant.OpenPartitionLearner(grant.PartitionLearnerConfig{
+			Endpoint:        endpoint,
+			Token:           token,
+			ProviderID:      providerID,
+			RefreshInterval: refresh,
+			LongPollWait:    longPollWait,
+			DataDir:         dataDir,
+		})
+	}
 	if err != nil {
 		return err
 	}
