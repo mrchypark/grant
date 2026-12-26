@@ -47,13 +47,13 @@ func requestID() string {
 }
 func nowString() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func OpenStore(ctx context.Context, cfg Config) (*Store, error) {
-	return openStore(ctx, cfg, false, nil)
+	return openStore(ctx, cfg, nil)
 }
 
 // OpenStoreWithOperator starts the private operator listener after Rhiza has
 // opened its peer endpoint, before Grant waits for quorum or bootstraps data.
 func OpenStoreWithOperator(ctx context.Context, cfg Config, start func(http.Handler) error) (*Store, error) {
-	return openStore(ctx, cfg, false, start)
+	return openStore(ctx, cfg, start)
 }
 
 func effectiveRhizaConfig(d DatabaseConfig) (rhiza.Config, error) {
@@ -89,7 +89,7 @@ func effectiveRhizaConfig(d DatabaseConfig) (rhiza.Config, error) {
 	return c, nil
 }
 
-func localStoragePreflight(cfg Config, restoring bool) error {
+func localStoragePreflight(cfg Config) error {
 	if cfg.Database.DataDir == "" {
 		return fmt.Errorf("Grant data directory is required")
 	}
@@ -113,7 +113,7 @@ func localStoragePreflight(cfg Config, restoring bool) error {
 			return e
 		}
 	}
-	if _, e := os.Stat(filepath.Join(dir, "grant-restore-pending.json")); e == nil && !restoring {
+	if _, e := os.Stat(filepath.Join(dir, "grant-restore-pending.json")); e == nil {
 		return fmt.Errorf("incomplete Grant restore: isolated directory cannot serve until verified")
 	} else if e != nil && !os.IsNotExist(e) {
 		return e
@@ -121,8 +121,8 @@ func localStoragePreflight(cfg Config, restoring bool) error {
 	return nil
 }
 
-func openStore(ctx context.Context, cfg Config, restoring bool, startOperator func(http.Handler) error) (*Store, error) {
-	if err := localStoragePreflight(cfg, restoring); err != nil {
+func openStore(ctx context.Context, cfg Config, startOperator func(http.Handler) error) (*Store, error) {
+	if err := localStoragePreflight(cfg); err != nil {
 		return nil, err
 	}
 	c, err := effectiveRhizaConfig(cfg.Database)
@@ -157,6 +157,10 @@ func openStore(ctx context.Context, cfg Config, restoring bool, startOperator fu
 		r.DataDir = dir
 		if r.ReplicaID == "" {
 			r.ReplicaID = c.NodeID
+		}
+		if r.MaxConcurrentReads == 0 && r.MaxLongPollReads == 0 {
+			r.MaxConcurrentReads = c.MaxConcurrentReads
+			r.MaxLongPollReads = c.MaxLongPollReads
 		}
 		if r.ClusterID == "" {
 			r.ClusterID = c.ClusterID

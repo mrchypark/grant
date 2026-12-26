@@ -247,13 +247,6 @@ type HttpRecordScope struct {
 	Overflow         bool     `json:"overflow,omitempty"`
 }
 
-type BackupInfo struct {
-	Name         string  `json:"name"`
-	LastModified int64   `json:"lastModified"`
-	Size         *uint64 `json:"size"`
-	Storage      string  `json:"storage"`
-}
-
 type CurrentUserView struct {
 	Issuer               string         `json:"issuer,omitempty"`
 	CollectionID         string         `json:"collectionId,omitempty"`

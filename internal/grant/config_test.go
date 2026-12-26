@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrchypark/rhiza"
 )
@@ -232,10 +233,8 @@ func TestLoadOperatorDatabaseConfig(t *testing.T) {
 }
 
 func clearDatabaseConfigEnv(t *testing.T) {
-	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", "")
-	t.Setenv("RHIZA_OBJSTORE_ARCHIVE_INLINE", "")
 	t.Helper()
-	for _, key := range []string{"GRANT_DATA_DIR", "GRANT_NODE_ID", "GRANT_CLUSTER_ID", "GRANT_PEER_ADDR", "GRANT_RUNTIME_MODE", "GRANT_LOCAL_NODE_ROLE", "GRANT_REMOTE_NODES", "GRANT_REMOTE_API_SECRET", "GRANT_READ_FENCE_KEY", "GRANT_RUNTIME_BIND_ADDR", "GRANT_CLUSTER_MEMBERS", "GRANT_RHIZA_CONFIG_JSON", "GRANT_RHIZA_REPLICA_CONFIG_JSON", "RHIZA_BIND_ADDR", "RHIZA_NODE_ID", "RHIZA_CLUSTER_ID", "RHIZA_DATA_DIR", "RHIZA_PEER_ADDR", "RHIZA_CLUSTER_MEMBERS", "RHIZA_PEER_TOKENS", "RHIZA_PEER_TOKEN", "RHIZA_ADMIN_TOKEN", "RHIZA_ENABLE_RECONFIGURATION", "RHIZA_LEARNER", "RHIZA_OBJSTORE_ENDPOINT", "RHIZA_OBJSTORE_DURABILITY", "RHIZA_OBJSTORE_INSECURE"} {
+	for _, key := range []string{"GRANT_DATA_DIR", "GRANT_NODE_ID", "GRANT_CLUSTER_ID", "GRANT_PEER_ADDR", "GRANT_RUNTIME_MODE", "GRANT_LOCAL_NODE_ROLE", "GRANT_REMOTE_NODES", "GRANT_REMOTE_API_SECRET", "GRANT_READ_FENCE_KEY", "GRANT_RUNTIME_BIND_ADDR", "GRANT_CLUSTER_MEMBERS", "GRANT_RHIZA_CONFIG_JSON", "GRANT_RHIZA_REPLICA_CONFIG_JSON", "RHIZA_BIND_ADDR", "RHIZA_NODE_ID", "RHIZA_CLUSTER_ID", "RHIZA_DATA_DIR", "RHIZA_PEER_ADDR", "RHIZA_CLUSTER_MEMBERS", "RHIZA_PEER_TOKENS", "RHIZA_PEER_TOKEN", "RHIZA_ADMIN_TOKEN", "RHIZA_ENABLE_RECONFIGURATION", "RHIZA_LEARNER", "RHIZA_OBJSTORE_ENDPOINT", "RHIZA_OBJSTORE_DURABILITY", "RHIZA_OBJSTORE_INSECURE", "RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", "RHIZA_OBJSTORE_ARCHIVE_INLINE", "RHIZA_OBJSTORE_BATCH_DELAY", "RHIZA_OBJSTORE_FLUSH_MAX_SLOTS", "RHIZA_OBJSTORE_FLUSH_MAX_BYTES", "RHIZA_MAX_UNFLUSHED_WAL_BYTES", "RHIZA_WAL_SYNC_INTERVAL", "RHIZA_WAL_GROUP_COMMIT_DELAY", "RHIZA_WAL_ASYNC_PERIODIC_SYNC", "RHIZA_GENERATION_GUARD_LEASE_TTL", "RHIZA_ADMISSION_LEASE_TTL", "RHIZA_MAX_CONCURRENT_READS", "RHIZA_MAX_LONG_POLL_READS"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("GRANT_NODE_ID", "n2")
@@ -250,6 +249,7 @@ func TestLoadDatabaseConfigArchive(t *testing.T) {
 		{"compression", "true", "", "", true, false, false},
 		{"inline", "true", "true", "", true, true, false},
 		{"json", "", "", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, true, true, false},
+		{"inline merged with json compression", "", "true", `{"ObjStoreArchiveCompression":true}`, true, true, false},
 		{"override", "", "false", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, true, false, false},
 		{"invalid merged", "false", "", `{"ObjStoreArchiveCompression":true,"ObjStoreArchiveInline":true}`, false, false, true},
 		{"missing compression", "", "true", "", false, false, true},
@@ -274,5 +274,86 @@ func TestLoadDatabaseConfigArchive(t *testing.T) {
 				t.Fatalf("compression=%t inline=%t err=%v", r.ObjStoreArchiveCompression, r.ObjStoreArchiveInline, err)
 			}
 		})
+	}
+}
+
+func TestLoadDatabaseConfigRhizaV55Tuning(t *testing.T) {
+	clearDatabaseConfigEnv(t)
+	// Unrelated RHIZA_PEER_TOKENS must not break non-operator tuning parsing.
+	t.Setenv("RHIZA_PEER_TOKENS", `{"unrelated-node":"secret-token-value-at-least-32-bytes"}`)
+	t.Setenv("RHIZA_WAL_SYNC_INTERVAL", "250ms")
+	t.Setenv("RHIZA_WAL_GROUP_COMMIT_DELAY", "2ms")
+	t.Setenv("RHIZA_WAL_ASYNC_PERIODIC_SYNC", "true")
+	t.Setenv("RHIZA_GENERATION_GUARD_LEASE_TTL", "500ms")
+	t.Setenv("RHIZA_ADMISSION_LEASE_TTL", "400ms")
+	t.Setenv("RHIZA_OBJSTORE_BATCH_DELAY", "3ms")
+	t.Setenv("RHIZA_OBJSTORE_FLUSH_MAX_SLOTS", "1024")
+	t.Setenv("RHIZA_OBJSTORE_FLUSH_MAX_BYTES", "8388608")
+	t.Setenv("RHIZA_MAX_UNFLUSHED_WAL_BYTES", "16777216")
+	t.Setenv("RHIZA_MAX_CONCURRENT_READS", "32")
+	t.Setenv("RHIZA_MAX_LONG_POLL_READS", "8")
+
+	cfg := Config{Database: DatabaseConfig{RuntimeMode: "embedded", LocalNodeRole: "voter"}}
+	if err := loadDatabaseConfig(&cfg); err != nil {
+		t.Fatalf("loadDatabaseConfig: %v", err)
+	}
+	r, err := effectiveRhizaConfig(cfg.Database)
+	if err != nil {
+		t.Fatalf("effectiveRhizaConfig: %v", err)
+	}
+	if r.WALSyncInterval != 250*time.Millisecond ||
+		r.WALGroupCommitDelay != 2*time.Millisecond ||
+		!r.WALAsyncPeriodicSync ||
+		r.GenerationGuardLeaseTTL != 500*time.Millisecond ||
+		r.AdmissionLeaseTTL != 400*time.Millisecond ||
+		r.ObjStoreBatchDelay != 3*time.Millisecond ||
+		r.ObjStoreFlushMaxSlots != 1024 ||
+		r.ObjStoreFlushMaxBytes != 8388608 ||
+		r.MaxUnflushedWALBytes != 16777216 ||
+		r.MaxConcurrentReads != 32 ||
+		r.MaxLongPollReads != 8 {
+		t.Fatalf("unexpected Rhiza v0.55 tuning values: %+v", r)
+	}
+
+	// Valid merge: MaxConcurrentReads from JSON + RHIZA_MAX_LONG_POLL_READS from env.
+	clearDatabaseConfigEnv(t)
+	t.Setenv("GRANT_RHIZA_CONFIG_JSON", `{"MaxConcurrentReads":32}`)
+	t.Setenv("RHIZA_MAX_LONG_POLL_READS", "8")
+	cfgMerged := Config{Database: DatabaseConfig{RuntimeMode: "embedded", LocalNodeRole: "voter"}}
+	if err := loadDatabaseConfig(&cfgMerged); err != nil {
+		t.Fatalf("valid merged read limits rejected: %v", err)
+	}
+	if cfgMerged.Database.Rhiza.MaxConcurrentReads != 32 || cfgMerged.Database.Rhiza.MaxLongPollReads != 8 {
+		t.Fatalf("unexpected merged read limits: %d/%d", cfgMerged.Database.Rhiza.MaxConcurrentReads, cfgMerged.Database.Rhiza.MaxLongPollReads)
+	}
+
+	// Invalid merge: JSON MaxLongPollReads > env MaxConcurrentReads must fail.
+	clearDatabaseConfigEnv(t)
+	t.Setenv("GRANT_RHIZA_CONFIG_JSON", `{"MaxConcurrentReads":32,"MaxLongPollReads":16}`)
+	t.Setenv("RHIZA_MAX_CONCURRENT_READS", "8")
+	cfgBadMerge := Config{Database: DatabaseConfig{RuntimeMode: "embedded", LocalNodeRole: "voter"}}
+	if err := loadDatabaseConfig(&cfgBadMerge); err == nil {
+		t.Fatal("expected error when merged MaxLongPollReads > MaxConcurrentReads")
+	}
+
+	// Replica mode applies RHIZA_MAX_CONCURRENT_READS / RHIZA_MAX_LONG_POLL_READS to Database.Replica.
+	clearDatabaseConfigEnv(t)
+	t.Setenv("GRANT_RHIZA_REPLICA_CONFIG_JSON", `{"Members":[{"ID":"n1","PeerURL":"https://n1:7000"}]}`)
+	t.Setenv("RHIZA_MAX_CONCURRENT_READS", "128")
+	t.Setenv("RHIZA_MAX_LONG_POLL_READS", "16")
+	cfgReplica := Config{Database: DatabaseConfig{RuntimeMode: "replica", LocalNodeRole: "voter"}}
+	if err := loadDatabaseConfig(&cfgReplica); err != nil {
+		t.Fatalf("replica read tuning failed: %v", err)
+	}
+	if cfgReplica.Database.Replica.MaxConcurrentReads != 128 || cfgReplica.Database.Replica.MaxLongPollReads != 16 {
+		t.Fatalf("replica read limits not applied: %+v", cfgReplica.Database.Replica)
+	}
+
+	// Invalid Rhiza tuning value must be rejected.
+	clearDatabaseConfigEnv(t)
+	t.Setenv("RHIZA_WAL_SYNC_INTERVAL", "5ms")
+	cfgBad := Config{Database: DatabaseConfig{RuntimeMode: "embedded", LocalNodeRole: "voter"}}
+	if err := loadDatabaseConfig(&cfgBad); err == nil {
+		t.Fatal("expected error for out-of-range RHIZA_WAL_SYNC_INTERVAL")
 	}
 }

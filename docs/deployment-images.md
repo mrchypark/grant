@@ -1,6 +1,6 @@
 # Grant 배포 이미지 및 구성 사용 방법 (`v0.19.0`+)
 
-Grant는 `Rhiza v0.50.1`의 긍정형 빌드 태그(`s3`, `gcs`, `azure`), `OpenLearner` peer-only 모드, 경량 `pkg/partitionclient`(파일 기반 뷰 DB `SetDataDir` 포함)를 사용해 **2개 GHCR 패키지, 6개 태그**로 이미지를 제공합니다.
+Grant는 `Rhiza v0.55.0`의 긍정형 빌드 태그(`s3`, `gcs`, `azure`), `OpenLearner` peer-only 모드, 경량 `pkg/partitionclient`(파일 기반 뷰 DB `SetDataDir` 포함)를 사용해 **2개 GHCR 패키지, 9개 태그**로 이미지를 제공합니다.
 
 ## 1. 제공 이미지 구성
 

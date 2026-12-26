@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type ReadConsistency = string
@@ -192,23 +193,8 @@ func loadDatabaseConfig(c *Config) error {
 		return err
 	}
 	r := &d.Rhiza
-	// Use Rhiza's codec parser without importing server topology or defaults.
-	compression := os.Getenv("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION")
-	inline := os.Getenv("RHIZA_OBJSTORE_ARCHIVE_INLINE")
-	if compression != "" || inline != "" {
-		archive, err := rhiza.ConfigFromEnv()
-		if err != nil {
-			return fmt.Errorf("Rhiza archive environment: %w", err)
-		}
-		if compression != "" {
-			r.ObjStoreArchiveCompression = archive.ObjStoreArchiveCompression
-		}
-		if inline != "" {
-			r.ObjStoreArchiveInline = archive.ObjStoreArchiveInline
-		}
-	}
-	if r.ObjStoreArchiveInline && !r.ObjStoreArchiveCompression {
-		return fmt.Errorf("Rhiza inline archive requires archive compression")
+	if err := applyRhizaTuningEnv(r, &d.Replica, isReplica); err != nil {
+		return err
 	}
 	for _, v := range []struct {
 		k string
@@ -244,6 +230,125 @@ func loadDatabaseConfig(c *Config) error {
 		if u.Scheme == "http" {
 			r.ObjStoreInsecure = true
 		}
+	}
+	return nil
+}
+
+func applyRhizaTuningEnv(r *rhiza.Config, rep *rhiza.ReplicaConfig, isReplica bool) error {
+	parseBool := func(key string, dst *bool) error {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return nil
+		}
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("invalid %s", key)
+		}
+		*dst = v
+		return nil
+	}
+	parseDur := func(key string, dst *time.Duration, ok func(time.Duration) bool) error {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return nil
+		}
+		v, err := time.ParseDuration(raw)
+		if err != nil || !ok(v) {
+			return fmt.Errorf("invalid %s", key)
+		}
+		*dst = v
+		return nil
+	}
+	parseInt := func(key string, dst *int, ok func(int) bool) error {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return nil
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || !ok(v) {
+			return fmt.Errorf("invalid %s", key)
+		}
+		*dst = v
+		return nil
+	}
+	parseInt64 := func(key string, dst *int64, ok func(int64) bool) error {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return nil
+		}
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || !ok(v) {
+			return fmt.Errorf("invalid %s", key)
+		}
+		*dst = v
+		return nil
+	}
+
+	if err := parseBool("RHIZA_OBJSTORE_ARCHIVE_COMPRESSION", &r.ObjStoreArchiveCompression); err != nil {
+		return err
+	}
+	if err := parseBool("RHIZA_OBJSTORE_ARCHIVE_INLINE", &r.ObjStoreArchiveInline); err != nil {
+		return err
+	}
+	if r.ObjStoreArchiveInline && !r.ObjStoreArchiveCompression {
+		return fmt.Errorf("Rhiza inline archive requires archive compression")
+	}
+	if err := parseDur("RHIZA_OBJSTORE_BATCH_DELAY", &r.ObjStoreBatchDelay, func(v time.Duration) bool {
+		return v > 0 && v <= time.Second
+	}); err != nil {
+		return err
+	}
+	if err := parseInt("RHIZA_OBJSTORE_FLUSH_MAX_SLOTS", &r.ObjStoreFlushMaxSlots, func(v int) bool {
+		return v <= 65536
+	}); err != nil {
+		return err
+	}
+	if err := parseInt64("RHIZA_OBJSTORE_FLUSH_MAX_BYTES", &r.ObjStoreFlushMaxBytes, func(v int64) bool {
+		return v <= 0 || (v >= 64<<10 && v <= 64<<20)
+	}); err != nil {
+		return err
+	}
+	if err := parseInt64("RHIZA_MAX_UNFLUSHED_WAL_BYTES", &r.MaxUnflushedWALBytes, func(v int64) bool {
+		return v == 0 || v >= 64<<10
+	}); err != nil {
+		return err
+	}
+	if err := parseDur("RHIZA_WAL_SYNC_INTERVAL", &r.WALSyncInterval, func(v time.Duration) bool {
+		return v == 0 || (v >= 10*time.Millisecond && v <= time.Minute)
+	}); err != nil {
+		return err
+	}
+	if err := parseDur("RHIZA_WAL_GROUP_COMMIT_DELAY", &r.WALGroupCommitDelay, func(v time.Duration) bool {
+		return v >= 0 && v <= 10*time.Millisecond
+	}); err != nil {
+		return err
+	}
+	if err := parseBool("RHIZA_WAL_ASYNC_PERIODIC_SYNC", &r.WALAsyncPeriodicSync); err != nil {
+		return err
+	}
+	if err := parseDur("RHIZA_GENERATION_GUARD_LEASE_TTL", &r.GenerationGuardLeaseTTL, func(v time.Duration) bool {
+		return v <= 0 || (v >= 10*time.Millisecond && v <= 30*time.Second)
+	}); err != nil {
+		return err
+	}
+	if err := parseDur("RHIZA_ADMISSION_LEASE_TTL", &r.AdmissionLeaseTTL, func(v time.Duration) bool {
+		return v <= 0 || (v >= 10*time.Millisecond && v <= 30*time.Second)
+	}); err != nil {
+		return err
+	}
+
+	concurrentDst, longPollDst := &r.MaxConcurrentReads, &r.MaxLongPollReads
+	if isReplica && rep != nil {
+		concurrentDst, longPollDst = &rep.MaxConcurrentReads, &rep.MaxLongPollReads
+	}
+	if err := parseInt("RHIZA_MAX_CONCURRENT_READS", concurrentDst, func(v int) bool { return v >= 0 }); err != nil {
+		return err
+	}
+	if err := parseInt("RHIZA_MAX_LONG_POLL_READS", longPollDst, func(v int) bool { return v >= 0 }); err != nil {
+		return err
+	}
+	if *concurrentDst < 0 || *longPollDst < 0 || (*longPollDst > 0 && (*concurrentDst == 0 || *longPollDst > *concurrentDst)) {
+		return fmt.Errorf("invalid RHIZA_MAX_LONG_POLL_READS: requires positive MaxConcurrentReads >= MaxLongPollReads")
 	}
 	return nil
 }

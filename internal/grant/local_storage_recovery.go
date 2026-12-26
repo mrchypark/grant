@@ -22,7 +22,7 @@ func RestoreLocalStorage(ctx context.Context, cfg Config) error {
 	if c.ObjStoreProvider == "" || (c.ObjStoreDurability != rhiza.ObjectStoreDurabilityBeforeAck && c.ObjStoreDurability != rhiza.ObjectStoreDurabilityAsync) {
 		return fmt.Errorf("restore-local-storage requires object storage and explicit async or before-ack durability")
 	}
-	if err := localStoragePreflight(cfg, false); err != nil {
+	if err := localStoragePreflight(cfg); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
