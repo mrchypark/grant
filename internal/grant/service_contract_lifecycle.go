@@ -129,13 +129,13 @@ func (s *Service) PatchGroupAuthorized(ctx context.Context, user, org, id string
 	return serviceRow[Group](ctx, s, ReadStrong, "SELECT * FROM groups WHERE id=? AND organization_id=?", id, org)
 }
 func (s *Service) ListOrganizationsAuthorized(ctx context.Context, user string, c ReadConsistency) ([]Organization, error) {
-	return serviceRows[Organization](ctx, s, c, "SELECT o.* FROM organizations o JOIN organization_memberships m ON m.organization_id=o.id JOIN users u ON u.id=m.user_id WHERE m.user_id=? AND m.status='active' AND u.active=1 ORDER BY o.name,o.id", user)
+	return serviceRows[Organization](ctx, s, c, "SELECT o.*,p.party_id FROM organizations o JOIN organization_memberships m ON m.organization_id=o.id JOIN users u ON u.id=m.user_id LEFT JOIN organization_party_links p ON p.organization_id=o.id AND p.relation_type='legal' WHERE m.user_id=? AND m.status='active' AND u.active=1 ORDER BY o.name,o.id", user)
 }
 func (s *Service) GetOrganizationAuthorized(ctx context.Context, user, org string, c ReadConsistency) (Organization, error) {
 	if err := s.requireOrganizationAction(ctx, user, org, org, "organization.profile.read", "read organization profile", c); err != nil {
 		return Organization{}, err
 	}
-	return serviceRow[Organization](ctx, s, c, "SELECT * FROM organizations WHERE id=?", org)
+	return serviceRow[Organization](ctx, s, c, "SELECT o.*,p.party_id FROM organizations o LEFT JOIN organization_party_links p ON p.organization_id=o.id AND p.relation_type='legal' WHERE o.id=?", org)
 }
 func (s *Service) PatchOrganizationAuthorized(ctx context.Context, user, org string, in PatchOrganizationInput) (Organization, error) {
 	if err := s.requireOrganizationAction(ctx, user, org, org, "organization.permission.manage", "manage organization profile", ReadStrong); err != nil {
@@ -149,7 +149,7 @@ func (s *Service) PatchOrganizationAuthorized(ctx context.Context, user, org str
 	if err := s.patchColumns(ctx, "organizations", "id=?", keys, values, []any{org}, lifecycleActorGuard(user, org, "organization.permission.manage")); err != nil {
 		return Organization{}, err
 	}
-	return serviceRow[Organization](ctx, s, ReadStrong, "SELECT * FROM organizations WHERE id=?", org)
+	return serviceRow[Organization](ctx, s, ReadStrong, "SELECT o.*,p.party_id FROM organizations o LEFT JOIN organization_party_links p ON p.organization_id=o.id AND p.relation_type='legal' WHERE o.id=?", org)
 }
 
 // CreateOrganizationAdmin is only for platform-authorized callers. OwnerUserID

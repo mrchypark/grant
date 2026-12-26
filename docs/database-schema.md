@@ -12,7 +12,7 @@
 
 - `organization`이 테넌트 겸 권한 평가의 기본 단위다.
 - `organization.id`와 `business_no`는 다른 값이다. 법인 식별은 `parties`와 `organization_party_links`로 분리한다.
-- 로그인 주체(`users`, `user_identities`, `auth_identity_cache`)는 identity/authz 보안 경계라 동적 object로 내리지 않는다.
+- 로그인 주체(`users`, `user_identities`)는 identity/authz 보안 경계라 동적 object로 내리지 않는다.
 - 공동인증서 credential, 저장 인증서, gateway challenge, crawl task token은 `cert-data` 경계라 이 repo에서 제거한다.
 - 권한 원본은 `role_bindings`다. plant/asset 전개 cache였던 `effective_*` 테이블은 cert-data 분리와 함께 제거한다.
 - `service_providers`가 compos 같은 외부 서비스와 grant 자체의 action catalog 경계를 선언한다.
@@ -28,7 +28,7 @@ Rhiza 버전은 [go.mod](../go.mod)에 고정되어 있으며 latticedb-go는 v0
 
 fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `exposure` provider/action, application action/trust 또는 consent, role/action, exact exposure/resource binding은 자동 seed하지 않는다. 운영자가 기존 admin/org API와 application provisioning 절차로 이 state를 명시적으로 만들기 전에는 Exposure read가 deny되는 것이 정상적인 fail-closed 상태다. 이 provisioning은 새 table이나 migration을 요구하지 않는다.
 
-필드 권한용 테이블은 기존 구현과 향후 forward/restore 계획을 위해 물리 스키마에 보존하지만 coarse evaluator와 readiness는 이 테이블을 조회하거나 shape dependency로 사용하지 않는다. 시작 시 migration 전 preflight와 migration 후 검사를 모두 수행한다. `actions.visibility_granting`에 0이 아닌 값이 있거나, `role_action_field_views`, `field_view_policy_audit_outbox` 또는 이미 존재하는 field audit delivery/mask catalog/activation 테이블에 row가 하나라도 있으면 자동 삭제하거나 비활성화하지 않고 시작을 실패한다. 테이블이 없거나 비어 있는 것만 coarse 배포와 호환된다.
+필드 권한용 테이블(`role_action_field_views`, `field_view_policy_audit_outbox`)은 Migration v13에서 `DROP TABLE`로 제거되었다. 시작 시 migration 전 `coarsePreflight`와 migration 후 검사를 모두 수행하여 `actions.visibility_granting`에 0이 아닌 값이 있거나, 기존 DB에 아직 남아 있는 `role_action_field_views`, `field_view_policy_audit_outbox`, field audit delivery/mask catalog/activation 테이블에 row가 하나라도 있으면 자동 삭제하거나 비활성화하지 않고 시작을 실패한다. 테이블이 없거나 비어 있는 것만 coarse 배포와 호환된다.
 
 ## Grant 테이블
 
@@ -42,29 +42,28 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 외부 인증 공급자와 내부 사용자 매핑. unique key는 `(provider, issuer, collection_id, external_user_id)`다. 현재 런타임은 단일 `Authorization: Bearer <JWT>` + JWKS 모드(`provider=jwks`)를 사용하며, V4 `CHECK` 제약(`provider NOT IN ('pocketbase', 'goauthy') AND issuer = '' AND collection_id = ''`)을 유지하기 위해 `user_identities.issuer`와 `collection_id`는 빈 문자열(`''`)로 저장하고 `iss`/`aud` 검증은 JWKS 검증 단계(`GRANT_JWT_ISSUER`, `GRANT_JWT_AUDIENCE`)에서 수행한다. V4 `CHECK` 제약 자체는 기존 이력 호환을 위해 보존되어 있다. 같은 raw ID가 다른 namespace에 있어도 별도 사용자이며 이메일로 자동 연결하지 않는다. 정상 소속·권한의 권위는 Grant local row다.
 
-### `auth_identity_cache`
+### `auth_identity_cache` *(Migration v13에서 폐기)*
 
-외부 토큰 introspection 캐시. Rauthy bearer token 확인 결과와 `client_id`를 저장하며, `token_hash`가 PK이고 `expires_at` 기준으로 만료된다. PocketBase는 이 cache를 사용하지 않고 매 요청 auth-refresh한다. 과거처럼 client 정보가 없는 cache row는 application authz에 사용하지 않는다.
-
-### `parties`
-
-법인/사업자 식별자. `business_no`는 unique이며 `organization.id`와 같은 값으로 보지 않는다.
+과거 외부 토큰 introspection 캐시 테이블이었으며, 현재 런타임은 인메모리 `JWKSVerifier` 캐시만 사용하므로 Migration v13에서 `DROP TABLE`로 제거되었다.
 
 ### `organizations`
 
 테넌트와 권한 평가의 기본 단위. `business_no`는 외부 식별자 스냅샷이고, 내부 canonical key는 `id`다.
 
-### `organization_party_links`
+### `parties`, `organization_party_links`
 
-조직과 legal party 연결. 같은 조직의 같은 `relation_type`은 하나만 허용한다.
+법인/사업자 식별자 원장(`parties`, `business_no` UNIQUE, `organization.id`와 분리)과 조직-법인 연결(`organization_party_links`, 같은 조직의 같은 `relation_type`은 1개만 허용)을 관리한다.
+- 법인 원장 CRUD: `GET/POST /api/v1/admin/parties`, `GET/PATCH /api/v1/admin/parties/{partyId}` (`master` 플랫폼 관리 전용, 활성 조직에 연결된 법인은 비활성화 불가).
+- 조직별 법인 연결 관리: 쓰기는 `PUT/DELETE /api/v1/admin/orgs/{organizationId}/party-links/{relationType}` (`master` 플랫폼 관리 전용, `relationType`: `legal`, `billing`, `contract`, `owner`), 조회는 `GET /api/v1/orgs/{organizationId}/party-links` (`user`, `organization.profile.read`).
+- `GET /api/v1/orgs`, `GET /api/v1/orgs/{organizationId}`, `PATCH /api/v1/orgs/{organizationId}`는 `relation_type='legal'` 연결의 `party_id`를 `Organization.partyId`로 노출한다.
 
 ### `organization_memberships`
 
 사용자와 조직의 소속 관계. `(organization_id, user_id)`는 unique다. 활성 `membership_role='owner'`인 row와 active user/org가 조합된 집합이 canonical owner다. owner는 여러 명일 수 있으며 별도 owner role binding은 ownership source가 아니다. owner 변경은 ETag 기반 snapshot과 last-active-owner 가드를 같은 transaction에서 확인한다.
 
-### `organization_hierarchy_edges`
+### `organization_hierarchy_edges` *(Migration v13에서 폐기)*
 
-조직 parent-child 계층 snapshot 테이블. `(source_provider, parent_organization_id, child_organization_id)`가 primary key이고 `(source_provider, child_organization_id)`는 unique다.
+구 `patch_data_authority_imports` 적재용 조직 계층 스냅샷 테이블이었으며, Migration v13에서 `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, `field_view_policy_audit_outbox`와 함께 `DROP TABLE`로 제거되었다.
 
 ### `groups`, `group_memberships`
 
@@ -307,7 +306,7 @@ restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 �
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
 `grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)(`idx_role_bindings_resource_lookup` 및 migration 12에서 추가된 조직 단위 스코프 조회용 `idx_role_bindings_org_scope` 포함)에 정의되어 있다. Rhiza
-applies the 12 named migrations through its replicated migration ledger. Existing
+applies the 13 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist). Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 

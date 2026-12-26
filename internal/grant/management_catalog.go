@@ -129,6 +129,13 @@ var managementRoutes = []ManagementRoute{
 	{Method: "DELETE", Path: "/api/v1/orgs/{organizationId}/providers/{providerId}/actions/{actionId}", ActionCode: "custom.actions.delete"},
 	{Method: "POST", Path: "/api/v1/orgs/{organizationId}/delegations", ActionCode: "applications.delegations.create"},
 	{Method: "DELETE", Path: "/api/v1/orgs/{organizationId}/delegations/{delegationId}", ActionCode: "applications.delegations.revoke"},
+	{Method: "GET", Path: "/api/v1/admin/parties", ActionCode: "admin.parties.read", Platform: true},
+	{Method: "POST", Path: "/api/v1/admin/parties", ActionCode: "admin.parties.create", Platform: true},
+	{Method: "GET", Path: "/api/v1/admin/parties/{partyId}", ActionCode: "admin.parties.detail", Platform: true},
+	{Method: "PATCH", Path: "/api/v1/admin/parties/{partyId}", ActionCode: "admin.parties.update", Platform: true},
+	{Method: "GET", Path: "/api/v1/orgs/{organizationId}/party-links", ActionCode: "organization.party_links.read"},
+	{Method: "PUT", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.upsert", Platform: true},
+	{Method: "DELETE", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.delete", Platform: true},
 }
 
 // ManagementRoutes returns a copy of the complete sorted registry of

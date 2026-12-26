@@ -186,7 +186,6 @@ func (s *Service) DeleteRoleAuthorized(ctx context.Context, user, org, id string
 		return serviceError(409, "remove role bindings before deleting the role")
 	}
 	return lifecycleError(s.store.Transaction(ctx, []Statement{lifecycleActorGuard(user, org, "organization.permission.manage"), assertion("SELECT 1 FROM roles WHERE id=? AND organization_id=?", id, org), assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM role_bindings WHERE role_id=?)", id),
-		{SQL: "DELETE FROM role_action_field_views WHERE role_id=?", Args: []any{id}},
 		{SQL: "DELETE FROM role_actions WHERE role_id=?", Args: []any{id}},
 		{SQL: "DELETE FROM roles WHERE id=? AND organization_id=?", Args: []any{id, org}, ExpectedRowsAffected: requireOne()},
 	}))

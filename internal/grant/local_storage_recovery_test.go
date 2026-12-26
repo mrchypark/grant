@@ -50,7 +50,7 @@ func testRestoreLocalStorageNoGrantSQL(t *testing.T, durability rhiza.ObjectStor
 	if err != nil {
 		t.Fatal(err)
 	}
-	appTables := []string{"users", "organizations", "service_providers", "actions", "roles", "role_bindings", "applications", "grant_import_payloads", "grant_restore_activation"}
+	appTables := []string{"users", "organizations", "service_providers", "actions", "roles", "role_bindings", "applications", "grant_import_payloads"}
 	for _, row := range rows.Rows {
 		if name, ok := row[0].(string); ok && slices.Contains(appTables, name) {
 			t.Fatalf("Grant SQL initialized: %s", name)

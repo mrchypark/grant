@@ -81,6 +81,13 @@ const dropRetiredPatchDataTablesSQL = `
 DROP TABLE IF EXISTS patch_data_authority_import_entities;
 DROP TABLE IF EXISTS patch_data_authority_imports;`
 
+const dropRetiredLegacyTablesSQL = `
+DROP TABLE IF EXISTS organization_hierarchy_edges;
+DROP TABLE IF EXISTS auth_identity_cache;
+DROP TABLE IF EXISTS grant_restore_activation;
+DROP TABLE IF EXISTS role_action_field_views;
+DROP TABLE IF EXISTS field_view_policy_audit_outbox;`
+
 func (s *Store) Migrate(ctx context.Context) error {
 	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
 		return e
@@ -108,6 +115,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant task delegations", Statements: tasks})
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant provider authz projection", Statements: []Statement{{SQL: strings.TrimSpace(authzProjectionDDL)}}})
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "grant record scope org index", Statements: []Statement{{SQL: "CREATE INDEX IF NOT EXISTS idx_role_bindings_org_scope ON role_bindings (provider_id, resource_type, subject_organization_id, state, resource_id)"}}})
+	var dropLegacy []Statement
+	for _, q := range strings.Split(dropRetiredLegacyTablesSQL, ";") {
+		if strings.TrimSpace(q) != "" {
+			dropLegacy = append(dropLegacy, Statement{SQL: q})
+		}
+	}
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "drop retired legacy tables", Statements: dropLegacy})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {
@@ -143,7 +157,7 @@ var errSchemaIncomplete = errors.New("required schema objects (gRPC capability /
 
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	rows, err := s.Query(ctx, consistency, `SELECT
- (SELECT COUNT(*) FROM actions WHERE visibility_granting<>0)+(SELECT COUNT(*) FROM role_action_field_views)+(SELECT COUNT(*) FROM field_view_policy_audit_outbox) AS invalid,
+ (SELECT COUNT(*) FROM actions WHERE visibility_granting<>0) AS invalid,
  (SELECT COUNT(*) FROM sqlite_schema WHERE
  (type='table' AND name IN ('provider_grpc_capability_sets','provider_grpc_capability_active','provider_authz_projection')) OR
  (type='trigger' AND tbl_name='actions' AND name IN ('provider_grpc_active_action_delete','provider_grpc_active_action_rekey'))) AS grpc_objects`)
