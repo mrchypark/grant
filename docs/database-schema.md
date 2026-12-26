@@ -1,6 +1,6 @@
 # Database Schema
 
-이 문서는 immutable V1/V2 DDL과 V4~V7 forward migration을 합친 현재 실제 스키마를 설명한다.
+이 문서는 immutable V1/V2 DDL과 V4~V14 forward migration을 합친 현재 실제 스키마를 설명한다.
 
 ## 프로젝트 경계
 
@@ -28,7 +28,7 @@ Rhiza 버전은 [go.mod](../go.mod)에 고정되어 있으며 latticedb-go는 v0
 
 fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `exposure` provider/action, application action/trust 또는 consent, role/action, exact exposure/resource binding은 자동 seed하지 않는다. 운영자가 기존 admin/org API와 application provisioning 절차로 이 state를 명시적으로 만들기 전에는 Exposure read가 deny되는 것이 정상적인 fail-closed 상태다. 이 provisioning은 새 table이나 migration을 요구하지 않는다.
 
-필드 권한용 테이블(`role_action_field_views`, `field_view_policy_audit_outbox`)은 Migration v13에서 `DROP TABLE`로 제거되었다. 시작 시 migration 전 `coarsePreflight`와 migration 후 검사를 모두 수행하여 `actions.visibility_granting`에 0이 아닌 값이 있거나, 기존 DB에 아직 남아 있는 `role_action_field_views`, `field_view_policy_audit_outbox`, field audit delivery/mask catalog/activation 테이블에 row가 하나라도 있으면 자동 삭제하거나 비활성화하지 않고 시작을 실패한다. 테이블이 없거나 비어 있는 것만 coarse 배포와 호환된다.
+필드 권한용 테이블(`role_action_field_views`, `field_view_policy_audit_outbox`)은 Migration v13에서 `DROP TABLE`로 제거되었고, `actions.visibility_granting` 컬럼도 Migration v14에서 `DROP COLUMN`으로 제거되었다. 시작 시 migration 전 `coarsePreflight`는 아직 `actions.visibility_granting` 컬럼이 존재하는 구버전 DB에서 0이 아닌 값이 있거나, 기존 DB에 아직 남아 있는 `role_action_field_views`, `field_view_policy_audit_outbox`, field audit delivery/mask catalog/activation 테이블에 row가 하나라도 있으면 자동 삭제하거나 비활성화하지 않고 시작을 실패한다. 테이블·컬럼이 없거나 비어 있는 것만 coarse 배포와 호환된다.
 
 ## Grant 테이블
 
@@ -48,7 +48,7 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 ### `organizations`
 
-테넌트와 권한 평가의 기본 단위. `business_no`는 외부 식별자 스냅샷이고, 내부 canonical key는 `id`다.
+테넌트와 권한 평가의 기본 단위. 내부 canonical key는 `id`다. 과거 미사용 컬럼 `business_no`는 Migration v14에서 제거되었으며, 법인 사업자등록번호는 `parties`와 `organization_party_links`로 관리한다.
 
 ### `parties`, `organization_party_links`
 
@@ -77,7 +77,7 @@ grant가 권한 판정 대상으로 인정하는 서비스 제공자 catalog. �
 
 PEP가 provider-native HTTP 요청을 권한 tuple로 고정할 때 사용하는 불변 HTTP capability catalog다. `provider_http_capability_sets`의 `(provider_id, generation)`은 1부터 연속 증가하며 canonical JSON과 digest를 보존한다. 같은 provider/digest를 다른 generation으로 재사용할 수 없고, 같은 generation의 byte-identical 재시도만 idempotent하다. capability는 canonical JSON에 한 번만 저장하며 enabled 상태도 불변 manifest 일부다. 최종 transaction은 저장된 JSON의 배열 형태, 항목 수, 필수 값, version/enabled/access mode 및 capability/version 중복을 검증한다. entry를 바꾸거나 끄려면 새 generation을 stage해야 한다.
 
-`provider_http_capability_active`는 유일한 publication pointer다. stage된 최대 generation을 자동으로 읽지 않으며, CAS activation/rollback이 가리킨 generation만 catalog fetch와 decision에 사용한다. `provider_http_capability_activations`는 pointer 이동을 append-only sequence와 전역 unique `activation_receipt_id`로 기록한다. activation 응답은 transaction 밖의 `MAX(sequence)`를 읽지 않고, 같은 transaction에서 삽입한 receipt ID로 자신의 sequence를 다시 읽으므로 뒤따른 activation과 혼동되지 않는다. rollback도 기존 generation row를 수정하지 않고 pointer만 이전 retained generation으로 이동한다. `application_consent_assertions`는 provider/action, generation CAS, active PEP 조건을 transaction 내부에서 fail closed시키는 임시 CHECK row이고 성공 시 비워진다.
+`provider_http_capability_active`는 유일한 publication pointer다. stage된 최대 generation을 자동으로 읽지 않으며, CAS activation/rollback이 가리킨 generation만 catalog fetch와 decision에 사용한다. `provider_http_capability_activations`는 pointer 이동을 append-only sequence와 전역 unique `activation_receipt_id`로 기록하며, `GET /api/v1/admin/providers/{providerId}/http-capability-activations` (`master` 키 또는 플랫폼 관리 Bearer `grant-management.admin.catalog.activations.read`, 최신 `activation_sequence DESC` 순, `limit` 최대 200건 및 `beforeSequence` 커서 페이지네이션 지원)로 감사 이력을 조회할 수 있다. activation 응답은 transaction 밖의 `MAX(sequence)`를 읽지 않고, 같은 transaction에서 삽입한 receipt ID로 자신의 sequence를 다시 읽으므로 뒤따른 activation과 혼동되지 않는다. rollback도 기존 generation row를 수정하지 않고 pointer만 이전 retained generation으로 이동한다. `application_consent_assertions`는 provider/action, generation CAS, active PEP 조건을 transaction 내부에서 fail closed시키는 임시 CHECK row이고 성공 시 비워진다.
 
 Grant는 capability에 provider origin을 저장하지 않는다. catalog에는 exact method, closed path template, access mode, action/resource tuple, bounded extractor와 닫힌 query/request/response policy DTO만 저장한다. Phase A path는 resource extractor가 명시적으로 모델링한 변수 하나만 허용하며 collection 같은 추가 변수는 거부한다. 실제 origin과 transport는 PEP 배포 설정 소유다. 기존 authority snapshot import는 capability를 생성하거나 활성화하지 않는다.
 
@@ -97,7 +97,7 @@ Logical snapshot envelope version 1 remains unchanged. The v7 schema digest iden
 
 V5 rebuilds both tables while retaining every existing binding and receipt. It removes the application foreign key, uniqueness, and NOT NULL constraints, and recreates `idx_provider_pep_clients_provider_lifecycle`. The provider foreign key and global PEP primary key remain. New bindings and receipts use NULL application metadata. This separates service identity from application lifecycle without rewriting historical evidence. V6 snapshot compatibility and the appended policy columns are described below.
 
-Exposure 같은 PEP service identity와 provider를 연결한다. `pep_client_id`는 전역 primary key라 다른 provider에 재결합할 수 없다. binding은 active/disabled/deleted lifecycle과 선택적 RFC3339 expiry를 가지며, application row와 독립적으로 fetch·decision에 사용할 수 있다. `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`가 service auth key의 정확한 identity를 고정하며 요청 body나 provider path가 이를 선택하지 못한다. 기존 `application_id` 열은 migration 전 binding/receipt 보존을 위한 nullable 역사 메타데이터이며 runtime 조회나 application lifecycle에 사용하지 않는다. PEP upsert body는 `lifecycle`과 선택적 `validUntil`을 받으며 `applicationId`는 거부한다. 모든 lifecycle 변경은 `provider_pep_client_receipts`에 별도 receipt를 추가하며 capability history를 변경하지 않는다.
+Exposure 같은 PEP service identity와 provider를 연결한다. `pep_client_id`는 전역 primary key라 다른 provider에 재결합할 수 없다. binding은 active/disabled/deleted lifecycle과 선택적 RFC3339 expiry를 가지며, application row와 독립적으로 fetch·decision에 사용할 수 있다. `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`가 service auth key의 정확한 identity를 고정하며 요청 body나 provider path가 이를 선택하지 못한다. 기존 `application_id` 열은 migration 전 binding/receipt 보존을 위한 nullable 역사 메타데이터이며 runtime 조회나 application lifecycle에 사용하지 않는다. PEP upsert body는 `lifecycle`과 선택적 `validUntil`을 받으며 `applicationId`는 거부한다. 모든 lifecycle 변경은 `provider_pep_client_receipts`에 별도 receipt를 추가하며 capability history를 변경하지 않고, `GET /ops/providers/{providerId}/enforcers/{pepClientId}/receipts` (`master` 키 전용, `idx_provider_pep_client_receipts_lookup` 기반 최신 `policy_revision DESC, changed_at DESC, receipt_id DESC` 순, `limit` 최대 200건 및 `beforeRevision` 커서 페이지네이션 지원)로 변경 감사 이력을 조회할 수 있다.
 
 V6는 [store_schema_pep_policy_v6.sql](../internal/grant/store_schema_pep_policy_v6.sql)을 여섯 번째 migration으로 추가한다. 기존 migration 1–5의 SQL과 checksum은 변경하지 않는다. 두 PEP 테이블에 다음 컬럼을 끝에 추가하며 테이블·인덱스·기존 canonical key는 유지한다.
 
@@ -120,7 +120,7 @@ V6는 [store_schema_pep_policy_v6.sql](../internal/grant/store_schema_pep_policy
 
 권한 엔진의 원본 데이터. `actions.provider_id`는 action을 제공하는 `service_providers.id`를 가리킨다. `actions.code`는 provider 안에서만 unique이며, 같은 code를 서로 다른 provider가 재사용할 수 있다. 실제 참조 key인 `actions.id`는 전역 PK라 grant provider는 기존처럼 code를 id로 쓰고, 외부 provider action은 provider/code 조합에서 정규화한 id를 사용한다.
 
-coarse 배포에서는 모든 action의 `visibility_granting`이 false여야 한다. bootstrap은 `organization.profile.read`를 포함해 모두 0으로 seed하고, provider action 관리 및 DB write boundary는 `visibility_granting = true` 요청을 write 전에 거부한다. `grantable_to_applications`와 application consent 의미는 그대로 유지한다.
+과거 필드 권한용 `actions.visibility_granting` 컬럼은 Migration v14에서 `DROP COLUMN`으로 제거되었다. `grantable_to_applications`와 application consent 의미는 그대로 유지한다.
 
 `role_bindings`는 `provider_id`, `resource_type`, `resource_id`를 함께 저장한다. grant 내부 조직 권한은 `provider_id = grant`, `resource_type = organization`, `resource_id = organizations.id`로 표현한다. 일반 외부 리소스는 해당 provider의 resource type/id를 그대로 저장하며, grant는 외부 리소스 존재 여부를 스키마에서 검증하지 않는다. 폐기된 Exposure 전용 mapping은 적용하지 않으며 범용 capability가 정의한 resource tuple을 사용한다.
 
@@ -129,13 +129,13 @@ grant 조직 간 권한은 active `agreements`가 있어야 cross-org binding을
 
 과거 `account` provider에 남아 있던 `organization.*` action과 `organization` resource binding은 schema migration에서 `grant` provider로 이동한다. 동일 logical binding이 이미 `grant`에 있으면 legacy `account` row의 active 상태와 agreement 참조를 `grant` row에 병합한 뒤 legacy row를 삭제한다.
 
-### `role_action_field_views`
+### `role_action_field_views` *(Migration v13에서 폐기)*
 
-보존된 field-authorization 스키마다. `(role_id, action_id, resource_type, schema_key, field_pointer)`가 저장 key이고 `view_mode`는 `real` 또는 `anonymized`만 허용한다. role과 action 및 해당 `role_actions` row를 외래 키로 참조하고 `(role_id, action_id, resource_type, schema_key)` 조회 index를 유지한다. 현재 coarse 배포에는 이 테이블의 관리 API, evaluator, startup cleanup이 없으며 row가 하나라도 있으면 호환성 검사가 시작을 막는다. 따라서 이 설명은 보존된 row shape과 관계를 문서화할 뿐 현재 활성 정책 계약을 뜻하지 않는다.
+과거 field-authorization 스키마였으며 Migration v13에서 `DROP TABLE`로 제거되었다.
 
-### `field_view_policy_audit_outbox`
+### `field_view_policy_audit_outbox` *(Migration v13에서 폐기)*
 
-보존된 필드 열람 정책 교체 audit outbox 스키마다. `event_id`가 primary key이고 `idempotency_key`는 unique이며 요청 hash, 조직/행위자/role/action 범위, resource/schema key, before/after JSON snapshot과 생성 시각 컬럼을 유지한다. 현재 coarse 배포는 이 outbox에 쓰거나 delivery worker를 시작하지 않으며 row가 하나라도 있으면 시작을 실패한다.
+과거 필드 열람 정책 교체 audit outbox 스키마였으며 Migration v13에서 `DROP TABLE`로 제거되었다.
 
 ### `applications`, `application_redirect_uris`, `application_actions`, `application_grants`, `application_grant_actions`
 
@@ -145,11 +145,11 @@ API/OAuth application와 사용자 consent grant. active grant unique 제약과 
 
 **릴레이션과 구조의 이유:** 이 운영 API는 기존 `application_actions` 관계만 추가하며 테이블이나 컬럼을 추가하지 않는다. 기존 action 연결, role 권한, 사용자 consent grant, trust 설정, identity 연결을 변경하지 않는다. 따라서 이미 신뢰된 앱에 필요한 capability 하나를 허용하면서 사용자의 별도 권한 검증을 유지한다. 조직 API의 trusted application action 변경은 계속 403으로 거부한다.
 
-PocketBase 모드에서는 조직 앱 생성 시 `provisioning_status = ready`, `rauthy_client_id = NULL`을 저장한다. 별도 OIDC client 생성 절차가 없기 때문이다. Rauthy와 Goauthy 모드에서는 provider client를 확인할 때까지 앱은 unprovisioned다. 이 상태는 인증 연동 준비만 뜻하며, `first_party = 0`과 `consent_policy = explicit` 및 application action·사용자 권한 검증은 그대로 유지한다.
+PocketBase 모드에서는 조직 앱 생성 시 `provisioning_status = ready`, `oauth_client_id = NULL`을 저장한다. 별도 OIDC client 생성 절차가 없기 때문이다. Rauthy와 Goauthy 모드에서는 provider client를 확인할 때까지 앱은 unprovisioned다. 이 상태는 인증 연동 준비만 뜻하며, `first_party = 0`과 `consent_policy = explicit` 및 application action·사용자 권한 검증은 그대로 유지한다.
 
-`applications.rauthy_client_id`는 호환성을 위해 보존한 기존 컬럼명이다. Rauthy와 Goauthy 모드의 새 조직 앱 생성은 IdP client ID를 발급하지 않고 NULL과 unprovisioned 상태를 저장한다. 플랫폼 PUT identity-binding의 읽기 전용 어댑터가 manifest를 검증한다. Goauthy는 설정된 application의 confidential bootstrap client만 지원하며 기존 introspection Basic 자격 증명으로 `/oidc/client-configuration`을 읽는다. 허용 `audience`에 resource가 포함되고 `default_aud`가 정확히 `[resource]`여야 한다. 성공 시 검증한 로컬 상태가 변하지 않았는지 트랜잭션에서 다시 확인하고 client ID와 ready를 원자 저장한다. 기존 검증 완료 데이터는 보존하며 준비된 앱을 다른 client ID로 재연결할 수 없다. Grant는 외부 클라이언트나 secret을 변경하지 않는다.
+`applications.oauth_client_id`는 Migration v14에서 기존 `rauthy_client_id`를 IdP 중립 이름으로 변경한 컬럼이다(JSON 필드명 `oauthClientId`). Rauthy와 Goauthy 모드의 새 조직 앱 생성은 IdP client ID를 발급하지 않고 NULL과 unprovisioned 상태를 저장한다. 플랫폼 PUT identity-binding의 읽기 전용 어댑터가 manifest를 검증한다. Goauthy는 설정된 application의 confidential bootstrap client만 지원하며 기존 introspection Basic 자격 증명으로 `/oidc/client-configuration`을 읽는다. 허용 `audience`에 resource가 포함되고 `default_aud`가 정확히 `[resource]`여야 한다. 성공 시 검증한 로컬 상태가 변하지 않았는지 트랜잭션에서 다시 확인하고 client ID와 ready를 원자 저장한다. 기존 검증 완료 데이터는 보존하며 준비된 앱을 다른 client ID로 재연결할 수 없다. Grant는 외부 클라이언트나 secret을 변경하지 않는다.
 
-`applications.rauthy_client_id`는 Rauthy client와 연결된 실제 값에 대해 전역 partial unique index를 가진다. legacy row의 `NULL`, 빈 문자열, SQLite 기본 `TRIM` 기준의 ASCII space-only 문자열은 미연결 값으로 보아 index와 migration 중복 검사에서 제외한다. 기본 `TRIM`이 제거하지 않는 탭 등의 문자는 실제 client id 문자로 간주해 unique 제약을 적용한다. application authz는 토큰에서 검증한 비어 있지 않은 `client_id`를 이 컬럼의 `ready` application에 정확히 하나 매핑하며, 같은 조직의 active/ready application이 아니면 fail closed한다.
+`applications.oauth_client_id`는 외부 OAuth/OIDC client와 연결된 실제 값에 대해 전역 partial unique index(`idx_applications_oauth_client_id_unique`)를 가진다. legacy row의 `NULL`, 빈 문자열, SQLite 기본 `TRIM` 기준의 ASCII space-only 문자열은 미연결 값으로 보아 index와 migration 중복 검사에서 제외한다. 기본 `TRIM`이 제거하지 않는 탭 등의 문자는 실제 client id 문자로 간주해 unique 제약을 적용한다. application authz는 토큰에서 검증한 비어 있지 않은 `client_id`를 이 컬럼의 `ready` application에 정확히 하나 매핑하며, 같은 조직의 active/ready application이 아니면 fail closed한다.
 
 `first_party = 1`과 `consent_policy = auto_approve`의 조합만 trusted application이다. 조직 API는 이 두 값을 생성·수정하지 못하며 master trust API만 동시에 승격하거나 해제한다. trust 승격은 기존 active explicit grant를 같은 트랜잭션에서 revoke해 trusted 상태에 explicit grant가 남지 않게 한다. trusted application의 조직 보안 설정 변경은 write boundary에서 거부된다. `security_mutation_token`과 `security_mutation_expires_at`은 action set 같은 권한 상태 변경과 trust 변경을 직렬화하는 10분 lease다. 정상·실패 경로에서는 token을 해제하고, 프로세스 중단 시에는 만료 뒤 다음 변경이 stale lease를 회수한다.
 
@@ -267,9 +267,6 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 - `roles.organization_id` -> `organizations.id`
 - `role_actions.role_id` -> `roles.id`
 - `role_actions.action_id` -> `actions.id`
-- `role_action_field_views.role_id` -> `roles.id`
-- `role_action_field_views.action_id` -> `actions.id`
-- `role_action_field_views.(role_id, action_id)` -> `role_actions.(role_id, action_id)`
 - `role_bindings.role_id` -> `roles.id`
 - `role_bindings.agreement_id` -> `agreements.id`
 - `role_bindings.subject_organization_id` -> `organizations.id`
@@ -292,12 +289,11 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 
 ## Go/Rhiza storage port
 
-현재 스키마는 Grant 테이블 36개(V8 기준 논리 snapshot 대상 33개, 내부 staging 1개,
-restore receipt 1개, CQRS 투영 `provider_authz_projection` 1개)와 명시적 인덱스 21개를 생성한다. 사용하지 않던 import/capability
-assertion 테이블 2개와 중복 capability projection, V2 authority snapshot 저장 기능을 제거했다.
+현재 스키마(Migration v14 기준)는 활성 Grant 테이블 31개(내부 staging `grant_import_payloads` 1개, 트랜잭션 검증용 `application_consent_assertions` 1개, CQRS 투영 `provider_authz_projection` 1개 포함)를 유지한다. 사용하지 않던 import/capability
+assertion 테이블 2개, 중복 capability projection, V2 authority snapshot 저장 기능, 그리고 Migration v13에서 폐기된 레거시 테이블 5개를 제거했다.
 실제 transaction 검증은 공통 `application_consent_assertions`를 계속 사용한다.
 membership, party 사업자번호, group membership, activation sequence/receipt의 중복 인덱스
-5개는 제거했지만 같은 키를 강제하는 PK/UNIQUE 제약은 유지한다.
+5개는 제거했지만 같은 키를 강제하는 PK/UNIQUE 제약은 유지한다. Migration v14에서는 `provider_pep_client_receipts` 조회용 `idx_provider_pep_client_receipts_lookup`과 `idx_applications_oauth_client_id_unique`를 유지한다.
 
 이번 정리는 호환성을 깨는 canonical schema 교체다. migration과 snapshot 버전 번호를
 올리거나 이전 DB/snapshot 변환기를 추가하지 않았다. 이전 Go DB는 migration checksum이
@@ -306,7 +302,7 @@ restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 �
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
 `grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)(`idx_role_bindings_resource_lookup` 및 migration 12에서 추가된 조직 단위 스코프 조회용 `idx_role_bindings_org_scope` 포함)에 정의되어 있다. Rhiza
-applies the 13 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist). Existing
+applies the 14 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist; migration 14 drops unused columns `organizations.business_no` and `actions.visibility_granting`, renames `applications.rauthy_client_id` to `applications.oauth_client_id` with `idx_applications_oauth_client_id_unique`, and adds `idx_provider_pep_client_receipts_lookup`). Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 
@@ -405,9 +401,9 @@ Patch Data `af6b560`의 최신 snapshot과 인증 분리 브랜치를 통합한 
 - 조직 생성은 `organizations`와 owner `organization_memberships`를 같은 트랜잭션으로 생성한다. 플랫폼 생성은 명시한 기존 활성 사용자를 owner로 삼고, 본인 생성은 검증된 현재 사용자를 새 조직의 owner로 삼는다. 어느 경로도 IdP 계정을 만들거나 기존 조직의 소유자를 덮어쓰지 않는다.
 - 구성원 제거는 `organization_memberships.status=inactive`로 이력을 남긴다. 해당 소속의 `group_memberships`, 해당 사용자와 소속 조직의 개인 `role_bindings`를 제거하고 조직 내 활성 `application_grants`를 revoked로 전환한다. owner 제거는 거절한다. 재등록은 기존 소속 row를 재활성화하지만 제거한 개인 권한·그룹·동의는 복원하지 않는다. 조직 전체 Binding은 제거 대상이 아니므로 재가입 후 적용될 수 있다.
 - 앱 비활성화는 기존 동의를 철회한다. 재활성화는 ready 연결이나 동의를 새로 만들어 주지 않는다. 앱 삭제는 grant actions, grants, requested actions, redirect manifest와 application을 함께 지운다. PEP binding의 역사 메타데이터는 앱 삭제를 막지 않으며 PEP lifecycle에도 영향을 주지 않는다. first-party 앱의 조직 단위 상태 변경·삭제는 거절한다. 외부 IdP 클라이언트는 변경하지 않는다.
-- 역할 삭제는 어떤 상태의 Binding이든 참조가 있으면 409다. 참조가 없을 때 `role_action_field_views`, `role_actions`, `roles`를 함께 제거한다. 조직 API는 전역 시스템 역할을 수정·삭제하지 않는다.
+- 역할 삭제는 어떤 상태의 Binding이든 참조가 있으면 409다. 참조가 없을 때 `role_actions`, `roles`를 함께 제거한다. 조직 API는 전역 시스템 역할을 수정·삭제하지 않는다.
 - 조직 관리자의 동의 철회는 row를 삭제하지 않고 `status`, `revoked_at`, `revoked_by_user_id`를 기록한다. 과거 Action 연결이 남아도 활성 동의가 아니므로 권한 판정에 사용되지 않는다.
-- identity binding은 기존 `rauthy_client_id`를 외부에서 할당한 검증 대상 client ID로 사용한다. 검증된 이름·종류·redirect manifest·상태와 조직 활성 여부·보안 변경 lease·전역 client ID 유일성을 트랜잭션으로 다시 검사한다. 이미 ready인 다른 연결로 교체하지 않는다. 기존 저장 데이터와 유일성 인덱스는 유지한다.
+- identity binding은 `applications.oauth_client_id`(Migration v14에서 `rauthy_client_id`에서 일반화)를 외부에서 할당한 검증 대상 client ID로 사용한다. 검증된 이름·종류·redirect manifest·상태와 조직 활성 여부·보안 변경 lease·전역 client ID 유일성(`idx_applications_oauth_client_id_unique`)을 트랜잭션으로 다시 검사한다. 이미 ready인 다른 연결로 교체하지 않는다. 기존 저장 데이터와 유일성 인덱스는 유지한다.
 
 구조의 이유는 소속 재활성화가 과거 개인 위임을 자동 복구하지 않도록 하고, 사용자 권한과 앱 동의의 별도 철회 의미를 보존하기 위해서다. 참조된 실행기 앱이나 역할을 암묵적으로 지우지 않아서 운영 권한의 의도하지 않은 소실을 막는다. 검증과 저장 사이의 manifest 변경도 ready 상태로 승인하지 않으며, Grant의 권한 객체 삭제가 IdP 계정 관리로 번지지 않는다.
 

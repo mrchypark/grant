@@ -17,6 +17,7 @@ DELETE /api/v1/orgs/{organizationId}/roles/{roleId}/actions/{actionId}
 GET /api/v1/admin/parties
 GET /api/v1/admin/parties/{partyId}
 GET /api/v1/admin/providers/{providerId}/actions
+GET /api/v1/admin/providers/{providerId}/http-capability-activations
 GET /api/v1/admin/providers/{providerId}/http-capability-active
 GET /api/v1/admin/providers/{providerId}/http-capability-generations/{generation}
 GET /api/v1/admin/users
@@ -46,6 +47,7 @@ GET /api/v2/grpc-capabilities/catalog/{providerId}
 GET /api/v2/http-capabilities/catalog/{providerId}
 GET /healthz
 GET /ops/providers/{providerId}/enforcers/{pepClientId}
+GET /ops/providers/{providerId}/enforcers/{pepClientId}/receipts
 GET /ops/storage-status
 GET /readyz
 PATCH /api/v1/admin/parties/{partyId}

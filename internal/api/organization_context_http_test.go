@@ -39,10 +39,10 @@ func TestOrganizationContextHTTPPolicy(t *testing.T) {
 	exec("INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-identity','fixture-user','jwks','','','fixtureuser0001','now','now','now')")
 	exec("INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('inventory','Inventory',1,'now','now')")
 	for _, code := range []string{"item.read", "app.only"} {
-		exec("INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES(?,'inventory',?,?,'low',0,1,'now','now')", "inventory."+code, code, code)
+		exec("INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES(?,'inventory',?,?,'low',1,'now','now')", "inventory."+code, code, code)
 	}
 	clientID := "fixture-app"
-	app := grant.Application{ID: "fixture-app", OrganizationID: "fixture-user", Slug: "fixture-app", Name: "Fixture", ApplicationType: "confidential", AppType: "server", RauthyClientID: &clientID, FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "fixture-user"}
+	app := grant.Application{ID: "fixture-app", OrganizationID: "fixture-user", Slug: "fixture-app", Name: "Fixture", ApplicationType: "confidential", AppType: "server", OAuthClientID: &clientID, FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "fixture-user"}
 	if err = store.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ func reactivateSetup(t *testing.T, ctx context.Context, s *Service) {
 			t.Fatal(err)
 		}
 	}
-	_, e := s.store.Exec(ctx, "INSERT OR IGNORE INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('grant-management.organization.reactivate','grant-management','organization.reactivate','Reactivate','high',0,1,?,?)", now, now)
+	_, e := s.store.Exec(ctx, "INSERT OR IGNORE INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('grant-management.organization.reactivate','grant-management','organization.reactivate','Reactivate','high',1,?,?)", now, now)
 	must(e)
 	_, e = s.store.Exec(ctx, "INSERT OR IGNORE INTO role_actions(role_id,action_id) VALUES('role-mgmt','grant-management.organization.reactivate')")
 	must(e)

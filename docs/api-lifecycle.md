@@ -72,7 +72,7 @@ Grant 변경을 검증한 후 관리 카탈로그를 새 세대로 생성하고,
 
 `GRANT_RAUTHY_CLIENT_READ_API_KEY`는 Rauthy 연결 검증에만 필요하며 없으면 해당 요청은 503이다. Goauthy는 기존 introspection client 자격 증명을 사용하며 별도 client-read API key를 요구하지 않는다. PocketBase 모드는 이전처럼 client ID 없이 ready이며 이 연결 API를 사용하지 않는다.
 
-검증 결과는 검증한 로컬 manifest·소속·상태가 여전히 같을 때만 원자적으로 저장한다. 다른 앱에 연결된 client ID, 준비된 앱의 다른 ID로 재연결, 비활성 조직·앱은 거절한다. 실패 시 ready로 바꾸지 않는다. 기존 검증 완료 데이터와 `rauthy_client_id` 컬럼은 보존하며 이름만 일반화하는 DB 변경은 수행하지 않는다.
+검증 결과는 검증한 로컬 manifest·소속·상태가 여전히 같을 때만 원자적으로 저장한다. 다른 앱에 연결된 client ID, 준비된 앱의 다른 ID로 재연결, 비활성 조직·앱은 거절한다. 실패 시 ready로 바꾸지 않는다. 기존 검증 완료 데이터는 보존하며, Migration v14에서 컬럼명을 `oauth_client_id`(JSON 필드 `oauthClientId`)로 일반화했다.
 
 내부 PEP 서비스는 application이 아니다. 배포는 기존 전역 `GRANT_APP_AUTH_KEY`와 `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`로 PEP identity를 고정하며 새 PEP별 키를 발급하지 않는다. 후보 계약의 master 전용 private `/ops/providers/{providerId}/enforcers/{pepClientId}`는 GET으로 비활성·만료 상태나 활성 catalog 부재에도 저장값과 `ETag`를 제공한다. PUT은 `lifecycle`, 선택적 `validUntil`, `authorizationMode`를 받으며 `applicationId`는 거부한다. 생성은 `If-None-Match: *`, 갱신은 GET의 `ETag`를 담은 `If-Match`가 필요하다. 선행 조건 누락은 428, stale은 412다.
 

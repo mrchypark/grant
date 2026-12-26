@@ -19,7 +19,7 @@ func TestPEPServiceIdentityIsIndependentOfApplicationOAuthClientID(t *testing.T)
 		t.Fatal(err)
 	}
 	oauthClientID := "grant-user-login"
-	app := Application{ID: "grant-internal", OrganizationID: "conalog-grant", Slug: "grant-internal", Name: "Grant internal PEP", ApplicationType: "confidential", AppType: "internal", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", RauthyClientID: &oauthClientID, CreatedByUserID: "conalog-grant"}
+	app := Application{ID: "grant-internal", OrganizationID: "conalog-grant", Slug: "grant-internal", Name: "Grant internal PEP", ApplicationType: "confidential", AppType: "internal", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", OAuthClientID: &oauthClientID, CreatedByUserID: "conalog-grant"}
 	if err := s.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestPEPServiceIdentityIsIndependentOfApplicationOAuthClientID(t *testing.T)
 		t.Fatal(err)
 	}
 	stored, err := s.GetApplicationWithConsistency(ctx, app.ID, ReadStrong)
-	if err != nil || pep.PepClientID == stored.ID || pep.PepClientID == ptrValue(stored.RauthyClientID) || ptrValue(stored.RauthyClientID) != oauthClientID {
+	if err != nil || pep.PepClientID == stored.ID || pep.PepClientID == ptrValue(stored.OAuthClientID) || ptrValue(stored.OAuthClientID) != oauthClientID {
 		t.Fatalf("PEP identity and user OAuth client must remain separate: pep=%+v app=%+v err=%v", pep, stored, err)
 	}
 }
@@ -263,5 +263,77 @@ func TestMigrateExistingSchemaDropsRetiredPatchDataTables(t *testing.T) {
 	defer s2.Close()
 	if err := s2.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate after reopening existing store failed: %v", err)
+	}
+}
+
+func TestMigrationV14SchemaCleanup(t *testing.T) {
+	ctx := context.Background()
+	s, err := OpenStore(ctx, Config{Database: DatabaseConfig{DataDir: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	for _, tc := range []struct {
+		table, col string
+		wantExists bool
+	}{
+		{"organizations", "business_no", false},
+		{"actions", "visibility_granting", false},
+		{"applications", "rauthy_client_id", false},
+		{"applications", "oauth_client_id", true},
+	} {
+		rows, err := s.Query(ctx, ReadStrong, "SELECT 1 FROM pragma_table_info('"+tc.table+"') WHERE name=?", tc.col)
+		if err != nil {
+			t.Fatalf("pragma_table_info(%s.%s): %v", tc.table, tc.col, err)
+		}
+		if got := len(rows) > 0; got != tc.wantExists {
+			t.Fatalf("%s.%s exists=%v, want %v", tc.table, tc.col, got, tc.wantExists)
+		}
+	}
+	oldIdx, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_applications_rauthy_client_id_unique'")
+	if err != nil || len(oldIdx) != 0 {
+		t.Fatalf("old rauthy index still exists: %v %v", oldIdx, err)
+	}
+	newIdx, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_applications_oauth_client_id_unique'")
+	if err != nil || len(newIdx) != 1 {
+		t.Fatalf("new oauth_client_id index missing: %v %v", newIdx, err)
+	}
+	receiptIdx, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_provider_pep_client_receipts_lookup'")
+	if err != nil || len(receiptIdx) != 1 {
+		t.Fatalf("pep receipt lookup index missing: %v %v", receiptIdx, err)
+	}
+
+	// Verify partial unique index allows NULL / empty / space-only oauth_client_id
+	// while rejecting duplicate non-empty oauth_client_id values.
+	now := nowString()
+	for _, q := range []string{
+		"INSERT INTO users(id,display_name,active,created_at) VALUES('u1','U1',1,'" + now + "')",
+		"INSERT INTO organizations(id,name,created_at,updated_at) VALUES('o1','O1','" + now + "','" + now + "')",
+		"INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) VALUES('a-null','o1','s1','A1','confidential','server',0,'explicit',1,'unprovisioned',NULL,'u1','" + now + "','" + now + "')",
+		"INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) VALUES('a-empty','o1','s2','A2','confidential','server',0,'explicit',1,'unprovisioned','','u1','" + now + "','" + now + "')",
+		"INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) VALUES('a-space','o1','s3','A3','confidential','server',0,'explicit',1,'unprovisioned','   ','u1','" + now + "','" + now + "')",
+		"INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) VALUES('a-bound-1','o1','s4','A4','confidential','server',0,'explicit',1,'ready','client-1','u1','" + now + "','" + now + "')",
+	} {
+		if _, err := s.Exec(ctx, q); err != nil {
+			t.Fatalf("seed application %q: %v", q, err)
+		}
+	}
+	if _, err := s.Exec(ctx, "INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) VALUES('a-bound-dup','o1','s5','A5','confidential','server',0,'explicit',1,'ready','client-1','u1','"+now+"','"+now+"')"); err == nil {
+		t.Fatal("expected duplicate non-empty oauth_client_id to fail unique index")
+	}
+
+	// Verify coarsePreflight fails closed when a pre-v14 actions table has visibility_granting<>0.
+	if _, err := s.Exec(ctx, "ALTER TABLE actions ADD COLUMN visibility_granting INTEGER NOT NULL DEFAULT 0"); err != nil {
+		t.Fatalf("re-add legacy visibility_granting: %v", err)
+	}
+	if _, err := s.Exec(ctx, "INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('legacy-p','Legacy',1,'"+now+"','"+now+"')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, "INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('legacy-p.v','legacy-p','v','V','low',1,0,'"+now+"','"+now+"')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.coarsePreflight(ctx, ReadStrong); err == nil {
+		t.Fatal("expected coarsePreflight to fail closed on visibility_granting<>0")
 	}
 }

@@ -264,7 +264,7 @@ func testBatchDecisionRequiresRootAndEveryChild(t *testing.T, orgless bool) {
 		t.Fatal(err)
 	}
 	client := "batch-client"
-	app := Application{ID: "batch-app", OrganizationID: "conalog-grant", Slug: "batch-app", Name: "Batch", RauthyClientID: &client, ApplicationType: "confidential", AppType: "server", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "conalog-grant"}
+	app := Application{ID: "batch-app", OrganizationID: "conalog-grant", Slug: "batch-app", Name: "Batch", OAuthClientID: &client, ApplicationType: "confidential", AppType: "server", FirstParty: true, ConsentPolicy: "auto_approve", Active: true, ProvisioningStatus: "ready", CreatedByUserID: "conalog-grant"}
 	if err = store.InsertApplicationWithRedirectURI(ctx, app, nil); err != nil {
 		t.Fatal(err)
 	}

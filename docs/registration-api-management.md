@@ -35,7 +35,7 @@ Provider 생성·수정 분리, 액션 전체 교체, 조직별 Application 생�
 액션 정의 예시는 다음과 같다. 실제 전체 교체 요청에서는 다른 유지 대상 액션도 함께 전송한다.
 
 ```json
-{"actions":[{"id":"patch-data.plant.read","code":"plant.read","name":"Read plant","riskLevel":"high","visibilityGranting":false,"grantableToApplications":true}]}
+{"actions":[{"id":"patch-data.plant.read","code":"plant.read","name":"Read plant","riskLevel":"high","grantableToApplications":true}]}
 ```
 
 활성 catalog에서 액션을 제거하려면 해당 액션을 참조하지 않는 다음 catalog를 먼저 stage·activate한 후 액션 전체 교체를 수행한다. 액션 참조는 일반 capability뿐 아니라 catalog가 선언하는 관련 응답과 배치 계약도 검증 대상이다.
@@ -63,7 +63,7 @@ Provider 생성·수정 분리, 액션 전체 교체, 조직별 Application 생�
 | 역할 액션 | PUT/DELETE `/api/v1/orgs/{organizationId}/roles/{roleId}/actions/{actionId}` | 본문 없이 단일 연결 추가·제거, 204 |
 | 앱 액션 | PUT/DELETE `/api/v1/orgs/{organizationId}/apps/{applicationId}/actions/{actionId}` | 본문 없이 단일 연결 추가·제거, 204 |
 
-PATCH는 `name`, `description`, `riskLevel`, `visibilityGranting`, `grantableToApplications`, `consentLabel`, `consentDescription`을 받는다. `id`, `code`, `providerId`는 변경할 수 없다. 생략한 필드는 유지하며 nullable 문자열에 `null`을 보내면 값을 제거한다. `visibilityGranting=true`는 현재 지원하지 않는다. 같은 필드를 동시에 PATCH하면 나중에 실행된 트랜잭션의 값이 남는다.
+PATCH는 `name`, `description`, `riskLevel`, `grantableToApplications`, `consentLabel`, `consentDescription`을 받는다. `id`, `code`, `providerId`는 변경할 수 없다. 생략한 필드는 유지하며 nullable 문자열에 `null`을 보내면 값을 제거한다. 같은 필드를 동시에 PATCH하면 나중에 실행된 트랜잭션의 값이 남는다.
 
 Provider·역할·앱의 `GET .../actions` 응답에서 `ETag`를 얻는다. 전체 교체 `PUT .../actions`에는 정확한 값을 `If-Match`로 보낸다. 조건이 없으면 428, GET 이후 상태가 달라지면 412다. 실패 시 다시 GET하여 변경 내용을 병합한 뒤 요청한다. `PUT`의 전체 교체 의미는 유지하며 무조건 재시도해서 다른 변경을 덮어쓰지 않는다.
 

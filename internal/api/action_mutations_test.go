@@ -41,7 +41,7 @@ func TestOwnerScopedOperableActionHTTPContract(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &action); err != nil {
 		t.Fatal(err)
 	}
-	if action.ID != "operable."+code || action.GrantableToApplications || action.VisibilityGranting {
+	if action.ID != "operable."+code || action.GrantableToApplications {
 		t.Fatalf("unexpected action: %+v", action)
 	}
 	item := path + "/" + action.ID
@@ -78,7 +78,7 @@ func TestProviderActionHTTPPreconditionsAndPatch(t *testing.T) {
 	request("PUT", path, `{"actions":[]}`, "", 428)
 	request("PUT", path, `{"actions":[]}`, `"stale"`, 412)
 	request("PUT", path, `{"actions":[]}`, tag, 200)
-	request("POST", path, `{"id":"read","code":"read","name":"Read","riskLevel":"low","visibilityGranting":false,"grantableToApplications":true}`, "", 201)
+	request("POST", path, `{"id":"read","code":"read","name":"Read","riskLevel":"low","grantableToApplications":true}`, "", 201)
 	request("PUT", path, `{"actions":[]}`, tag, 412)
 	item := path + "/actions-test.read"
 	response := request("PATCH", item, `{"name":"Read one","description":null}`, "", 200)

@@ -324,7 +324,7 @@ func newPrincipalExposureSystemWithDB(t *testing.T, ctx context.Context, configu
 		{"INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,last_seen_at,created_at,updated_at) VALUES('fixture-user-identity','fixture-user','jwks','','','resource-owner','now','now','now')", nil},
 		{"INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) VALUES('fixture-member','fixture-owner','fixture-user','member','active','now','now')", nil},
 		{"INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('fixture-provider','Inventory',1,'now','now')", nil},
-		{"INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('fixture-provider.item.read','fixture-provider','item.read','Read','low',0,1,'now','now')", nil},
+		{"INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('fixture-provider.item.read','fixture-provider','item.read','Read','low',1,'now','now')", nil},
 		{"INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('fixture-reader','fixture-owner','fixture-reader','Reader','now','now')", nil},
 		{"INSERT INTO role_actions(role_id,action_id) VALUES('fixture-reader','fixture-provider.item.read')", nil},
 		{"INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('fixture-resource-reader','user','fixture-user','fixture-owner','fixture-provider','item','allowed','fixture-reader','active','fixture-owner','now','now')", nil},
@@ -394,7 +394,7 @@ func (f *principalExposureSystem) publishManagement(t *testing.T) string {
 			continue
 		}
 		found = true
-		if _, err := f.store.Exec(f.ctx, "INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES(?,?,?,?,?,0,?,'now','now')", action.ID, action.ProviderID, action.Code, action.Name, action.RiskLevel, action.GrantableToApplications); err != nil {
+		if _, err := f.store.Exec(f.ctx, "INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES(?,?,?,?,?,?,'now','now')", action.ID, action.ProviderID, action.Code, action.Name, action.RiskLevel, action.GrantableToApplications); err != nil {
 			t.Fatal(err)
 		}
 	}

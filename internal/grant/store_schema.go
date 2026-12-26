@@ -88,6 +88,14 @@ DROP TABLE IF EXISTS grant_restore_activation;
 DROP TABLE IF EXISTS role_action_field_views;
 DROP TABLE IF EXISTS field_view_policy_audit_outbox;`
 
+const cleanupSchemaV14SQL = `
+ALTER TABLE organizations DROP COLUMN business_no;
+ALTER TABLE actions DROP COLUMN visibility_granting;
+DROP INDEX IF EXISTS idx_applications_rauthy_client_id_unique;
+ALTER TABLE applications RENAME COLUMN rauthy_client_id TO oauth_client_id;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_oauth_client_id_unique ON applications (oauth_client_id) WHERE oauth_client_id IS NOT NULL AND TRIM(oauth_client_id) <> '';
+CREATE INDEX IF NOT EXISTS idx_provider_pep_client_receipts_lookup ON provider_pep_client_receipts (provider_id, pep_client_id, policy_revision DESC, changed_at DESC, receipt_id DESC);`
+
 func (s *Store) Migrate(ctx context.Context) error {
 	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
 		return e
@@ -122,6 +130,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "drop retired legacy tables", Statements: dropLegacy})
+	var cleanupV14 []Statement
+	for _, q := range strings.Split(cleanupSchemaV14SQL, ";") {
+		if strings.TrimSpace(q) != "" {
+			cleanupV14 = append(cleanupV14, Statement{SQL: q})
+		}
+	}
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "cleanup unused columns and generalize oauth_client_id", Statements: cleanupV14})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {
@@ -157,15 +172,11 @@ var errSchemaIncomplete = errors.New("required schema objects (gRPC capability /
 
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	rows, err := s.Query(ctx, consistency, `SELECT
- (SELECT COUNT(*) FROM actions WHERE visibility_granting<>0) AS invalid,
  (SELECT COUNT(*) FROM sqlite_schema WHERE
  (type='table' AND name IN ('provider_grpc_capability_sets','provider_grpc_capability_active','provider_authz_projection')) OR
  (type='trigger' AND tbl_name='actions' AND name IN ('provider_grpc_active_action_delete','provider_grpc_active_action_rekey'))) AS grpc_objects`)
 	if err != nil {
 		return err
-	}
-	if rowInt(rows[0], "invalid") != 0 {
-		return fmt.Errorf("active legacy field authorization is incompatible with coarse deployment")
 	}
 	if rowInt(rows[0], "grpc_objects") != 5 {
 		return errSchemaIncomplete
@@ -181,6 +192,13 @@ func (s *Store) coarsePreflight(ctx context.Context, consistency string) error {
 		table := rowString(r, "name")
 		query := "SELECT COUNT(*) AS n FROM " + quoteIdentifier(table)
 		if table == "actions" {
+			cols, e := s.Query(ctx, consistency, "SELECT 1 FROM pragma_table_info('actions') WHERE name='visibility_granting'")
+			if e != nil {
+				return e
+			}
+			if len(cols) == 0 {
+				continue
+			}
 			query += " WHERE visibility_granting<>0"
 		}
 		counts, e := s.Query(ctx, consistency, query)

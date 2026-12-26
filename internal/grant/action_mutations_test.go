@@ -89,7 +89,7 @@ func TestOperableCustomActionsAreOwnerAndOrganizationScoped(t *testing.T) {
 	}
 	code := operableCustomNamespace("owner") + "calendar.event.create"
 	a, err := s.CreateOperableCustomActionAuthorized(ctx, "owner", "owner", CustomActionInput{Code: code, Name: "Create event", RiskLevel: "medium"})
-	if err != nil || a.ID != "operable."+code || a.GrantableToApplications || a.VisibilityGranting {
+	if err != nil || a.ID != "operable."+code || a.GrantableToApplications {
 		t.Fatalf("created action: %+v %v", a, err)
 	}
 	patch := CustomActionPatch{Name: stringPtr("Create calendar event")}

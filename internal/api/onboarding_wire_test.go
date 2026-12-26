@@ -45,7 +45,7 @@ func TestOnboardingHTTPDecisionAndManagementFlow(t *testing.T) {
 	if _, err = svc.CreateApplication(ctx, "seed", "seed", grant.CreateApplicationInput{ID: "onboarding-app", Slug: "onboarding-app", Name: "Onboarding", ApplicationType: "confidential", AppType: "internal", Active: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Exec(ctx, "UPDATE applications SET rauthy_client_id='onboarding-app',provisioning_status='ready' WHERE id='onboarding-app'"); err != nil {
+	if _, err = store.Exec(ctx, "UPDATE applications SET oauth_client_id='onboarding-app',provisioning_status='ready' WHERE id='onboarding-app'"); err != nil {
 		t.Fatal(err)
 	}
 	ids := make([]string, 0, len(actions))

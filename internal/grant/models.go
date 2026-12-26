@@ -11,7 +11,6 @@ type HealthStatus struct {
 type Organization struct {
 	ID            string  `json:"id"`
 	PartyID       *string `json:"partyId,omitempty"`
-	BusinessNo    *string `json:"businessNo,omitempty"`
 	Name          string  `json:"name"`
 	InactivatedAt *string `json:"inactivatedAt,omitempty"`
 }
@@ -105,7 +104,6 @@ type Action struct {
 	Name                    string          `json:"name"`
 	Description             *string         `json:"description,omitempty"`
 	RiskLevel               ActionRiskLevel `json:"riskLevel"`
-	VisibilityGranting      bool            `json:"visibilityGranting"`
 	GrantableToApplications bool            `json:"grantableToApplications"`
 	ConsentLabel            *string         `json:"consentLabel,omitempty"`
 	ConsentDescription      *string         `json:"consentDescription,omitempty"`
@@ -140,7 +138,7 @@ type Application struct {
 	ConsentPolicy      ApplicationConsentPolicy      `json:"consentPolicy"`
 	Active             bool                          `json:"active"`
 	ProvisioningStatus ApplicationProvisioningStatus `json:"provisioningStatus"`
-	RauthyClientID     *string                       `json:"rauthyClientId,omitempty"`
+	OAuthClientID      *string                       `json:"oauthClientId,omitempty"`
 	CreatedByUserID    string                        `json:"createdByUserId"`
 }
 

@@ -13,7 +13,7 @@ func TestProviderCustomActionOwnership(t *testing.T) {
 	}
 	input := CustomActionInput{Code: operable.Code, Name: "Independent", RiskLevel: "low"}
 	a, err := s.CreateCustomActionAuthorized(ctx, "owner", "owner", provider, input)
-	if err != nil || a.ID != provider+"."+operable.Code || a.ID == operable.ID || a.GrantableToApplications || a.VisibilityGranting {
+	if err != nil || a.ID != provider+"."+operable.Code || a.ID == operable.ID || a.GrantableToApplications {
 		t.Fatalf("provider identity/defaults: %+v %v", a, err)
 	}
 	ownershipMember(t, ctx, s, "next-owner")

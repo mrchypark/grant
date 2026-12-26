@@ -143,6 +143,61 @@ func (s *Store) ProviderPepClientAdmin(ctx context.Context, p, id string) (Provi
 	}
 	return decodeRow[ProviderPepClient](rows[0])
 }
+func normalizeReceiptLimit(limit int) int {
+	if limit <= 0 || limit > 200 {
+		return 200
+	}
+	return limit
+}
+func (s *Store) ListProviderPepClientReceiptsAdmin(ctx context.Context, p, id string, beforeRevision *int64, limit int) ([]ProviderPepClientReceipt, error) {
+	limit = normalizeReceiptLimit(limit)
+	query := "SELECT * FROM provider_pep_client_receipts WHERE provider_id=? AND pep_client_id=?"
+	args := []any{p, id}
+	if beforeRevision != nil {
+		query += " AND policy_revision<?"
+		args = append(args, *beforeRevision)
+	}
+	query += " ORDER BY policy_revision DESC, changed_at DESC, receipt_id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.Query(ctx, ReadStrong, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		existing, err := s.Query(ctx, ReadStrong, "SELECT pep_client_id FROM provider_pep_clients WHERE provider_id=? AND pep_client_id=?", p, id)
+		if err != nil {
+			return nil, err
+		}
+		if len(existing) == 0 {
+			return nil, serviceError(404, "PEP policy not found")
+		}
+		return []ProviderPepClientReceipt{}, nil
+	}
+	return decodeRows[ProviderPepClientReceipt](rows)
+}
+func (s *Store) ListHttpCapabilityActivationsAdmin(ctx context.Context, p string, beforeSequence *int64, limit int) ([]HttpCapabilityActivation, error) {
+	providers, err := s.Query(ctx, ReadStrong, "SELECT id FROM service_providers WHERE id=?", p)
+	if err != nil {
+		return nil, err
+	}
+	if len(providers) == 0 {
+		return nil, serviceError(404, "service provider not found")
+	}
+	limit = normalizeReceiptLimit(limit)
+	query := "SELECT * FROM provider_http_capability_activations WHERE provider_id=?"
+	args := []any{p}
+	if beforeSequence != nil {
+		query += " AND activation_sequence<?"
+		args = append(args, *beforeSequence)
+	}
+	query += " ORDER BY activation_sequence DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.Query(ctx, ReadStrong, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRows[HttpCapabilityActivation](rows)
+}
 func (s *Store) ProviderPepClient(ctx context.Context, p, id string) (ProviderPepClient, error) {
 	r, e := s.Query(ctx, ReadStrong, "SELECT pc.* FROM provider_pep_clients pc JOIN service_providers sp ON sp.id=pc.provider_id AND sp.active=1 WHERE pc.provider_id=? AND pc.pep_client_id=?", p, id)
 	if e != nil {

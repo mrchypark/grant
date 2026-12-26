@@ -44,7 +44,7 @@ func TestOwnerCustomActionEligibilityHTTP(t *testing.T) {
 			if err := json.Unmarshal(created.Body.Bytes(), &a); err != nil {
 				t.Fatal(err)
 			}
-			if a.ID != provider+"."+a.Code || a.GrantableToApplications || a.VisibilityGranting {
+			if a.ID != provider+"."+a.Code || a.GrantableToApplications {
 				t.Fatalf("unexpected custom action: %+v", a)
 			}
 			item := path + "/" + a.ID

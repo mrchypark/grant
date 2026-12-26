@@ -19,7 +19,7 @@ type ActionSnapshot struct {
 	state string
 }
 
-const actionJSON = `json_object('id',a.id,'providerId',a.provider_id,'code',a.code,'name',a.name,'description',a.description,'riskLevel',a.risk_level,'visibilityGranting',json(CASE WHEN a.visibility_granting THEN 'true' ELSE 'false' END),'grantableToApplications',json(CASE WHEN a.grantable_to_applications THEN 'true' ELSE 'false' END),'consentLabel',a.consent_label,'consentDescription',a.consent_description,'createdAt',a.created_at,'updatedAt',a.updated_at)`
+const actionJSON = `json_object('id',a.id,'providerId',a.provider_id,'code',a.code,'name',a.name,'description',a.description,'riskLevel',a.risk_level,'grantableToApplications',json(CASE WHEN a.grantable_to_applications THEN 'true' ELSE 'false' END),'consentLabel',a.consent_label,'consentDescription',a.consent_description,'createdAt',a.created_at,'updatedAt',a.updated_at)`
 
 func actionArraySQL(filter string) string {
 	return `SELECT COALESCE(json_group_array(json(item)),'[]') FROM (SELECT ` + actionJSON + ` AS item FROM actions a WHERE ` + filter + ` ORDER BY a.code,a.id)`

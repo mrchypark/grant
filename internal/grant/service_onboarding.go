@@ -91,7 +91,7 @@ func (s *Service) resolveOnboardingContext(ctx context.Context, token, action st
 	if !app.Active || app.ProvisioningStatus != "ready" || !app.FirstParty || app.ConsentPolicy != "auto_approve" {
 		return applicationAuthorizationContext{}, serviceError(403, "trusted onboarding application required")
 	}
-	if identity.ClientID == "" || identity.ClientID != ptrValue(app.RauthyClientID) {
+	if identity.ClientID == "" || identity.ClientID != ptrValue(app.OAuthClientID) {
 		return applicationAuthorizationContext{}, serviceError(403, "onboarding application mismatch")
 	}
 	rows, err := s.store.Query(ctx, ReadStrong, `SELECT 1 FROM application_actions aa JOIN actions a ON a.id=aa.action_id AND a.provider_id='grant-management' AND a.grantable_to_applications=1 JOIN service_providers p ON p.id=a.provider_id AND p.active=1 JOIN organizations o ON o.id=? AND o.inactivated_at IS NULL WHERE aa.application_id=? AND aa.action_id=?`, app.OrganizationID, app.ID, action)

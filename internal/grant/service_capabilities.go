@@ -38,6 +38,9 @@ func (s *Service) ActivateHttpCapabilityGenerationAdmin(ctx context.Context, pro
 func (s *Service) ActiveHttpCapabilityCatalogAdmin(ctx context.Context, provider string) (AdminHttpCapabilityCatalog, error) {
 	return s.store.ActiveHttpCapabilityCatalogAdmin(ctx, provider)
 }
+func (s *Service) ListHttpCapabilityActivationsAdmin(ctx context.Context, provider string, beforeSequence *int64, limit int) ([]HttpCapabilityActivation, error) {
+	return s.store.ListHttpCapabilityActivationsAdmin(ctx, provider, beforeSequence, limit)
+}
 func (s *Service) SetProviderPepClientAdmin(ctx context.Context, provider, pep string, v UpsertProviderPepClient) (ProviderPepClient, error) {
 	out, err := s.store.UpsertProviderPepClient(ctx, provider, pep, ManagementActorFromContext(ctx), v)
 	if err == nil {
@@ -64,6 +67,9 @@ func (s *Service) configuredPEP(ctx context.Context, provider string) (ProviderP
 }
 func (s *Service) GetProviderPepClientAdmin(ctx context.Context, provider, pep string) (ProviderPepClient, error) {
 	return s.store.ProviderPepClientAdmin(ctx, provider, pep)
+}
+func (s *Service) ListProviderPepClientReceiptsAdmin(ctx context.Context, provider, pep string, beforeRevision *int64, limit int) ([]ProviderPepClientReceipt, error) {
+	return s.store.ListProviderPepClientReceiptsAdmin(ctx, provider, pep, beforeRevision, limit)
 }
 func (s *Service) SetProviderPepClientAdminConditional(ctx context.Context, provider, pep string, v UpsertProviderPepClient, expectedRevision *int64) (ProviderPepClient, error) {
 	out, err := s.store.UpsertProviderPepClientConditional(ctx, provider, pep, ManagementActorFromContext(ctx), v, expectedRevision)

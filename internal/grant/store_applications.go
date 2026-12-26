@@ -35,7 +35,7 @@ func (s *Store) ListApplicationsForOrganizationWithConsistency(ctx context.Conte
 }
 func (s *Store) InsertApplicationWithRedirectURI(ctx context.Context, a Application, uri *string) error {
 	now := nowString()
-	ss := []Statement{{SQL: "INSERT INTO applications(id,organization_id,slug,name,description,application_type,app_type,first_party,consent_policy,active,provisioning_status,rauthy_client_id,created_by_user_id,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM organizations o JOIN users u ON u.id=? JOIN organization_memberships m ON m.organization_id=o.id AND m.user_id=u.id WHERE o.id=? AND o.inactivated_at IS NULL AND u.active=1 AND m.status='active'", Args: []any{a.ID, a.OrganizationID, a.Slug, a.Name, a.Description, a.ApplicationType, a.AppType, a.FirstParty, a.ConsentPolicy, a.Active, a.ProvisioningStatus, a.RauthyClientID, a.CreatedByUserID, now, now, a.CreatedByUserID, a.OrganizationID}, ExpectedRowsAffected: requireOne()}}
+	ss := []Statement{{SQL: "INSERT INTO applications(id,organization_id,slug,name,description,application_type,app_type,first_party,consent_policy,active,provisioning_status,oauth_client_id,created_by_user_id,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM organizations o JOIN users u ON u.id=? JOIN organization_memberships m ON m.organization_id=o.id AND m.user_id=u.id WHERE o.id=? AND o.inactivated_at IS NULL AND u.active=1 AND m.status='active'", Args: []any{a.ID, a.OrganizationID, a.Slug, a.Name, a.Description, a.ApplicationType, a.AppType, a.FirstParty, a.ConsentPolicy, a.Active, a.ProvisioningStatus, a.OAuthClientID, a.CreatedByUserID, now, now, a.CreatedByUserID, a.OrganizationID}, ExpectedRowsAffected: requireOne()}}
 	if uri != nil {
 		ss = append(ss, Statement{SQL: "INSERT INTO application_redirect_uris(application_id,redirect_uri,created_at) VALUES(?,?,?)", Args: []any{a.ID, *uri, now}})
 	}
@@ -128,7 +128,7 @@ func (s *Store) SetApplicationTrust(ctx context.Context, id, org string, trusted
 }
 
 // BindApplicationIdentity commits only the exact application manifest verified
-// by the IdP adapter. The legacy column name is retained for existing databases.
+// by the IdP adapter.
 func (s *Store) BindApplicationIdentity(ctx context.Context, a Application, clientID string, uri *string) (Application, error) {
 	now := nowString()
 	uriCount := 0
@@ -136,9 +136,9 @@ func (s *Store) BindApplicationIdentity(ctx context.Context, a Application, clie
 		uriCount = 1
 	}
 	ss := []Statement{
-		assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM applications WHERE rauthy_client_id=? AND id<>?)", clientID, a.ID),
+		assertion("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM applications WHERE oauth_client_id=? AND id<>?)", clientID, a.ID),
 		assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM application_redirect_uris WHERE application_id=?)=? AND NOT EXISTS(SELECT 1 FROM application_redirect_uris WHERE application_id=? AND redirect_uri<>?)", a.ID, uriCount, a.ID, ptrValue(uri)),
-		{SQL: "UPDATE applications SET rauthy_client_id=?,provisioning_status='ready',updated_at=? WHERE id=? AND organization_id=? AND active=1 AND name=? AND application_type=? AND app_type=? AND provisioning_status=? AND rauthy_client_id IS ? AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?) AND EXISTS(SELECT 1 FROM organizations WHERE id=? AND inactivated_at IS NULL)", Args: []any{clientID, now, a.ID, a.OrganizationID, a.Name, a.ApplicationType, a.AppType, a.ProvisioningStatus, a.RauthyClientID, now, a.OrganizationID}, ExpectedRowsAffected: requireOne()},
+		{SQL: "UPDATE applications SET oauth_client_id=?,provisioning_status='ready',updated_at=? WHERE id=? AND organization_id=? AND active=1 AND name=? AND application_type=? AND app_type=? AND provisioning_status=? AND oauth_client_id IS ? AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?) AND EXISTS(SELECT 1 FROM organizations WHERE id=? AND inactivated_at IS NULL)", Args: []any{clientID, now, a.ID, a.OrganizationID, a.Name, a.ApplicationType, a.AppType, a.ProvisioningStatus, a.OAuthClientID, now, a.OrganizationID}, ExpectedRowsAffected: requireOne()},
 	}
 	if err := s.Transaction(ctx, ss); err != nil {
 		return Application{}, err

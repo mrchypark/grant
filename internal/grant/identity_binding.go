@@ -23,7 +23,7 @@ func (s *Service) BindApplicationIdentityAdmin(ctx context.Context, org, id stri
 	if !a.Active {
 		return Application{}, serviceError(409, "application is inactive")
 	}
-	if a.ProvisioningStatus == "ready" && ptrValue(a.RauthyClientID) != clientID {
+	if a.ProvisioningStatus == "ready" && ptrValue(a.OAuthClientID) != clientID {
 		return Application{}, serviceError(409, "ready application identity cannot be rebound")
 	}
 	return Application{}, serviceError(409, "configured identity provider does not support client binding verification")

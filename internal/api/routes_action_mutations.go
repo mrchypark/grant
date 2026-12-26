@@ -69,5 +69,5 @@ func (s *Server) actionMutationRoutes() {
 }
 
 func providerActionValue(provider string, a providerAction) grant.Action {
-	return grant.Action{ID: a.ID, ProviderID: provider, Code: a.Code, Name: a.Name, Description: a.Description, RiskLevel: a.RiskLevel, VisibilityGranting: a.VisibilityGranting, GrantableToApplications: a.GrantableToApplications, ConsentLabel: a.ConsentLabel, ConsentDescription: a.ConsentDescription}
+	return grant.Action{ID: a.ID, ProviderID: provider, Code: a.Code, Name: a.Name, Description: a.Description, RiskLevel: a.RiskLevel, GrantableToApplications: a.GrantableToApplications, ConsentLabel: a.ConsentLabel, ConsentDescription: a.ConsentDescription}
 }

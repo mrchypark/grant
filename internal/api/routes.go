@@ -48,7 +48,7 @@ func (s *Server) routes() {
 	s.route("POST", "/api/v1/admin/providers", "master", true, 201, body(false, func(r *request, v grant.ServiceProvider) (any, error) {
 		return s.service.CreateServiceProviderAdmin(r.Context(), v)
 	}))
-	s.route("PUT", "/api/v1/admin/providers/{providerId}/actions", "master", true, 200, body(false, s.replaceProviderActions))
+	s.route("PUT", "/api/v1/admin/providers/{providerId}/actions", "master", true, 200, body(true, s.replaceProviderActions))
 	s.route("GET", "/api/v1/admin/providers/{providerId}/actions", "master", true, 200, func(r *request) (any, error) {
 		return snapshotResult(s.service.ProviderActionsSnapshot(r.Context(), r.PathValue("providerId")))
 	})
@@ -212,7 +212,6 @@ type providerAction struct {
 	Name                    string  `json:"name"`
 	Description             *string `json:"description"`
 	RiskLevel               string  `json:"riskLevel"`
-	VisibilityGranting      bool    `json:"visibilityGranting"`
 	GrantableToApplications bool    `json:"grantableToApplications"`
 	ConsentLabel            *string `json:"consentLabel"`
 	ConsentDescription      *string `json:"consentDescription"`
@@ -224,10 +223,7 @@ type providerActions struct {
 func (s *Server) replaceProviderActions(r *request, v providerActions) (any, error) {
 	out := make([]grant.Action, len(v.Actions))
 	for i, a := range v.Actions {
-		if a.VisibilityGranting {
-			return nil, failure(400, "visibilityGranting=true is not supported by the coarse authorization API")
-		}
-		out[i] = grant.Action{ID: a.ID, ProviderID: r.PathValue("providerId"), Code: a.Code, Name: a.Name, Description: a.Description, RiskLevel: a.RiskLevel, VisibilityGranting: a.VisibilityGranting, GrantableToApplications: a.GrantableToApplications, ConsentLabel: a.ConsentLabel, ConsentDescription: a.ConsentDescription}
+		out[i] = grant.Action{ID: a.ID, ProviderID: r.PathValue("providerId"), Code: a.Code, Name: a.Name, Description: a.Description, RiskLevel: a.RiskLevel, GrantableToApplications: a.GrantableToApplications, ConsentLabel: a.ConsentLabel, ConsentDescription: a.ConsentDescription}
 	}
 	match, err := conditionalHeader(r.Request, "If-Match")
 	if err != nil {

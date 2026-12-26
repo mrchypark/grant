@@ -246,7 +246,7 @@ func TestPartitionFeedWatchTablesWakesFollowerVoter(t *testing.T) {
 	now := nowString()
 	for _, sql := range []string{
 		"INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('compos','Compos',1,'" + now + "','" + now + "')",
-		"INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('compos.doc.read','compos','doc.read','Read','low',0,0,'" + now + "','" + now + "')",
+		"INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('compos.doc.read','compos','doc.read','Read','low',0,'" + now + "','" + now + "')",
 		"INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('r-compos','conalog-grant','r-compos','Compos Reader','" + now + "','" + now + "')",
 		"INSERT INTO role_actions(role_id,action_id) VALUES('r-compos','compos.doc.read')",
 		"INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('b-compos','user','conalog-grant','conalog-grant','compos','doc','d1','r-compos','active','conalog-grant','" + now + "','" + now + "')",

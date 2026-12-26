@@ -119,7 +119,7 @@ func (s *Service) CreateCustomActionAuthorized(ctx context.Context, user, org, p
 	in.Description = optionalText(in.Description)
 	id := provider + "." + in.Code
 	now := nowString()
-	stmts := append(guard, assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM actions WHERE provider_id=?)<999", provider), Statement{SQL: "INSERT INTO actions(id,provider_id,code,name,description,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES(?,?,?,?,?,?,0,0,?,?)", Args: []any{id, provider, in.Code, in.Name, in.Description, in.RiskLevel, now, now}, ExpectedRowsAffected: requireOne()})
+	stmts := append(guard, assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM actions WHERE provider_id=?)<999", provider), Statement{SQL: "INSERT INTO actions(id,provider_id,code,name,description,risk_level,grantable_to_applications,created_at,updated_at) VALUES(?,?,?,?,?,?,0,?,?)", Args: []any{id, provider, in.Code, in.Name, in.Description, in.RiskLevel, now, now}, ExpectedRowsAffected: requireOne()})
 	if err = s.store.Transaction(ctx, stmts); err != nil {
 		return Action{}, capabilityWriteError(lifecycleError(err))
 	}
@@ -266,9 +266,6 @@ func (s *Service) CreateProviderAction(ctx context.Context, provider string, a A
 	if a.ProviderID != provider {
 		return Action{}, serviceError(400, "providerId must match path")
 	}
-	if a.VisibilityGranting {
-		return Action{}, serviceError(400, "visibilityGranting=true is not supported")
-	}
 	if !enumValue(a.RiskLevel, "low", "medium", "high", "critical") {
 		return Action{}, serviceError(400, "invalid riskLevel")
 	}
@@ -279,7 +276,7 @@ func (s *Service) CreateProviderAction(ctx context.Context, provider string, a A
 	a.ID, a.Code = id, code
 	a.Description, a.ConsentLabel, a.ConsentDescription = optionalText(a.Description), optionalText(a.ConsentLabel), optionalText(a.ConsentDescription)
 	now := nowString()
-	err = s.store.Transaction(ctx, []Statement{assertion("SELECT 1 FROM service_providers WHERE id=?", provider), assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM actions WHERE provider_id=?)<999", provider), {SQL: "INSERT INTO actions(id,provider_id,code,name,description,risk_level,visibility_granting,grantable_to_applications,consent_label,consent_description,created_at,updated_at) VALUES(?,?,?,?,?,?,0,?,?,?,?,?)", Args: []any{a.ID, provider, a.Code, a.Name, a.Description, a.RiskLevel, a.GrantableToApplications, a.ConsentLabel, a.ConsentDescription, now, now}}})
+	err = s.store.Transaction(ctx, []Statement{assertion("SELECT 1 FROM service_providers WHERE id=?", provider), assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM actions WHERE provider_id=?)<999", provider), {SQL: "INSERT INTO actions(id,provider_id,code,name,description,risk_level,grantable_to_applications,consent_label,consent_description,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", Args: []any{a.ID, provider, a.Code, a.Name, a.Description, a.RiskLevel, a.GrantableToApplications, a.ConsentLabel, a.ConsentDescription, now, now}}})
 	if err != nil {
 		return Action{}, capabilityWriteError(err)
 	}
@@ -295,7 +292,7 @@ func (s *Service) PatchProviderAction(ctx context.Context, provider, id string, 
 	if len(fields) == 0 {
 		return Action{}, serviceError(400, "no fields to patch")
 	}
-	columns := map[string]string{"name": "name", "description": "description", "riskLevel": "risk_level", "visibilityGranting": "visibility_granting", "grantableToApplications": "grantable_to_applications", "consentLabel": "consent_label", "consentDescription": "consent_description"}
+	columns := map[string]string{"name": "name", "description": "description", "riskLevel": "risk_level", "grantableToApplications": "grantable_to_applications", "consentLabel": "consent_label", "consentDescription": "consent_description"}
 	// Fixed order keeps statements deterministic regardless of Go map order.
 	for key := range fields {
 		if _, ok := columns[key]; !ok {
@@ -305,22 +302,19 @@ func (s *Service) PatchProviderAction(ctx context.Context, provider, id string, 
 	var sets []string
 	var args []any
 	revoke := false
-	for _, key := range []string{"name", "description", "riskLevel", "visibilityGranting", "grantableToApplications", "consentLabel", "consentDescription"} {
+	for _, key := range []string{"name", "description", "riskLevel", "grantableToApplications", "consentLabel", "consentDescription"} {
 		raw, ok := fields[key]
 		if !ok {
 			continue
 		}
 		var value any
-		if key == "visibilityGranting" || key == "grantableToApplications" {
+		if key == "grantableToApplications" {
 			var b bool
 			if string(raw) == "null" || json.Unmarshal(raw, &b) != nil {
 				return Action{}, serviceError(422, key+" must be boolean")
 			}
-			if key == "visibilityGranting" && b {
-				return Action{}, serviceError(400, "visibilityGranting=true is not supported")
-			}
 			value = b
-			if key == "grantableToApplications" && !b {
+			if !b {
 				revoke = true
 			}
 		} else {

@@ -138,7 +138,7 @@ func decodeRow[T any](row map[string]any) (T, error) {
 				parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
 			}
 		}
-		if k == "active" || k == "first_party" || k == "visibility_granting" || k == "grantable_to_applications" {
+		if k == "active" || k == "first_party" || k == "grantable_to_applications" {
 			v = rowInt(row, k) != 0
 		}
 		normalized[strings.Join(parts, "")] = v

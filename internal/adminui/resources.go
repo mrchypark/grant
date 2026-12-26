@@ -19,7 +19,7 @@ type resource struct {
 var resources = map[string]resource{
 	"":              {"/api/v1/providers", "개요", "Grant 관리 항목을 확인하고 필요한 작업을 시작합니다.", []string{"ID", "이름", "활성"}, []string{"id", "name", "active"}},
 	"providers":     {"/api/v1/providers", "프로바이더", "Grant에 등록된 서비스 정의를 관리합니다.", []string{"ID", "이름", "설명", "활성"}, []string{"id", "name", "description", "active"}},
-	"actions":       {"/api/v1/admin/providers/{providerId}/actions", "액션", "프로바이더의 액션 코드와 위험도, 앱 권한 부여 설정을 관리합니다.", []string{"ID", "코드", "이름", "위험 수준", "가시성 부여", "앱에 부여 가능"}, []string{"id", "code", "name", "riskLevel", "visibilityGranting", "grantableToApplications"}},
+	"actions":       {"/api/v1/admin/providers/{providerId}/actions", "액션", "프로바이더의 액션 코드와 위험도, 앱 권한 부여 설정을 관리합니다.", []string{"ID", "코드", "이름", "위험 수준", "앱에 부여 가능"}, []string{"id", "code", "name", "riskLevel", "grantableToApplications"}},
 	"http":          {"/api/v1/admin/providers/{providerId}/http-capability-active", "HTTP 기능", "현재 활성화된 HTTP 기능 카탈로그를 확인합니다. 카탈로그 버전은 별도로 등록하고 활성화합니다.", []string{"카탈로그 세대", "카탈로그 다이제스트", "기능 수"}, []string{"generation", "catalogDigest", "capabilityCount"}},
 	"users":         {"/api/v1/admin/users", "Grant 사용자", "Grant 사용자 목록과 활성 상태를 관리합니다. 로그인 계정과 인증 정보는 GoAuthy에서 관리합니다.", []string{"ID", "이메일", "표시 이름", "활성"}, []string{"id", "email", "displayName", "active"}},
 	"organizations": {"/api/v1/orgs", "조직", "인증된 운영자가 조회할 수 있는 조직을 관리합니다.", []string{"ID", "이름", "당사자 ID", "비활성화 시각"}, []string{"id", "name", "partyId", "inactivatedAt"}},

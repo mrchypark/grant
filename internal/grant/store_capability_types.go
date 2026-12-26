@@ -176,6 +176,18 @@ type ProviderPepClient struct {
 	AuthorizationMode string  `json:"authorizationMode"`
 	PolicyRevision    int64   `json:"policyRevision"`
 }
+type ProviderPepClientReceipt struct {
+	ReceiptID         string  `json:"receiptId"`
+	PepClientID       string  `json:"pepClientId"`
+	ApplicationID     string  `json:"applicationId,omitempty"`
+	ProviderID        string  `json:"providerId"`
+	Lifecycle         string  `json:"lifecycle"`
+	ValidUntil        *string `json:"validUntil"`
+	AuthorizationMode string  `json:"authorizationMode"`
+	PolicyRevision    int64   `json:"policyRevision"`
+	ChangedAt         string  `json:"changedAt"`
+	ChangedBy         string  `json:"changedBy"`
+}
 type ActiveHttpCapabilityCatalog struct {
 	AuthorizationMode string                 `json:"authorizationMode,omitempty"`
 	PEPPolicyRevision int64                  `json:"pepPolicyRevision,omitempty"`

@@ -136,6 +136,7 @@ var managementRoutes = []ManagementRoute{
 	{Method: "GET", Path: "/api/v1/orgs/{organizationId}/party-links", ActionCode: "organization.party_links.read"},
 	{Method: "PUT", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.upsert", Platform: true},
 	{Method: "DELETE", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.delete", Platform: true},
+	{Method: "GET", Path: "/api/v1/admin/providers/{providerId}/http-capability-activations", ActionCode: "admin.catalog.activations.read", Platform: true},
 }
 
 // ManagementRoutes returns a copy of the complete sorted registry of
@@ -217,6 +218,13 @@ func ManagementCatalog(generation uint64, previous *uint64) (StageHttpCapability
 				HttpQueryParameter{Name: "cursor", Format: "text", MaxBytes: 1024},
 				HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20},
 				HttpQueryParameter{Name: "q", Format: "text", MaxBytes: 1024})
+		}
+		if route.Method == "GET" && route.Path == "/api/v1/admin/providers/{providerId}/http-capability-activations" {
+			c.Query.Parameters = append([]HttpQueryParameter{
+				{Name: "beforeSequence", Format: "text", MaxBytes: 20},
+			}, c.Query.Parameters...)
+			c.Query.Parameters = append(c.Query.Parameters,
+				HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20})
 		}
 		if managementOnboardingCapability(provider, c) {
 			c.OrganizationContext = "optional"

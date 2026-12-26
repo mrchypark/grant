@@ -79,7 +79,7 @@ func (s *Service) patchApplicationLifecycle(ctx context.Context, user, org, id s
 			return Application{}, canonicalErr
 		}
 		redirectURI = &canonical
-		if a.FirstParty || a.ProvisioningStatus != "unprovisioned" || a.RauthyClientID != nil {
+		if a.FirstParty || a.ProvisioningStatus != "unprovisioned" || a.OAuthClientID != nil {
 			return Application{}, serviceError(409, "redirectUri can only change before identity binding")
 		}
 		previousRedirectURI, err = s.applicationRedirect(ctx, id, ReadStrong)
@@ -107,11 +107,11 @@ func (s *Service) patchApplicationLifecycle(ctx context.Context, user, org, id s
 		}
 		now := nowString()
 		guards = append(guards,
-			assertion("SELECT 1 FROM applications WHERE id=? AND organization_id=? AND first_party=0 AND provisioning_status='unprovisioned' AND rauthy_client_id IS NULL AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?)", id, org, now),
+			assertion("SELECT 1 FROM applications WHERE id=? AND organization_id=? AND first_party=0 AND provisioning_status='unprovisioned' AND oauth_client_id IS NULL AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?)", id, org, now),
 			assertion("SELECT 1 WHERE (SELECT COUNT(*) FROM application_redirect_uris WHERE application_id=?)=? AND NOT EXISTS(SELECT 1 FROM application_redirect_uris WHERE application_id=? AND redirect_uri IS NOT ?)", id, uriCount, id, previousURI),
 		)
 		ss = append(ss,
-			Statement{SQL: "UPDATE applications SET updated_at=? WHERE id=? AND organization_id=? AND first_party=0 AND provisioning_status='unprovisioned' AND rauthy_client_id IS NULL AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?)", Args: []any{now, id, org, now}, ExpectedRowsAffected: requireOne()},
+			Statement{SQL: "UPDATE applications SET updated_at=? WHERE id=? AND organization_id=? AND first_party=0 AND provisioning_status='unprovisioned' AND oauth_client_id IS NULL AND (security_mutation_token IS NULL OR security_mutation_expires_at<=?)", Args: []any{now, id, org, now}, ExpectedRowsAffected: requireOne()},
 			Statement{SQL: "DELETE FROM application_redirect_uris WHERE application_id=?", Args: []any{id}},
 			Statement{SQL: "INSERT INTO application_redirect_uris(application_id,redirect_uri,created_at) VALUES(?,?,?)", Args: []any{id, *redirectURI, now}},
 		)

@@ -58,9 +58,6 @@ func TestServiceActionCatalogCoarseAndAtomic(t *testing.T) {
 	if err != nil || len(actions) != 1 || actions[0].ID != "provider.read" {
 		t.Fatal(actions, err)
 	}
-	if _, err = s.ReplaceProviderActionsAdmin(ctx, "provider", []Action{{ID: "view", ProviderID: "provider", Code: "view", Name: "View", RiskLevel: "low", VisibilityGranting: true}}); err == nil || ErrorStatus(err) != 400 {
-		t.Fatal("field action accepted", err)
-	}
 	rows, err := s.store.Query(ctx, ReadStrong, "SELECT id FROM actions WHERE provider_id='provider'")
 	if err != nil || len(rows) != 1 || rowString(rows[0], "id") != "provider.read" {
 		t.Fatal(rows, err)

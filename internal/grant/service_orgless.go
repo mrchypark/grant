@@ -69,7 +69,7 @@ func (s *Service) resolveOrglessApplicationContext(ctx context.Context, token st
 	if !u.Active {
 		return applicationAuthorizationContext{}, serviceError(403, "local user is inactive")
 	}
-	apps, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE rauthy_client_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID)
+	apps, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE oauth_client_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID)
 	if e != nil {
 		return applicationAuthorizationContext{}, e
 	}

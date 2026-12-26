@@ -305,7 +305,7 @@ func TestOptionalBooleanFieldsIgnoreBlankSelectors(t *testing.T) {
 		fields    []string
 	}{
 		{opProviderUpdate, "providers", []string{"active"}},
-		{opActionUpdate, "actions", []string{"visibilityGranting", "grantableToApplications"}},
+		{opActionUpdate, "actions", []string{"grantableToApplications"}},
 	} {
 		t.Run(tc.operation, func(t *testing.T) {
 			values := url.Values{"operation": {tc.operation}, "id": {"entity-1"}}

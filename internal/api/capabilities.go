@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/mrchypark/grant/internal/grant"
@@ -16,6 +17,17 @@ func (s *Server) capabilityRoutes() {
 	s.route("GET", "/api/v1/admin/providers/{providerId}/http-capability-active", "master", true, 200, func(r *request) (any, error) {
 		return s.service.ActiveHttpCapabilityCatalogAdmin(r.Context(), r.PathValue("providerId"))
 	})
+	s.route("GET", "/api/v1/admin/providers/{providerId}/http-capability-activations", "master", true, 200, func(r *request) (any, error) {
+		limit, err := parseReceiptLimit(r)
+		if err != nil {
+			return nil, err
+		}
+		beforeSeq, err := parseOptionalPositiveInt64Query(r, "beforeSequence")
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ListHttpCapabilityActivationsAdmin(r.Context(), r.PathValue("providerId"), beforeSeq, limit)
+	})
 	s.route("POST", "/api/v1/admin/providers/{providerId}/http-capability-generations", "master", true, 201, body(true, func(r *request, v grant.StageHttpCapabilityGeneration) (any, error) {
 		return s.service.StageHttpCapabilityGenerationAdmin(r.Context(), r.PathValue("providerId"), v)
 	}))
@@ -27,6 +39,20 @@ func (s *Server) capabilityRoutes() {
 			return nil, err
 		}
 		return pepPolicyResult(s.service.GetProviderPepClientAdmin(r.Context(), r.PathValue("providerId"), r.PathValue("pepClientId")))
+	})
+	s.route("GET", "/ops/providers/{providerId}/enforcers/{pepClientId}/receipts", "master", true, 200, func(r *request) (any, error) {
+		if err := validatePEPPolicyIDs(r); err != nil {
+			return nil, err
+		}
+		limit, err := parseReceiptLimit(r)
+		if err != nil {
+			return nil, err
+		}
+		beforeRev, err := parseOptionalPositiveInt64Query(r, "beforeRevision")
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ListProviderPepClientReceiptsAdmin(r.Context(), r.PathValue("providerId"), r.PathValue("pepClientId"), beforeRev, limit)
 	})
 	s.route("PUT", "/ops/providers/{providerId}/enforcers/{pepClientId}", "master", true, 200, lifecycleBody([]string{"lifecycle", "authorizationMode"}, func(r *request, v grant.UpsertProviderPepClient) (any, error) {
 		return s.setPEPPolicy(r, v)
@@ -47,6 +73,36 @@ func validatePEPPolicyIDs(r *request) error {
 		return failure(422, "invalid PEP policy identifier")
 	}
 	return nil
+}
+
+func parseOptionalPositiveInt64Query(r *request, name string) (*int64, error) {
+	vals, ok := r.URL.Query()[name]
+	if !ok {
+		return nil, nil
+	}
+	if len(vals) != 1 || strings.TrimSpace(vals[0]) == "" {
+		return nil, failure(400, name+" must be a single positive integer")
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(vals[0]), 10, 64)
+	if err != nil || v <= 0 {
+		return nil, failure(400, name+" must be a positive integer")
+	}
+	return &v, nil
+}
+
+func parseReceiptLimit(r *request) (int, error) {
+	vals, ok := r.URL.Query()["limit"]
+	if !ok {
+		return 200, nil
+	}
+	if len(vals) != 1 || strings.TrimSpace(vals[0]) == "" {
+		return 0, failure(400, "limit must be a single integer between 1 and 200")
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(vals[0]))
+	if err != nil || v <= 0 || v > 200 {
+		return 0, failure(400, "limit must be between 1 and 200")
+	}
+	return v, nil
 }
 
 func pepPolicyETag(v grant.ProviderPepClient) string {

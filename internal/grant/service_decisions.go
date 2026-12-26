@@ -69,7 +69,7 @@ func (s *Service) resolveLocalApplicationAuthorizationContext(ctx context.Contex
 			return applicationAuthorizationContext{}, serviceError(403, "forbidden: local user is not an active member of an active organization")
 		}
 	}
-	rows, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE rauthy_client_id=? AND organization_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID, org)
+	rows, e := serviceRows[Application](ctx, s, ReadStrong, "SELECT * FROM applications WHERE oauth_client_id=? AND organization_id=? AND active=1 AND provisioning_status='ready'", identity.ClientID, org)
 	if e != nil {
 		return applicationAuthorizationContext{}, e
 	}

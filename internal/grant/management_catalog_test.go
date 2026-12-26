@@ -292,6 +292,22 @@ func TestManagementCatalogGetReadQueryConsistency(t *testing.T) {
 					}
 				}
 			}
+			if c.PathTemplate == "/api/v1/admin/providers/{providerId}/http-capability-activations" {
+				if len(c.Query.Parameters) != 3 {
+					t.Fatalf("activations query parameters = %+v", c.Query.Parameters)
+				}
+				want := []struct {
+					name     string
+					maxBytes uint64
+				}{{"beforeSequence", 20}, {"consistency", 32}, {"limit", 20}}
+				for i, w := range want {
+					p := c.Query.Parameters[i]
+					if p.Name != w.name || p.Format != "text" || p.Required || p.Repeated || p.MaxBytes != w.maxBytes {
+						t.Fatalf("invalid activations query parameter %d: %+v", i, p)
+					}
+				}
+				continue
+			}
 			if len(c.Query.Parameters) != wantCount || c.Query.Parameters[0].Name != "consistency" || c.Query.Parameters[0].Format != "text" || c.Query.Parameters[0].MaxBytes != 32 {
 				t.Fatalf("GET capability %s query parameters = %+v, want [consistency text 32]", c.CapabilityID, c.Query.Parameters)
 			}
@@ -371,11 +387,11 @@ func TestManagementLifecycleContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stage.Capabilities) != 79 {
-		t.Fatalf("management capabilities = %d, want 79", len(stage.Capabilities))
+	if len(stage.Capabilities) != 87 {
+		t.Fatalf("management capabilities = %d, want 87", len(stage.Capabilities))
 	}
-	if len(actions) != 79 {
-		t.Fatalf("actions = %d, want 79", len(actions))
+	if len(actions) != 87 {
+		t.Fatalf("actions = %d, want 87", len(actions))
 	}
 	seen := map[string]bool{}
 	for _, a := range actions {

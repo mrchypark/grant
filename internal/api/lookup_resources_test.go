@@ -159,7 +159,7 @@ func TestUnifiedFilterHTTP200WithStore(t *testing.T) {
 		"INSERT INTO users(id,display_name,active,created_at) VALUES('u-1','User 1',1,'now')",
 		"INSERT INTO organization_memberships(id,organization_id,user_id,membership_role,status,created_at,updated_at) VALUES('om-1','conalog-grant','u-1','member','active','now','now')",
 		"INSERT INTO service_providers(id,name,active,created_at,updated_at) VALUES('svc','Svc',1,'now','now')",
-		"INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('svc.read','svc','read','Read','low',0,0,'now','now')",
+		"INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('svc.read','svc','read','Read','low',0,'now','now')",
 		"INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('r-1','conalog-grant','r-1','R1','now','now')",
 		"INSERT INTO role_actions(role_id,action_id) VALUES('r-1','svc.read')",
 		"INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES" +

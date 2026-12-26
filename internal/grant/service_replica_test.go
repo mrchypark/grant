@@ -23,7 +23,7 @@ func TestNewApplicationStartsUnprovisionedWithoutTrust(t *testing.T) {
 	if a.Application.FirstParty || a.Application.ConsentPolicy != "explicit" {
 		t.Fatal("trust broadened")
 	}
-	if a.Application.ProvisioningStatus != "unprovisioned" || a.Application.RauthyClientID != nil {
+	if a.Application.ProvisioningStatus != "unprovisioned" || a.Application.OAuthClientID != nil {
 		t.Fatal(a)
 	}
 }

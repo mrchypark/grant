@@ -324,14 +324,14 @@ func seedAdminE2E(t *testing.T, ctx context.Context, store *grant.Store, issuer 
 		{"admin.user.active", "Change user access"},
 	} {
 		id := "grant-management." + action.code
-		exec("INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES(?,'grant-management',? ,?,'medium',0,1,?,?)", id, action.code, action.name, now, now)
+		exec("INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES(?,'grant-management',? ,?,'medium',1,?,?)", id, action.code, action.name, now, now)
 	}
 	exec("INSERT INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('e2e-management-role',NULL,'e2e-management','E2E management',?,?)", now, now)
 	for _, code := range []string{"admin.provider.create", "admin.provider.actions.read", "admin.provider.actions.create", "admin.users.read", "admin.user.active"} {
 		exec("INSERT INTO role_actions(role_id,action_id) VALUES('e2e-management-role',?)", "grant-management."+code)
 	}
 	exec("INSERT INTO role_bindings(id,subject_type,subject_id,subject_organization_id,provider_id,resource_type,resource_id,role_id,state,created_by_user_id,created_at,updated_at) VALUES('e2e-management-binding','user','owner','mgmt-org','grant-management','platform','grant','e2e-management-role','active','owner',?,?)", now, now)
-	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,rauthy_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('grant-admin-e2e','mgmt-org','admin-e2e','Admin E2E','confidential','server','grant-admin-e2e',0,'explicit',1,'ready','owner',?,?)", now, now)
+	exec("INSERT INTO applications(id,organization_id,slug,name,application_type,app_type,oauth_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('grant-admin-e2e','mgmt-org','admin-e2e','Admin E2E','confidential','server','grant-admin-e2e',0,'explicit',1,'ready','owner',?,?)", now, now)
 	for _, code := range []string{"admin.provider.create", "admin.provider.actions.read", "admin.provider.actions.create", "admin.users.read", "admin.user.active"} {
 		exec("INSERT INTO application_actions(application_id,action_id) VALUES('grant-admin-e2e',?)", "grant-management."+code)
 	}
@@ -381,7 +381,7 @@ func TestAdminUIBrowserE2EAgainstGrantAPI(t *testing.T) {
 	csrf = adminE2ECSRF(t, actions)
 	adminE2EPost(t, client, system.url, "/operations", csrf, "actions", "", "e2e-provider", url.Values{
 		"operation": {"action.create"}, "id": {"e2e-provider.read.widget"}, "code": {"read.widget"}, "name": {"Read widget"},
-		"riskLevel": {"low"}, "visibilityGranting": {"false"}, "grantableToApplications": {"true"},
+		"riskLevel": {"low"}, "grantableToApplications": {"true"},
 	})
 	actions = adminE2EGet(t, client, actionsURL)
 	if !strings.Contains(actions, "e2e-provider.read.widget") {

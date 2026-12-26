@@ -129,7 +129,7 @@ func TestLifecycleApplicationRedirectPatchIsPreBindingOnly(t *testing.T) {
 	updated, err := s.PatchApplicationMetadataAuthorized(ctx, "owner", "owner", "life-app", ApplicationMetadataPatch{
 		RedirectURI: PatchText{Present: true, Value: &callback},
 	})
-	if err != nil || updated.ProvisioningStatus != "unprovisioned" || updated.RauthyClientID != nil {
+	if err != nil || updated.ProvisioningStatus != "unprovisioned" || updated.OAuthClientID != nil {
 		t.Fatalf("redirect patch changed binding state: %+v %v", updated, err)
 	}
 	read, err := s.GetApplicationDetailAuthorized(ctx, "owner", "owner", "life-app", ReadStrong)
@@ -204,7 +204,7 @@ func TestLifecycleApplicationRedirectPatchRespectsSecurityLeaseAndBindSnapshot(t
 		t.Fatal("binding with stale redirect snapshot succeeded")
 	}
 	bound, err := s.store.GetApplicationWithConsistency(ctx, "life-app", ReadStrong)
-	if err != nil || bound.ProvisioningStatus != "unprovisioned" || bound.RauthyClientID != nil {
+	if err != nil || bound.ProvisioningStatus != "unprovisioned" || bound.OAuthClientID != nil {
 		t.Fatalf("failed stale bind changed app: %+v %v", bound, err)
 	}
 }

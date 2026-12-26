@@ -53,7 +53,7 @@ func managementFixtureJWT(t *testing.T, managementOrgID string) (context.Context
 	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO service_providers(id,name,active,created_at,updated_at) VALUES('grant-management','Grant Management',1,?,?)", nowString(), nowString()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.provider.create','grant-management','admin.provider.create','Create Provider','medium',0,1,?,?)", nowString(), nowString()); err != nil {
+	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.provider.create','grant-management','admin.provider.create','Create Provider','medium',1,?,?)", nowString(), nowString()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO roles(id,organization_id,code,name,created_at,updated_at) VALUES('role-mgmt',NULL,'mgmt','Management',?,?)", nowString(), nowString()); err != nil {
@@ -75,7 +75,7 @@ func managementFixtureJWT(t *testing.T, managementOrgID string) (context.Context
 	if appOrg == "" {
 		appOrg = "owner"
 	}
-	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO applications(id,organization_id,slug,name,application_type,app_type,rauthy_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('app-1',?,?,'App','confidential','server','app-1',0,'explicit',1,'ready','owner',?,?)", appOrg, appOrg, nowString(), nowString()); err != nil {
+	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO applications(id,organization_id,slug,name,application_type,app_type,oauth_client_id,first_party,consent_policy,active,provisioning_status,created_by_user_id,created_at,updated_at) VALUES('app-1',?,?,'App','confidential','server','app-1',0,'explicit',1,'ready','owner',?,?)", appOrg, appOrg, nowString(), nowString()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.store.Exec(ctx, "INSERT OR IGNORE INTO application_actions(application_id,action_id) VALUES('app-1','grant-management.admin.provider.create')"); err != nil {

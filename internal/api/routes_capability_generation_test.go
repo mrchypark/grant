@@ -69,7 +69,7 @@ func TestAdminHttpCapabilityGenerationRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.catalog.read','grant-management','admin.catalog.read','Read catalogs','high',0,1,'now','now')")
+	exec("INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.catalog.read','grant-management','admin.catalog.read','Read catalogs','high',1,'now','now')")
 	exec("INSERT INTO role_actions(role_id,action_id) VALUES('role-mgmt','grant-management.admin.catalog.read')")
 	request(generationReadPath+"1", "bearer", "mgmt-org", 403)
 	exec("INSERT INTO application_actions(application_id,action_id) VALUES('app-1','grant-management.admin.catalog.read')")

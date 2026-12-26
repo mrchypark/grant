@@ -796,7 +796,6 @@ func operationRequest(section, provider, org string, f url.Values) (string, stri
 	case opActionCreate:
 		method, route = "POST", "/api/v1/admin/providers/{providerId}/actions"
 		set("id", "code", "name", "description", "riskLevel", "consentLabel", "consentDescription")
-		body["visibilityGranting"] = false
 		b, e := boolValue("grantableToApplications")
 		if e != nil {
 			return "", "", nil, nil, nil, fmt.Errorf("grantableToApplications must be true or false")

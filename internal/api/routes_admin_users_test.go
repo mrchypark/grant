@@ -75,7 +75,7 @@ func TestAdminUsersAuthorization(t *testing.T) {
 	directoryRequest(t, s, "", "bearer", "wrong-org", 403)
 	directoryRequest(t, s, "", "bearer", "mgmt-org", 403)
 	decodeDirectory(t, directoryRequest(t, s, "", "master", "", 200))
-	exec("INSERT INTO actions(id,provider_id,code,name,risk_level,visibility_granting,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.users.read','grant-management','admin.users.read','Read users','high',0,1,'now','now')")
+	exec("INSERT INTO actions(id,provider_id,code,name,risk_level,grantable_to_applications,created_at,updated_at) VALUES('grant-management.admin.users.read','grant-management','admin.users.read','Read users','high',1,'now','now')")
 	exec("INSERT INTO role_actions(role_id,action_id) VALUES('role-mgmt','grant-management.admin.users.read')")
 	directoryRequest(t, s, "", "bearer", "mgmt-org", 403)
 	exec("INSERT INTO application_actions(application_id,action_id) VALUES('app-1','grant-management.admin.users.read')")
