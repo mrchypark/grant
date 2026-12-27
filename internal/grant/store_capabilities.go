@@ -97,13 +97,13 @@ func (s *Store) upsertProviderPepClient(ctx context.Context, p, id, actor string
 	}
 	now, receipt := nowString(), requestID()
 	ss := []Statement{assertion("SELECT 1 WHERE EXISTS(SELECT 1 FROM service_providers WHERE id=? AND active=1) AND NOT EXISTS(SELECT 1 FROM provider_pep_clients WHERE pep_client_id=? AND provider_id<>?)", p, id, p),
-		{SQL: `INSERT INTO provider_pep_clients(pep_client_id,application_id,provider_id,lifecycle,valid_until,created_at,updated_at,authorization_mode,policy_revision)
- VALUES(?,NULL,?,?,?,?,?,COALESCE(?,'application'),1)
+		{SQL: `INSERT INTO provider_pep_clients(pep_client_id,provider_id,lifecycle,valid_until,created_at,updated_at,authorization_mode,policy_revision)
+ VALUES(?,?,?,?,?,?,COALESCE(?,'application'),1)
  ON CONFLICT(pep_client_id) DO UPDATE SET lifecycle=excluded.lifecycle,valid_until=excluded.valid_until,updated_at=excluded.updated_at,
  authorization_mode=COALESCE(?,provider_pep_clients.authorization_mode),policy_revision=provider_pep_clients.policy_revision+1
  WHERE provider_pep_clients.provider_id=excluded.provider_id AND provider_pep_clients.policy_revision<9223372036854775807`, Args: []any{id, p, in.Lifecycle, in.ValidUntil, now, now, in.AuthorizationMode, in.AuthorizationMode}, ExpectedRowsAffected: requireOne()},
-		{SQL: `INSERT INTO provider_pep_client_receipts(receipt_id,pep_client_id,application_id,provider_id,lifecycle,valid_until,changed_at,changed_by,authorization_mode,policy_revision)
- SELECT ?,pep_client_id,application_id,provider_id,lifecycle,valid_until,updated_at,?,authorization_mode,policy_revision
+		{SQL: `INSERT INTO provider_pep_client_receipts(receipt_id,pep_client_id,provider_id,lifecycle,valid_until,changed_at,changed_by,authorization_mode,policy_revision)
+ SELECT ?,pep_client_id,provider_id,lifecycle,valid_until,updated_at,?,authorization_mode,policy_revision
  FROM provider_pep_clients WHERE provider_id=? AND pep_client_id=?`, Args: []any{receipt, actor, p, id}, ExpectedRowsAffected: requireOne()}}
 	if expectedRevision != nil {
 		ss = append([]Statement{assertion(`SELECT 1 WHERE
@@ -118,7 +118,7 @@ func (s *Store) upsertProviderPepClient(ctx context.Context, p, id, actor string
 		return ProviderPepClient{}, capabilityWriteError(e)
 	}
 	// Read this write's receipt, rather than a possibly newer concurrent policy.
-	rows, e := s.Query(ctx, ReadStrong, `SELECT r.pep_client_id,r.application_id,r.provider_id,r.lifecycle,r.valid_until,
+	rows, e := s.Query(ctx, ReadStrong, `SELECT r.pep_client_id,r.provider_id,r.lifecycle,r.valid_until,
  r.authorization_mode,r.policy_revision,p.created_at,r.changed_at AS updated_at
  FROM provider_pep_client_receipts r JOIN provider_pep_clients p ON p.pep_client_id=r.pep_client_id AND p.provider_id=r.provider_id
  WHERE r.receipt_id=?`, receipt)

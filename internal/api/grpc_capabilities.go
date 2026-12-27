@@ -35,6 +35,9 @@ func (s *Server) grpcCapabilityRoutes() {
 	s.route("POST", grpcDecisionPath, "grpc-decision", false, 200, grpcBody(func(r *request, v grant.GRPCCapabilityDecisionInput) (any, error) {
 		return s.service.DecideGRPCCapability(r.Context(), r.bearer, r.org, v)
 	}))
+	s.route("GET", grpcActivationPath, "master", true, 200, func(r *request) (any, error) {
+		return s.service.ActiveGRPCCapabilityCatalogAdmin(r.Context(), r.PathValue("providerId"))
+	})
 	s.route("POST", grpcGenerationPath, "master", true, 201, grpcBody(func(r *request, v grant.StageGRPCCapabilityGeneration) (any, error) {
 		return s.service.StageGRPCCapabilityGenerationAdmin(r.Context(), r.PathValue("providerId"), v)
 	}))

@@ -137,6 +137,7 @@ var managementRoutes = []ManagementRoute{
 	{Method: "PUT", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.upsert", Platform: true},
 	{Method: "DELETE", Path: "/api/v1/admin/orgs/{organizationId}/party-links/{relationType}", ActionCode: "admin.org.party_links.delete", Platform: true},
 	{Method: "GET", Path: "/api/v1/admin/providers/{providerId}/http-capability-activations", ActionCode: "admin.catalog.activations.read", Platform: true},
+	{Method: "GET", Path: "/api/v1/orgs/{organizationId}/delegations", ActionCode: "applications.delegations.read"},
 }
 
 // ManagementRoutes returns a copy of the complete sorted registry of
@@ -224,6 +225,11 @@ func ManagementCatalog(generation uint64, previous *uint64) (StageHttpCapability
 				{Name: "beforeSequence", Format: "text", MaxBytes: 20},
 			}, c.Query.Parameters...)
 			c.Query.Parameters = append(c.Query.Parameters,
+				HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20})
+		}
+		if route.Method == "GET" && route.Path == "/api/v1/orgs/{organizationId}/delegations" {
+			c.Query.Parameters = append(c.Query.Parameters,
+				HttpQueryParameter{Name: "cursor", Format: "text", MaxBytes: 256},
 				HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20})
 		}
 		if managementOnboardingCapability(provider, c) {

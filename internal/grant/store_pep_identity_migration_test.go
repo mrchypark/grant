@@ -62,12 +62,12 @@ func TestPepIdentityMigrationPreservesLegacyRowsAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	rows, err := s.Query(ctx, ReadStrong, "SELECT pep_client_id,application_id,lifecycle,valid_until FROM provider_pep_clients ORDER BY pep_client_id")
-	if err != nil || len(rows) != 2 || rowString(rows[0], "application_id") != "legacy-deleted-app" || rowString(rows[0], "lifecycle") != "deleted" || rows[0]["valid_until"] != nil || rowString(rows[1], "application_id") != "legacy-disabled-app" || rowString(rows[1], "lifecycle") != "disabled" || rowString(rows[1], "valid_until") != expiry {
+	rows, err := s.Query(ctx, ReadStrong, "SELECT pep_client_id,lifecycle,valid_until FROM provider_pep_clients ORDER BY pep_client_id")
+	if err != nil || len(rows) != 2 || rowString(rows[0], "lifecycle") != "deleted" || rows[0]["valid_until"] != nil || rowString(rows[1], "lifecycle") != "disabled" || rowString(rows[1], "valid_until") != expiry {
 		t.Fatalf("legacy PEP state changed during migration: %#v %v", rows, err)
 	}
-	receipts, err := s.Query(ctx, ReadStrong, "SELECT receipt_id,application_id,lifecycle FROM provider_pep_client_receipts ORDER BY receipt_id")
-	if err != nil || len(receipts) != 2 || rowString(receipts[0], "application_id") != "legacy-deleted-app" || rowString(receipts[0], "lifecycle") != "deleted" || rowString(receipts[1], "application_id") != "legacy-disabled-app" || rowString(receipts[1], "lifecycle") != "disabled" {
+	receipts, err := s.Query(ctx, ReadStrong, "SELECT receipt_id,lifecycle FROM provider_pep_client_receipts ORDER BY receipt_id")
+	if err != nil || len(receipts) != 2 || rowString(receipts[0], "lifecycle") != "deleted" || rowString(receipts[1], "lifecycle") != "disabled" {
 		t.Fatalf("legacy PEP receipts changed during migration: %#v %v", receipts, err)
 	}
 	indexes, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_provider_pep_clients_provider_lifecycle'")

@@ -63,7 +63,7 @@ func TestPepPolicyMigrationPreservesV5PolicyAndReceipts(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	for _, lifecycle := range []string{"active", "disabled", "deleted"} {
 		pep, err := s.ProviderPepClientAdmin(ctx, "legacy-provider", lifecycle)
-		if err != nil || pep.AuthorizationMode != "application" || pep.PolicyRevision != 1 || pep.Lifecycle != lifecycle || pep.ValidUntil == nil || *pep.ValidUntil != "2026-10-01T00:00:00Z" || pep.ApplicationID != "" {
+		if err != nil || pep.AuthorizationMode != "application" || pep.PolicyRevision != 1 || pep.Lifecycle != lifecycle || pep.ValidUntil == nil || *pep.ValidUntil != "2026-10-01T00:00:00Z" {
 			t.Fatalf("migration changed legacy policy: %+v %v", pep, err)
 		}
 	}
@@ -72,7 +72,7 @@ func TestPepPolicyMigrationPreservesV5PolicyAndReceipts(t *testing.T) {
 		t.Fatalf("legacy receipts: %v %v", rows, err)
 	}
 	for _, row := range rows {
-		if rowString(row, "authorization_mode") != "application" || rowInt(row, "policy_revision") != 1 || rowString(row, "changed_by") != "operator" || row["application_id"] != nil {
+		if rowString(row, "authorization_mode") != "application" || rowInt(row, "policy_revision") != 1 || rowString(row, "changed_by") != "operator" {
 			t.Fatalf("migration changed receipt: %v", row)
 		}
 	}

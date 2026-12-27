@@ -15,6 +15,26 @@ type DelegationClient struct {
 	ProviderID     string `json:"providerId"`
 	Audience       string `json:"audience"`
 }
+type DelegationClientRecord struct {
+	RegistrationID string `json:"registrationId"`
+	Issuer         string `json:"issuer"`
+	ClientID       string `json:"clientId"`
+	OrganizationID string `json:"organizationId"`
+	ApplicationID  string `json:"applicationId"`
+	ProviderID     string `json:"providerId"`
+	Audience       string `json:"audience"`
+	Revoked        bool   `json:"revoked"`
+}
+type TaskDelegationRecord struct {
+	DelegationID   string                 `json:"delegationId"`
+	RegistrationID string                 `json:"registrationId"`
+	UserID         string                 `json:"userId"`
+	OrganizationID string                 `json:"organizationId"`
+	GrantID        string                 `json:"grantId"`
+	Permissions    []DelegationPermission `json:"permissions"`
+	ExpiresAt      string                 `json:"expiresAt"`
+	Revoked        bool                   `json:"revoked"`
+}
 type DelegationPermission struct {
 	Action   string             `json:"action"`
 	Resource DelegationResource `json:"resource"`
@@ -47,6 +67,71 @@ func (s *Service) RegisterDelegationClient(ctx context.Context, c DelegationClie
 func (s *Service) RevokeDelegationClient(ctx context.Context, id string) error {
 	_, e := s.store.Exec(ctx, "UPDATE delegation_clients SET revoked=1 WHERE id=?", id)
 	return e
+}
+func (s *Service) ListDelegationClientsAdmin(ctx context.Context, afterID string, limit int) ([]DelegationClientRecord, error) {
+	limit = normalizeReceiptLimit(limit)
+	query := "SELECT id,issuer,client_id,organization_id,application_id,provider_id,audience,revoked FROM delegation_clients"
+	var args []any
+	if afterID != "" {
+		query += " WHERE id>?"
+		args = append(args, afterID)
+	}
+	query += " ORDER BY id ASC LIMIT ?"
+	args = append(args, limit)
+	rows, e := s.store.Query(ctx, ReadStrong, query, args...)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]DelegationClientRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, DelegationClientRecord{
+			RegistrationID: rowString(r, "id"),
+			Issuer:         rowString(r, "issuer"),
+			ClientID:       rowString(r, "client_id"),
+			OrganizationID: rowString(r, "organization_id"),
+			ApplicationID:  rowString(r, "application_id"),
+			ProviderID:     rowString(r, "provider_id"),
+			Audience:       rowString(r, "audience"),
+			Revoked:        rowInt(r, "revoked") != 0,
+		})
+	}
+	return out, nil
+}
+func (s *Service) ListDelegations(ctx context.Context, user, org string, beforeExpiresAt *int64, beforeID string, limit int) ([]TaskDelegationRecord, error) {
+	limit = normalizeReceiptLimit(limit)
+	query := "SELECT id,registration_id,user_id,organization_id,grant_id,permissions,expires_at,revoked FROM task_delegations WHERE user_id=? AND organization_id=?"
+	args := []any{user, org}
+	if beforeExpiresAt != nil {
+		query += " AND (expires_at,id)<(?,?)"
+		args = append(args, *beforeExpiresAt, beforeID)
+	}
+	query += " ORDER BY expires_at DESC, id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, e := s.store.Query(ctx, ReadStrong, query, args...)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]TaskDelegationRecord, 0, len(rows))
+	for _, r := range rows {
+		var ps []DelegationPermission
+		if err := json.Unmarshal([]byte(rowString(r, "permissions")), &ps); err != nil {
+			return nil, serviceError(503, "invalid stored delegation permissions")
+		}
+		if ps == nil {
+			ps = []DelegationPermission{}
+		}
+		out = append(out, TaskDelegationRecord{
+			DelegationID:   rowString(r, "id"),
+			RegistrationID: rowString(r, "registration_id"),
+			UserID:         rowString(r, "user_id"),
+			OrganizationID: rowString(r, "organization_id"),
+			GrantID:        rowString(r, "grant_id"),
+			Permissions:    ps,
+			ExpiresAt:      time.Unix(rowInt(r, "expires_at"), 0).UTC().Format(time.RFC3339),
+			Revoked:        rowInt(r, "revoked") != 0,
+		})
+	}
+	return out, nil
 }
 func (s *Service) RevokeDelegation(ctx context.Context, user, org, id string) error {
 	_, e := s.store.Exec(ctx, "UPDATE task_delegations SET revoked=1 WHERE id=? AND user_id=? AND organization_id=?", id, user, org)

@@ -14,9 +14,11 @@ DELETE /api/v1/orgs/{organizationId}/owners/{userId}
 DELETE /api/v1/orgs/{organizationId}/providers/{providerId}/actions/{actionId}
 DELETE /api/v1/orgs/{organizationId}/roles/{roleId}
 DELETE /api/v1/orgs/{organizationId}/roles/{roleId}/actions/{actionId}
+GET /api/v1/admin/delegation-clients
 GET /api/v1/admin/parties
 GET /api/v1/admin/parties/{partyId}
 GET /api/v1/admin/providers/{providerId}/actions
+GET /api/v1/admin/providers/{providerId}/grpc-capability-active
 GET /api/v1/admin/providers/{providerId}/http-capability-activations
 GET /api/v1/admin/providers/{providerId}/http-capability-active
 GET /api/v1/admin/providers/{providerId}/http-capability-generations/{generation}
@@ -32,6 +34,7 @@ GET /api/v1/orgs/{organizationId}/apps/{applicationId}
 GET /api/v1/orgs/{organizationId}/apps/{applicationId}/actions
 GET /api/v1/orgs/{organizationId}/apps/{applicationId}/consent
 GET /api/v1/orgs/{organizationId}/bindings
+GET /api/v1/orgs/{organizationId}/delegations
 GET /api/v1/orgs/{organizationId}/groups
 GET /api/v1/orgs/{organizationId}/groups/{groupId}
 GET /api/v1/orgs/{organizationId}/groups/{groupId}/members

@@ -96,6 +96,11 @@ ALTER TABLE applications RENAME COLUMN rauthy_client_id TO oauth_client_id;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_oauth_client_id_unique ON applications (oauth_client_id) WHERE oauth_client_id IS NOT NULL AND TRIM(oauth_client_id) <> '';
 CREATE INDEX IF NOT EXISTS idx_provider_pep_client_receipts_lookup ON provider_pep_client_receipts (provider_id, pep_client_id, policy_revision DESC, changed_at DESC, receipt_id DESC);`
 
+const dropLegacyPEPApplicationIDV15SQL = `
+ALTER TABLE provider_pep_clients DROP COLUMN application_id;
+ALTER TABLE provider_pep_client_receipts DROP COLUMN application_id;
+CREATE INDEX IF NOT EXISTS idx_task_delegations_user_org_expires ON task_delegations (user_id, organization_id, expires_at DESC, id DESC);`
+
 func (s *Store) Migrate(ctx context.Context) error {
 	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
 		return e
@@ -137,6 +142,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "cleanup unused columns and generalize oauth_client_id", Statements: cleanupV14})
+	var dropPEPAppIDV15 []Statement
+	for _, q := range strings.Split(dropLegacyPEPApplicationIDV15SQL, ";") {
+		if strings.TrimSpace(q) != "" {
+			dropPEPAppIDV15 = append(dropPEPAppIDV15, Statement{SQL: q})
+		}
+	}
+	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "drop legacy PEP application_id columns", Statements: dropPEPAppIDV15})
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {

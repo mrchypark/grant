@@ -104,15 +104,15 @@ func TestLifecycleApplicationRevocationAndSafeDeletion(t *testing.T) {
 	if err := s.DeleteApplicationAuthorized(ctx, "owner", "other", "life-app"); ErrorStatus(err) != 403 {
 		t.Fatalf("crossorg %v", err)
 	}
-	lifecycleExec(t, ctx, s, "INSERT INTO provider_pep_clients(pep_client_id,application_id,provider_id,lifecycle,created_at,updated_at) VALUES('life-pep','life-app','grant','disabled',?,?)", nowString(), nowString())
-	lifecycleExec(t, ctx, s, "INSERT INTO provider_pep_client_receipts(receipt_id,pep_client_id,application_id,provider_id,lifecycle,changed_at,changed_by) VALUES('life-pep-receipt','life-pep','life-app','grant','disabled',?,'test')", nowString())
+	lifecycleExec(t, ctx, s, "INSERT INTO provider_pep_clients(pep_client_id,provider_id,lifecycle,created_at,updated_at) VALUES('life-pep','grant','disabled',?,?)", nowString(), nowString())
+	lifecycleExec(t, ctx, s, "INSERT INTO provider_pep_client_receipts(receipt_id,pep_client_id,provider_id,lifecycle,changed_at,changed_by) VALUES('life-pep-receipt','life-pep','grant','disabled',?,'test')", nowString())
 	if err := s.DeleteApplicationAuthorized(ctx, "owner", "owner", "life-app"); err != nil {
 		t.Fatalf("application deletion must not affect independently registered PEP: %v", err)
 	}
 	if lifecycleCount(t, ctx, s, "SELECT * FROM provider_pep_clients WHERE pep_client_id='life-pep' AND lifecycle='disabled'") != 1 {
 		t.Fatal("application deletion removed or changed PEP lifecycle")
 	}
-	if lifecycleCount(t, ctx, s, "SELECT * FROM provider_pep_client_receipts WHERE receipt_id='life-pep-receipt' AND application_id='life-app'") != 1 {
+	if lifecycleCount(t, ctx, s, "SELECT * FROM provider_pep_client_receipts WHERE receipt_id='life-pep-receipt' AND pep_client_id='life-pep'") != 1 {
 		t.Fatal("application deletion removed historical PEP receipt")
 	}
 	for _, q := range []string{"SELECT * FROM applications WHERE id='life-app'", "SELECT * FROM application_grants WHERE application_id='life-app'", "SELECT * FROM application_grant_actions WHERE application_grant_id='life-consent'", "SELECT * FROM application_actions WHERE application_id='life-app'"} {

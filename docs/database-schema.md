@@ -1,6 +1,6 @@
 # Database Schema
 
-이 문서는 immutable V1/V2 DDL과 V4~V14 forward migration을 합친 현재 실제 스키마를 설명한다.
+이 문서는 immutable V1/V2 DDL과 V4~V15 forward migration을 합친 현재 실제 스키마를 설명한다.
 
 ## 프로젝트 경계
 
@@ -83,9 +83,9 @@ Grant는 capability에 provider origin을 저장하지 않는다. catalog에는 
 
 ### `provider_grpc_capability_sets`, `provider_grpc_capability_active`
 
-[Migration 7](../internal/grant/store_schema_grpc_v7.sql) adds a separate catalog for unary gRPC without changing migration statements 1–6 or any HTTP catalog. The sets table stores `provider_id`, `generation`, `catalog_digest`, `canonical_json`, and `created_at`. The primary key is `(provider_id, generation)`. Staging requires an active provider, provider ownership of every referenced action, and a CAS on the latest generation; generations start at 1 and advance by one. A byte-identical retry preserves the existing row and timestamp. The active table stores `provider_id` as its primary key and the selected `generation`, `catalog_digest`, and `activated_at`. Activation compares the expected generation and digest and rechecks provider status and action ownership in the pointer update transaction. Rollback selects an earlier retained generation through the same CAS.
+[Migration 7](../internal/grant/store_schema_grpc_v7.sql) adds a separate catalog for unary gRPC without changing migration statements 1–6 or any HTTP catalog. The sets table stores `provider_id`, `generation`, `catalog_digest`, `canonical_json`, and `created_at`. The primary key is `(provider_id, generation)`. Staging requires an active provider, provider ownership of every referenced action, and a CAS on the latest generation; generations start at 1 and advance by one. A byte-identical retry preserves the existing row and timestamp. The active table stores `provider_id` as its primary key and the selected `generation`, `catalog_digest`, and `activated_at`. Activation compares the expected generation and digest and rechecks provider status and action ownership in the pointer update transaction. Rollback selects an earlier retained generation through the same CAS. Operators can inspect the durable active gRPC catalog via `GET /api/v1/admin/providers/{providerId}/grpc-capability-active` (`master` key only, voter-only).
 
-**Relations:** The catalog belongs to `service_providers`. The active pointer references the exact provider, generation, and digest. Every action must belong to its provider at staging and activation. As with HTTP, provider administration can retire actions after a different generation is published. References in inactive generations remain as immutable history, including in snapshots; restore does not turn them back into authority. Activation rejects a generation whose action is missing or has another owner. Provider action deletion and replacement guard the active generation, and organization custom-action deletion also guards all retained generations, matching the existing HTTP rules for each operation. Database triggers protect the active references against direct deletion or changes to action identity or owner. Disabling a provider leaves its catalog history and pointer intact; active reads fail closed while it is disabled.
+**Relations:** The catalog belongs to `service_providers`. The active pointer references the exact provider, generation, and digest. Every action must belong to its provider at staging and activation. As with HTTP, provider administration can retire actions after a different generation is published. References in inactive generations remain as immutable history, including in snapshots; restore does not turn them back into authority. Activation rejects a generation whose action is missing or has another owner. Provider action deletion and replacement guard the active generation, and organization custom-action deletion also guards all retained generations, matching the existing HTTP rules for each operation. Database triggers protect the active references against direct deletion or changes to action identity or owner. Disabling a provider leaves its catalog history and pointer intact; runtime active reads (`ActiveGRPCCapabilityCatalog`) fail closed while it is disabled, whereas admin inspection (`GET /api/v1/admin/providers/{providerId}/grpc-capability-active`) reads the durable active pointer regardless of provider status.
 
 **Why this structure:** Staging does not publish dispatch policy. A single read snapshot checks the pointer, catalog, provider status, and action ownership together; callers can include this read in a pinned authorization fence. Each enabled, case-sensitive full method maps to at most one capability across all IDs and versions. Methods use `/package.Service/Method` or `/Service/Method` with protobuf identifiers. Resource type and ID are constants; the catalog has no extractor. A catalog can contain up to 256 entries and 48 KiB of canonical JSON, with a per-capability message limit between 1 byte and 16 MiB.
 
@@ -95,9 +95,9 @@ Logical snapshot envelope version 1 remains unchanged. The v7 schema digest iden
 
 ### `provider_pep_clients`, `provider_pep_client_receipts`
 
-V5 rebuilds both tables while retaining every existing binding and receipt. It removes the application foreign key, uniqueness, and NOT NULL constraints, and recreates `idx_provider_pep_clients_provider_lifecycle`. The provider foreign key and global PEP primary key remain. New bindings and receipts use NULL application metadata. This separates service identity from application lifecycle without rewriting historical evidence. V6 snapshot compatibility and the appended policy columns are described below.
+V5 rebuilt both tables while retaining every existing binding and receipt, removing the application foreign key, uniqueness, and NOT NULL constraints and recreating `idx_provider_pep_clients_provider_lifecycle`. The provider foreign key and global PEP primary key remain; historical `application_id` columns were subsequently dropped in Migration v15. V6 snapshot compatibility and the appended policy columns are described below.
 
-Exposure 같은 PEP service identity와 provider를 연결한다. `pep_client_id`는 전역 primary key라 다른 provider에 재결합할 수 없다. binding은 active/disabled/deleted lifecycle과 선택적 RFC3339 expiry를 가지며, application row와 독립적으로 fetch·decision에 사용할 수 있다. `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`가 service auth key의 정확한 identity를 고정하며 요청 body나 provider path가 이를 선택하지 못한다. 기존 `application_id` 열은 migration 전 binding/receipt 보존을 위한 nullable 역사 메타데이터이며 runtime 조회나 application lifecycle에 사용하지 않는다. PEP upsert body는 `lifecycle`과 선택적 `validUntil`을 받으며 `applicationId`는 거부한다. 모든 lifecycle 변경은 `provider_pep_client_receipts`에 별도 receipt를 추가하며 capability history를 변경하지 않고, `GET /ops/providers/{providerId}/enforcers/{pepClientId}/receipts` (`master` 키 전용, `idx_provider_pep_client_receipts_lookup` 기반 최신 `policy_revision DESC, changed_at DESC, receipt_id DESC` 순, `limit` 최대 200건 및 `beforeRevision` 커서 페이지네이션 지원)로 변경 감사 이력을 조회할 수 있다.
+Exposure 같은 PEP service identity와 provider를 연결한다. `pep_client_id`는 전역 primary key라 다른 provider에 재결합할 수 없다. binding은 active/disabled/deleted lifecycle과 선택적 RFC3339 expiry를 가지며, application row와 독립적으로 fetch·decision에 사용할 수 있다. `GRANT_HTTP_CAPABILITY_PEP_CLIENT_ID`가 service auth key의 정확한 identity를 고정하며 요청 body나 provider path가 이를 선택하지 못한다. 과거 V1~V4 이력 보존용이던 `provider_pep_clients.application_id`와 `provider_pep_client_receipts.application_id` 컬럼은 Migration v15에서 `DROP COLUMN`으로 제거되었다. PEP upsert body는 `lifecycle`과 선택적 `validUntil`을 받으며 `applicationId`는 거부한다. 모든 lifecycle 변경은 `provider_pep_client_receipts`에 별도 receipt를 추가하며 capability history를 변경하지 않고, `GET /ops/providers/{providerId}/enforcers/{pepClientId}/receipts` (`master` 키 전용, `idx_provider_pep_client_receipts_lookup` 기반 최신 `policy_revision DESC, changed_at DESC, receipt_id DESC` 순, `limit` 최대 200건 및 `beforeRevision` 커서 페이지네이션 지원)로 변경 감사 이력을 조회할 수 있다.
 
 V6는 [store_schema_pep_policy_v6.sql](../internal/grant/store_schema_pep_policy_v6.sql)을 여섯 번째 migration으로 추가한다. 기존 migration 1–5의 SQL과 checksum은 변경하지 않는다. 두 PEP 테이블에 다음 컬럼을 끝에 추가하며 테이블·인덱스·기존 canonical key는 유지한다.
 
@@ -110,7 +110,7 @@ V6는 [store_schema_pep_policy_v6.sql](../internal/grant/store_schema_pep_policy
 
 저장소의 조건부 upsert는 같은 트랜잭션에서 provider·PEP 범위와 기대 revision을 확인하고 정책·증가한 revision·receipt를 함께 기록한다. 생성 revision은 1이며, 갱신할 때마다 증가하고 상한에서 갱신을 거부한다. 내부 호환 wrapper에서 모드를 생략하면 기존 값을 보존하고 신규 행만 application으로 생성한다. 관리 조회는 disabled·deleted·expired PEP와 비활성 provider도 조회하지만 runtime의 활성 상태 검사를 대체하지 않는다.
 
-**릴레이션:** `provider_id`의 provider 외래 키와 전역 `pep_client_id` primary key를 유지한다. receipt는 해당 변경의 모드·revision을 보존한다. `application_id`는 계속 nullable 역사 메타데이터다. user 판정은 기존 `(issuer, sub)` identity가 연결한 활성 로컬 사용자·조직 membership·RBAC 관계를 사용하며 application admission은 요구하지 않는다. 모드 변경 자체는 사용자·membership·role·binding·동의를 생성하거나 복구하지 않는다.
+**릴레이션:** `provider_id`의 provider 외래 키와 전역 `pep_client_id` primary key를 유지한다. receipt는 해당 변경의 모드·revision을 보존한다. 과거 `application_id` 컬럼은 Migration v15에서 제거되었다. user 판정은 기존 `(issuer, sub)` identity가 연결한 활성 로컬 사용자·조직 membership·RBAC 관계를 사용하며 application admission은 요구하지 않는다. 모드 변경 자체는 사용자·membership·role·binding·동의를 생성하거나 복구하지 않는다.
 
 **구조의 이유:** PEP의 정책 선택과 사용자 권한을 분리하고, 동시 관리 변경을 revision CAS로 직렬화한다. 기존 권한 테이블을 그대로 사용하므로 별도 사용자 권한 저장소나 자동 grant가 필요하지 않다. 정책과 receipt가 함께 커밋되므로 실패한 CAS가 실행 정책이나 감사 이력을 부분 변경하지 않는다.
 
@@ -262,8 +262,7 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 - `provider_http_capability_active.(provider_id, generation)` -> `provider_http_capability_sets.(provider_id, generation)`
 - `provider_grpc_capability_sets.provider_id` -> `service_providers.id`
 - `provider_grpc_capability_active.(provider_id, generation, catalog_digest)` -> `provider_grpc_capability_sets.(provider_id, generation, catalog_digest)`
-- `provider_pep_clients.provider_id` -> `service_providers.id`
-- `provider_pep_clients.application_id`는 nullable 역사 메타데이터이며 V5부터 `applications.id` 외래 키와 unique 제약이 없다. `provider_pep_client_receipts.application_id`도 nullable이다.
+- `provider_pep_clients.provider_id` -> `service_providers.id` (과거 `provider_pep_clients.application_id` 및 `provider_pep_client_receipts.application_id`는 Migration v15에서 제거됨)
 - `roles.organization_id` -> `organizations.id`
 - `role_actions.role_id` -> `roles.id`
 - `role_actions.action_id` -> `actions.id`
@@ -289,7 +288,7 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 
 ## Go/Rhiza storage port
 
-현재 스키마(Migration v14 기준)는 활성 Grant 테이블 31개(내부 staging `grant_import_payloads` 1개, 트랜잭션 검증용 `application_consent_assertions` 1개, CQRS 투영 `provider_authz_projection` 1개 포함)를 유지한다. 사용하지 않던 import/capability
+현재 스키마(Migration v15 기준)는 활성 Grant 테이블 31개(내부 staging `grant_import_payloads` 1개, 트랜잭션 검증용 `application_consent_assertions` 1개, CQRS 투영 `provider_authz_projection` 1개 포함)를 유지한다. 사용하지 않던 import/capability
 assertion 테이블 2개, 중복 capability projection, V2 authority snapshot 저장 기능, 그리고 Migration v13에서 폐기된 레거시 테이블 5개를 제거했다.
 실제 transaction 검증은 공통 `application_consent_assertions`를 계속 사용한다.
 membership, party 사업자번호, group membership, activation sequence/receipt의 중복 인덱스
@@ -302,7 +301,7 @@ restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 �
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
 `grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)(`idx_role_bindings_resource_lookup` 및 migration 12에서 추가된 조직 단위 스코프 조회용 `idx_role_bindings_org_scope` 포함)에 정의되어 있다. Rhiza
-applies the 14 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist; migration 14 drops unused columns `organizations.business_no` and `actions.visibility_granting`, renames `applications.rauthy_client_id` to `applications.oauth_client_id` with `idx_applications_oauth_client_id_unique`, and adds `idx_provider_pep_client_receipts_lookup`). Existing
+applies the 15 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist; migration 14 drops unused columns `organizations.business_no` and `actions.visibility_granting`, renames `applications.rauthy_client_id` to `applications.oauth_client_id` with `idx_applications_oauth_client_id_unique`, and adds `idx_provider_pep_client_receipts_lookup`; migration 15 drops legacy `application_id` columns from `provider_pep_clients` and `provider_pep_client_receipts` and adds `idx_task_delegations_user_org_expires`). Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 
@@ -400,7 +399,7 @@ Patch Data `af6b560`의 최신 snapshot과 인증 분리 브랜치를 통합한 
 
 - 조직 생성은 `organizations`와 owner `organization_memberships`를 같은 트랜잭션으로 생성한다. 플랫폼 생성은 명시한 기존 활성 사용자를 owner로 삼고, 본인 생성은 검증된 현재 사용자를 새 조직의 owner로 삼는다. 어느 경로도 IdP 계정을 만들거나 기존 조직의 소유자를 덮어쓰지 않는다.
 - 구성원 제거는 `organization_memberships.status=inactive`로 이력을 남긴다. 해당 소속의 `group_memberships`, 해당 사용자와 소속 조직의 개인 `role_bindings`를 제거하고 조직 내 활성 `application_grants`를 revoked로 전환한다. owner 제거는 거절한다. 재등록은 기존 소속 row를 재활성화하지만 제거한 개인 권한·그룹·동의는 복원하지 않는다. 조직 전체 Binding은 제거 대상이 아니므로 재가입 후 적용될 수 있다.
-- 앱 비활성화는 기존 동의를 철회한다. 재활성화는 ready 연결이나 동의를 새로 만들어 주지 않는다. 앱 삭제는 grant actions, grants, requested actions, redirect manifest와 application을 함께 지운다. PEP binding의 역사 메타데이터는 앱 삭제를 막지 않으며 PEP lifecycle에도 영향을 주지 않는다. first-party 앱의 조직 단위 상태 변경·삭제는 거절한다. 외부 IdP 클라이언트는 변경하지 않는다.
+- 앱 비활성화는 기존 동의를 철회한다. 재활성화는 ready 연결이나 동의를 새로 만들어 주지 않는다. 앱 삭제는 grant actions, grants, requested actions, redirect manifest와 application을 함께 지운다. 독립 등록된 PEP binding은 앱과 분리되어 있어 앱 삭제를 막지 않으며 PEP lifecycle에도 영향을 주지 않는다. first-party 앱의 조직 단위 상태 변경·삭제는 거절한다. 외부 IdP 클라이언트는 변경하지 않는다.
 - 역할 삭제는 어떤 상태의 Binding이든 참조가 있으면 409다. 참조가 없을 때 `role_actions`, `roles`를 함께 제거한다. 조직 API는 전역 시스템 역할을 수정·삭제하지 않는다.
 - 조직 관리자의 동의 철회는 row를 삭제하지 않고 `status`, `revoked_at`, `revoked_by_user_id`를 기록한다. 과거 Action 연결이 남아도 활성 동의가 아니므로 권한 판정에 사용되지 않는다.
 - identity binding은 `applications.oauth_client_id`(Migration v14에서 `rauthy_client_id`에서 일반화)를 외부에서 할당한 검증 대상 client ID로 사용한다. 검증된 이름·종류·redirect manifest·상태와 조직 활성 여부·보안 변경 lease·전역 client ID 유일성(`idx_applications_oauth_client_id_unique`)을 트랜잭션으로 다시 검사한다. 이미 ready인 다른 연결로 교체하지 않는다. 기존 저장 데이터와 유일성 인덱스는 유지한다.
@@ -531,8 +530,8 @@ eligibility behavior. No physical schema migration or rewrite of existing IDs is
 [추가 DDL](../internal/grant/store_schema_delegation.sql)은 기존 migration을 바꾸지 않고 마지막에 적용한다.
 논리 snapshot 대상은 31개에서 33개로 늘었다. 새 digest 기준이며 이전 gRPC schema snapshot의 변환은 지원하지 않는다.
 
-- `delegation_clients`: master가 신뢰한 issuer의 전용 client_id를 조직·앱·provider·audience에 고정한다. id는 서버 생성 불변 등록 식별자다. (issuer,client_id,provider_id) unique 및 철회 tombstone으로 삭제한 ID 재사용을 막는다. 앱 삭제 시 등록도 철회한다.
-- `task_delegations`: id는 임의 참조이며 bearer가 아니다. registration_id → delegation_clients.id, grant_id → application_grants.id, user_id와 organization_id는 원사용자와 조직을 결합한다. permissions는 정확한 action/resource 객체 배열(JSON), expires_at은 Unix 초다. revoked=1은 비가역이다. 동의 철회 또는 동의 action 행 삭제 시 해당 동의의 작업 전체를 무효화한다. 전체교체로 같은 action을 다시 넣어도 과거 위임을 복구하지 않는다.
+- `delegation_clients`: master가 신뢰한 issuer의 전용 client_id를 조직·앱·provider·audience에 고정한다. id는 서버 생성 불변 등록 식별자다. (issuer,client_id,provider_id) unique 및 철회 tombstone으로 삭제한 ID 재사용을 막는다. 앱 삭제 시 등록도 철회한다. `GET /api/v1/admin/delegation-clients` (`master` 키 전용, `limit` 최대 200건 및 `afterId` 키셋 페이지네이션 지원)로 등록 목록과 철회 여부를 조회할 수 있다.
+- `task_delegations`: id는 임의 참조이며 bearer가 아니다. registration_id → delegation_clients.id, grant_id → application_grants.id, user_id와 organization_id는 원사용자와 조직을 결합한다. permissions는 정확한 action/resource 객체 배열(JSON), expires_at은 Unix 초다. revoked=1은 비가역이다. 동의 철회 또는 동의 action 행 삭제 시 해당 동의의 작업 전체를 무효화한다. 전체교체로 같은 action을 다시 넣어도 과거 위임을 복구하지 않는다. `GET /api/v1/orgs/{organizationId}/delegations` (인증 사용자 본인·소속 조직 범위, `idx_task_delegations_user_org_expires` 기반, `limit` 최대 200건 및 `cursor=<expiresAtUnix>:<delegationId>` 키셋 페이지네이션 지원)로 위임 목록과 만료·철회 상태를 조회할 수 있다.
 - 기존 앱 허용 목록·명시적 동의·RBAC를 실행 시 다시 조회한다. 참조만으로 권한이 생기지 않도록 독립 권한 복사본 대신 현재 관계와 교집합을 사용한다. 과거 백업 복원은 이후 철회를 되돌릴 수 있으므로 위임을 끄고 등록·철회를 재검토한다.
 
 Grant v0.13.3의 V7 백업은 기존 gRPC 카탈로그와 PEP 정책을 그대로 검증하고 복원한다.

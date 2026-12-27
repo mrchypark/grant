@@ -167,7 +167,6 @@ type UpsertProviderPepClient struct {
 }
 type ProviderPepClient struct {
 	PepClientID       string  `json:"pepClientId"`
-	ApplicationID     string  `json:"applicationId,omitempty"`
 	ProviderID        string  `json:"providerId"`
 	Lifecycle         string  `json:"lifecycle"`
 	ValidUntil        *string `json:"validUntil"`
@@ -179,7 +178,6 @@ type ProviderPepClient struct {
 type ProviderPepClientReceipt struct {
 	ReceiptID         string  `json:"receiptId"`
 	PepClientID       string  `json:"pepClientId"`
-	ApplicationID     string  `json:"applicationId,omitempty"`
 	ProviderID        string  `json:"providerId"`
 	Lifecycle         string  `json:"lifecycle"`
 	ValidUntil        *string `json:"validUntil"`

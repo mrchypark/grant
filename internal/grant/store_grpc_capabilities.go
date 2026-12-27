@@ -38,6 +38,12 @@ type GRPCCatalog struct {
 	Capabilities  []GRPCCapability `json:"capabilities"`
 }
 
+type AdminGRPCCapabilityCatalog struct {
+	GRPCCatalog
+	ActivatedAt     string `json:"activatedAt"`
+	CapabilityCount int    `json:"capabilityCount"`
+}
+
 type StageGRPCCapabilityGeneration struct {
 	SchemaVersion            uint64           `json:"schemaVersion"`
 	Generation               uint64           `json:"generation"`
@@ -225,6 +231,41 @@ func (s *Store) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string
 		return GRPCCatalog{}, serviceError(422, "invalid gRPC catalog provider")
 	}
 	return s.readGRPCCatalog(ctx, provider, true, 0, "")
+}
+
+// ActiveGRPCCapabilityCatalogAdmin reads durable active gRPC catalog state
+// without requiring an active PEP lease or active provider status.
+func (s *Store) ActiveGRPCCapabilityCatalogAdmin(ctx context.Context, provider string) (AdminGRPCCapabilityCatalog, error) {
+	if !capabilityToken(provider) {
+		return AdminGRPCCapabilityCatalog{}, serviceError(422, "invalid gRPC catalog provider")
+	}
+	rows, err := s.Query(ctx, ReadStrong, `SELECT s.generation,s.catalog_digest,s.canonical_json,a.activated_at
+ FROM provider_grpc_capability_active a
+ JOIN provider_grpc_capability_sets s USING (provider_id,generation,catalog_digest)
+ WHERE a.provider_id=?`, provider)
+	if err != nil {
+		return AdminGRPCCapabilityCatalog{}, err
+	}
+	if len(rows) == 0 {
+		providers, err := s.Query(ctx, ReadStrong, "SELECT id FROM service_providers WHERE id=?", provider)
+		if err != nil {
+			return AdminGRPCCapabilityCatalog{}, err
+		}
+		if len(providers) == 0 {
+			return AdminGRPCCapabilityCatalog{}, serviceError(404, "service provider not found")
+		}
+		return AdminGRPCCapabilityCatalog{}, serviceError(404, "gRPC capability catalog not active")
+	}
+	row := rows[0]
+	catalog, err := decodeGRPCCatalog(provider, uint64(rowInt(row, "generation")), rowString(row, "catalog_digest"), rowString(row, "canonical_json"))
+	if err != nil {
+		return AdminGRPCCapabilityCatalog{}, serviceError(503, "invalid stored gRPC catalog")
+	}
+	return AdminGRPCCapabilityCatalog{
+		GRPCCatalog:     catalog,
+		ActivatedAt:     rowString(row, "activated_at"),
+		CapabilityCount: len(catalog.Capabilities),
+	}, nil
 }
 
 // One SQL snapshot contains the pointer, manifest, provider status and every

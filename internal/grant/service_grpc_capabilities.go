@@ -66,6 +66,10 @@ func (s *Service) ActivateGRPCCapabilityGenerationAdmin(ctx context.Context, pro
 	return out, err
 }
 
+func (s *Service) ActiveGRPCCapabilityCatalogAdmin(ctx context.Context, provider string) (AdminGRPCCapabilityCatalog, error) {
+	return s.store.ActiveGRPCCapabilityCatalogAdmin(ctx, provider)
+}
+
 func (s *Service) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {
 	return capabilityAuthorizationRead(ctx, s, func(ctx context.Context) (ActiveGRPCCatalog, error) {
 		pep, catalog, err := s.grpcCapabilityPolicy(ctx, provider)

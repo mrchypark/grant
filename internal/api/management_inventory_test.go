@@ -10,6 +10,7 @@ import (
 // requires an explicit exclusion instead of silently omitting management APIs.
 func TestManagementCatalogCoversRegisteredRoutes(t *testing.T) {
 	excluded := map[string]bool{
+		"GET /api/v1/admin/delegation-clients":                                            true,
 		"POST /api/v1/admin/delegation-clients":                                           true,
 		"DELETE /api/v1/admin/delegation-clients/{registrationId}":                        true,
 		"POST " + delegatedCheckPath:                                                      true,
@@ -31,6 +32,7 @@ func TestManagementCatalogCoversRegisteredRoutes(t *testing.T) {
 		"POST /api/v2/http-capabilities/decide":                   true,
 		"GET " + grpcCatalogPath:                                  true,
 		"POST " + grpcDecisionPath:                                true,
+		"GET " + grpcActivationPath:                               true,
 		"POST " + grpcGenerationPath:                              true,
 		"POST " + grpcActivationPath:                              true,
 		"POST " + providerUserBatchPath:                           true,

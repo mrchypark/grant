@@ -282,6 +282,8 @@ func TestMigrationV14SchemaCleanup(t *testing.T) {
 		{"actions", "visibility_granting", false},
 		{"applications", "rauthy_client_id", false},
 		{"applications", "oauth_client_id", true},
+		{"provider_pep_clients", "application_id", false},
+		{"provider_pep_client_receipts", "application_id", false},
 	} {
 		rows, err := s.Query(ctx, ReadStrong, "SELECT 1 FROM pragma_table_info('"+tc.table+"') WHERE name=?", tc.col)
 		if err != nil {
@@ -302,6 +304,10 @@ func TestMigrationV14SchemaCleanup(t *testing.T) {
 	receiptIdx, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_provider_pep_client_receipts_lookup'")
 	if err != nil || len(receiptIdx) != 1 {
 		t.Fatalf("pep receipt lookup index missing: %v %v", receiptIdx, err)
+	}
+	delegationIdx, err := s.Query(ctx, ReadStrong, "SELECT name FROM sqlite_schema WHERE type='index' AND name='idx_task_delegations_user_org_expires'")
+	if err != nil || len(delegationIdx) != 1 {
+		t.Fatalf("task_delegations lookup index missing: %v %v", delegationIdx, err)
 	}
 
 	// Verify partial unique index allows NULL / empty / space-only oauth_client_id
