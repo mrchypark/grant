@@ -4,3 +4,14 @@ namespace: grant
 resources:
   - ../../k8s
   - rhiza-object-store.yaml
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: grant-config
+      data:
+        # Readiness only: CI probes Rauthy separately. No JWT signing keys are trusted.
+        GRANT_JWT_JWKS_URL: "http://127.0.0.1:0/jwks"
+        GRANT_JWT_ISSUER: "https://issuer.example.test"
+        GRANT_JWT_AUDIENCE: "grant"

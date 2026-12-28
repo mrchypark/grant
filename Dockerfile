@@ -56,8 +56,10 @@ ENTRYPOINT ["/usr/local/bin/grant-partition-learner"]
 # Default final stage preserves `docker build .` compatibility for the voter image.
 FROM runtime-base AS grant
 COPY --link --from=builder-grant --chown=10001:10001 /workspace/grant /usr/local/bin/grant
+USER 0:0
 RUN ln -s /usr/local/bin/grant /usr/local/bin/grant-admin \
     && ln -s /usr/local/bin/grant /usr/local/bin/replica-members
+USER 10001:10001
 ENV GRANT_BIND_ADDR=0.0.0.0:8080 GRANT_DATA_DIR=/var/lib/grant/rhiza GRANT_BACKUP_DIR=/var/lib/grant/backups
 EXPOSE 8080 8100/udp
 ENTRYPOINT ["/usr/local/bin/grant"]

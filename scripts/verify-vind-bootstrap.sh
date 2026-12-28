@@ -139,6 +139,24 @@ grep -q 'applied_grant_image=' "${ROOT_DIR}/scripts/vind-bootstrap.sh" \
 # Render the actual overlay, including bucket initialization on the same volume.
 object_store_image='docker.io/versity/versitygw:v1.8.0@sha256:30292fc2eeacc67a36993b01f7a7a5e3361a19cced0e80c1d71cfa2a4b0a2499'
 kubectl kustomize "${ROOT_DIR}/deploy/overlays/ephemeral" >"${TMP_DIR}/local-overlay.yaml"
+# VIND boots the default voter entrypoint, with S3 and a readiness-only JWT config.
+grep -Eq '^[[:space:]]*docker buildx build .*--build-arg GRANT_BUILD_TAGS=s3([[:space:]]|$)' "${ROOT_DIR}/scripts/ci-local.sh" \
+  || fail 'CI voter build must enable the S3 provider'
+awk '
+  function check() {
+    if (kind == "ConfigMap" && name == "grant-config" && jwks && issuer && audience) config++
+    if (kind == "StatefulSet" && name == "grant-voter" && linked && !override) voter++
+  }
+  /^---$/ { check(); kind=name=""; jwks=issuer=audience=linked=override=0; next }
+  /^kind:/ { kind=$2 }
+  /^  name:/ { name=$2 }
+  /^  GRANT_JWT_JWKS_URL: / { jwks=($2 ~ /^https:\/\// || $2 ~ /^http:\/\/127\.0\.0\.1:/) }
+  /^  GRANT_JWT_ISSUER: / { issuer=($2 != "" && $2 != "\"\"") }
+  /^  GRANT_JWT_AUDIENCE: / { audience=($2 != "" && $2 != "\"\"") }
+  /^            name: grant-config$/ { linked=1 }
+  /^      (- |  )(command|args):/ { override=1 }
+  END { check(); exit !(config == 1 && voter == 1) }
+' "${TMP_DIR}/local-overlay.yaml" || fail 'ephemeral voter must load JWT config and use the native server entrypoint'
 [[ "$(grep -Fc "image: ${object_store_image}" "${TMP_DIR}/local-overlay.yaml")" -eq 2 ]] \
   || fail 'gateway and bucket initializer must use the same immutable Versity image'
 grep -Fq "object_store_image=${object_store_image}" "${ROOT_DIR}/scripts/verify-go-three-voter.sh" \
