@@ -94,7 +94,13 @@ func (s *Service) EnsureCurrentUser(ctx context.Context, token string) (EnsuredU
 	if err != nil {
 		return EnsuredUserView{}, err
 	}
-	user, err := s.store.EnsureExternalIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID, Email: identity.Email, DisplayName: identity.DisplayName})
+	if existing, err := s.store.resolveScopedIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID}, ReadStrong); err != nil {
+		return EnsuredUserView{}, serviceError(403, "forbidden: identity ensure failed")
+	} else if existing != nil && !existing.Active {
+		return EnsuredUserView{}, serviceError(403, "forbidden: local user is inactive")
+	}
+	identity = s.enrichIdentityFromUserInfo(ctx, token, identity)
+	user, err := s.store.EnsureExternalIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID, Email: identity.Email, DisplayName: identity.DisplayName, HasProfileName: identity.HasProfileName})
 	if err != nil {
 		return EnsuredUserView{}, serviceError(403, "forbidden: identity ensure failed")
 	}

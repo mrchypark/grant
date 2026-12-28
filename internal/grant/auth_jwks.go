@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type jwksEntry struct {
@@ -106,6 +108,123 @@ type jwkKey struct {
 }
 
 const unknownKidNegativeTTL = 10 * time.Second
+
+const (
+	maxProfileNameBytes  = 255
+	maxProfileEmailBytes = 320
+	maxUserInfoBodyBytes = 64 << 10
+)
+
+func sanitizeProfileClaim(raw string, maxBytes int, forbidWhitespace bool) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxBytes || !utf8.ValidString(s) {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return ""
+		}
+		if forbidWhitespace && unicode.IsSpace(r) {
+			return ""
+		}
+	}
+	return s
+}
+
+func resolveProfileClaims(name, preferredUsername, givenName, familyName string, rawEmail *string, emailVerified bool, fallbackSub string) (*string, string, bool) {
+	var email *string
+	if emailVerified && rawEmail != nil {
+		if sanitized := sanitizeProfileClaim(*rawEmail, maxProfileEmailBytes, true); sanitized != "" {
+			email = &sanitized
+		}
+	}
+	fullName := strings.TrimSpace(strings.TrimSpace(givenName) + " " + strings.TrimSpace(familyName))
+	for _, v := range []string{name, preferredUsername, fullName} {
+		if sanitized := sanitizeProfileClaim(v, maxProfileNameBytes, false); sanitized != "" {
+			return email, sanitized, true
+		}
+	}
+	if email != nil {
+		return email, *email, false
+	}
+	return email, fallbackSub, false
+}
+
+// enrichIdentityFromUserInfo fetches standard OIDC UserInfo profile claims
+// (OpenID Connect Core 1.0 §5.3) during POST /api/v1/me/ensure when the access
+// token itself does not carry name/email claims. Failures fall back safely to
+// the verified JWT identity without breaking user provisioning.
+func (s *Service) enrichIdentityFromUserInfo(ctx context.Context, authorization string, identity ExternalIdentity) ExternalIdentity {
+	userInfoURL := strings.TrimSpace(s.cfg.Auth.JWT.UserInfoURL)
+	if userInfoURL == "" || (identity.HasProfileName && identity.Email != nil) {
+		return identity
+	}
+	token := strings.TrimSpace(authorization)
+	if len(token) >= 7 && strings.EqualFold(token[:7], "Bearer ") {
+		token = strings.TrimSpace(token[7:])
+	}
+	if token == "" {
+		return identity
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, userInfoURL, nil)
+	if err != nil {
+		return identity
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	client := s.client
+	if client == nil {
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return identity
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return identity
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUserInfoBodyBytes+1))
+	if err != nil || len(body) > maxUserInfoBodyBytes {
+		return identity
+	}
+	var claims struct {
+		Sub           string  `json:"sub"`
+		Email         *string `json:"email"`
+		EmailVerified bool    `json:"email_verified"`
+		Name          string  `json:"name"`
+		Username      string  `json:"preferred_username"`
+		GivenName     string  `json:"given_name"`
+		FamilyName    string  `json:"family_name"`
+	}
+	if err := json.Unmarshal(body, &claims); err != nil {
+		return identity
+	}
+	if strings.TrimSpace(claims.Sub) != identity.ExternalUserID {
+		return identity
+	}
+	email, name, hasProfileName := resolveProfileClaims(claims.Name, claims.Username, claims.GivenName, claims.FamilyName, claims.Email, claims.EmailVerified, identity.ExternalUserID)
+	if identity.Email == nil && email != nil {
+		identity.Email = email
+	}
+	if !identity.HasProfileName {
+		if hasProfileName {
+			identity.DisplayName = name
+			identity.HasProfileName = true
+		} else if identity.DisplayName == identity.ExternalUserID && identity.Email != nil {
+			identity.DisplayName = *identity.Email
+		}
+	}
+	identity.UserInfoVerified = true
+	return identity
+}
 
 func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client, cache *jwksCache, authorization string) (ExternalIdentity, error) {
 	token, err := parseBearerToken(authorization)
@@ -234,17 +353,7 @@ func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client,
 	if clientID == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt missing client id")
 	}
-	email := claims.Email
-	if !claims.EmailVerified {
-		email = nil
-	}
-	name := ""
-	for _, v := range []string{claims.Name, claims.Username, strings.TrimSpace(claims.GivenName + " " + claims.FamilyName), ptrValue(email), sub} {
-		if strings.TrimSpace(v) != "" {
-			name = strings.TrimSpace(v)
-			break
-		}
-	}
+	email, name, hasProfileName := resolveProfileClaims(claims.Name, claims.Username, claims.GivenName, claims.FamilyName, claims.Email, claims.EmailVerified, sub)
 	identity := ExternalIdentity{
 		Provider:       "jwks",
 		ExternalUserID: sub,
@@ -252,6 +361,7 @@ func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client,
 		Issuer:         "",
 		Email:          email,
 		DisplayName:    name,
+		HasProfileName: hasProfileName,
 		Active:         true,
 		TokenClientID:  clientID,
 		TokenAudience:  cfg.Audience,

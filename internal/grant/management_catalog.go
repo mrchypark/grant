@@ -179,7 +179,7 @@ func ManagementCatalog(generation uint64, previous *uint64) (StageHttpCapability
 		var description *string
 		if route.Method == "POST" && route.Path == "/api/v1/me/ensure" && route.ActionCode == "user.materialize" {
 			name = "Ensure current user"
-			detail := "Create or reuse the authenticated external identity's internal user and scoped identity mapping without changing profiles, memberships, or permissions."
+			detail := "Create or reuse the authenticated external identity's internal user and scoped identity mapping, refreshing verified OIDC profile claims for active users without changing active status, memberships, or permissions."
 			description = &detail
 		}
 		if !seenActions[actionID] {

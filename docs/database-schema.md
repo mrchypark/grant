@@ -36,7 +36,7 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 ### `users`
 
-사용자 기본 프로필. 로그인 주체의 내부 ID, 이메일 스냅샷, 표시 이름, 활성 여부를 저장한다. `users.active`는 Grant의 로컬 kill switch다. identity 동기화나 bootstrap은 기존 사용자의 값을 덮어쓰지 않으며, master 관리자 API만 이 값을 변경한다. 비활성 사용자는 인증 및 모든 권한 판정에서 거부된다.
+사용자 기본 프로필. 로그인 주체의 내부 ID, 이메일 스냅샷, 표시 이름, 활성 여부를 저장한다. `users.active`는 Grant의 로컬 kill switch다. identity 동기화(`POST /api/v1/me/ensure`)는 검증된 OIDC 클레임(JWT 또는 선택적 `GRANT_JWT_USERINFO_URL` `/userinfo` 응답의 `name`/`preferred_username`/`given_name`+`family_name` 및 `email_verified=true`인 `email`)이 존재할 때만 활성 사용자의 `display_name`/`email` 및 `user_identities` 스냅샷을 백필·갱신하며, `users.active`·멤버십·권한은 변경하지 않는다. `GET /api/v1/orgs/{organizationId}/members`는 `organization_memberships`와 `users`를 조인해 구성원의 `displayName`/`email`을 함께 반환한다. master 관리자 API만 `users.active`를 변경한다. 비활성 사용자는 인증 및 모든 권한 판정에서 거부된다.
 
 ### `user_identities`
 

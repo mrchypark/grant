@@ -10,6 +10,7 @@ type ExternalIdentityMaterialization struct {
 	Issuer, CollectionID     string
 	Email                    *string
 	DisplayName              string
+	HasProfileName           bool
 }
 type OwnerBootstrapCommand struct {
 	Identity       ExternalIdentityMaterialization
@@ -75,13 +76,66 @@ func (s *Store) EnsureExternalIdentity(ctx context.Context, in ExternalIdentityM
 	if u, e := s.resolveScopedIdentity(ctx, in, ReadStrong); e != nil {
 		return User{}, e
 	} else if u != nil {
-		return *u, nil
+		if !u.Active {
+			return *u, nil
+		}
+		newDisplayName := u.DisplayName
+		if in.HasProfileName {
+			if trimmed := sanitizeProfileClaim(in.DisplayName, maxProfileNameBytes, false); trimmed != "" {
+				newDisplayName = trimmed
+			}
+		} else if u.DisplayName == in.ExternalUserID && in.Email != nil {
+			if trimmed := sanitizeProfileClaim(*in.Email, maxProfileEmailBytes, true); trimmed != "" {
+				newDisplayName = trimmed
+			}
+		}
+		newEmail := u.Email
+		if in.Email != nil {
+			if trimmed := sanitizeProfileClaim(*in.Email, maxProfileEmailBytes, true); trimmed != "" {
+				newEmail = &trimmed
+			}
+		}
+		if newDisplayName == u.DisplayName && ptrValue(newEmail) == ptrValue(u.Email) {
+			return *u, nil
+		}
+		now := nowString()
+		if err := s.Transaction(ctx, []Statement{
+			{SQL: "UPDATE users SET email=?,display_name=? WHERE id=? AND active=1", Args: []any{newEmail, newDisplayName, u.ID}, ExpectedRowsAffected: requireOne()},
+			{SQL: "UPDATE user_identities SET email_snapshot=?,display_name_snapshot=?,last_seen_at=?,updated_at=? WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?", Args: []any{newEmail, newDisplayName, now, now, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}, ExpectedRowsAffected: requireOne()},
+		}); err != nil {
+			if latest, readErr := s.resolveScopedIdentity(ctx, in, ReadStrong); readErr == nil && latest != nil && !latest.Active {
+				return *latest, nil
+			}
+			return User{}, err
+		}
+		updated, err := s.resolveScopedIdentity(ctx, in, ReadStrong)
+		if err != nil {
+			return User{}, err
+		}
+		if updated == nil {
+			return User{}, fmt.Errorf("ensured identity missing")
+		}
+		return *updated, nil
+	}
+	var initEmail *string
+	if in.Email != nil {
+		if sanitized := sanitizeProfileClaim(*in.Email, maxProfileEmailBytes, true); sanitized != "" {
+			initEmail = &sanitized
+		}
+	}
+	initName := sanitizeProfileClaim(in.DisplayName, maxProfileNameBytes, false)
+	if initName == "" {
+		if initEmail != nil {
+			initName = *initEmail
+		} else {
+			initName = in.ExternalUserID
+		}
 	}
 	id := requestID()
 	now := nowString()
 	err := s.Transaction(ctx, []Statement{
-		{SQL: "INSERT INTO users(id,email,display_name,active,created_at) SELECT ?,?,?,1,? WHERE NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{id, in.Email, in.DisplayName, now, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
-		{SQL: "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) AND NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{requestID(), id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID, in.Email, in.DisplayName, now, now, now, id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
+		{SQL: "INSERT INTO users(id,email,display_name,active,created_at) SELECT ?,?,?,1,? WHERE NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{id, initEmail, initName, now, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
+		{SQL: "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) AND NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{requestID(), id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID, initEmail, initName, now, now, now, id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
 	})
 	if err != nil {
 		return User{}, err

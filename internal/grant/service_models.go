@@ -276,6 +276,7 @@ type ExternalIdentity struct {
 	Issuer, CollectionID               string
 	Email                              *string
 	DisplayName                        string
+	HasProfileName                     bool
 	Active                             bool
 	// ClientID retains its legacy application meaning. These are verified token claims.
 	TokenClientID, TokenAudience string

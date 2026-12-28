@@ -195,7 +195,7 @@ func (s *Service) ListOrganizationMembersAuthorized(ctx context.Context, user, o
 	if err := s.requireOrganizationAction(ctx, user, org, org, "organization.member.manage", "manage organization members", c); err != nil {
 		return nil, err
 	}
-	return serviceRows[OrganizationMembership](ctx, s, c, "SELECT * FROM organization_memberships WHERE organization_id=? ORDER BY user_id", org)
+	return serviceRows[OrganizationMembership](ctx, s, c, "SELECT m.*,u.display_name,u.email FROM organization_memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=? ORDER BY m.user_id", org)
 }
 
 // Removing membership also revokes user-specific access. Re-enrollment never restores it.

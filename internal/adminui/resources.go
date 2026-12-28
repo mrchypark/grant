@@ -23,7 +23,7 @@ var resources = map[string]resource{
 	"http":          {"/api/v1/admin/providers/{providerId}/http-capability-active", "HTTP 기능", "현재 활성화된 HTTP 기능 카탈로그를 확인합니다. 카탈로그 버전은 별도로 등록하고 활성화합니다.", []string{"카탈로그 세대", "카탈로그 다이제스트", "기능 수"}, []string{"generation", "catalogDigest", "capabilityCount"}},
 	"users":         {"/api/v1/admin/users", "Grant 사용자", "Grant 사용자 목록과 활성 상태를 관리합니다. 로그인 계정과 인증 정보는 GoAuthy에서 관리합니다.", []string{"ID", "이메일", "표시 이름", "활성"}, []string{"id", "email", "displayName", "active"}},
 	"organizations": {"/api/v1/orgs", "조직", "인증된 운영자가 조회할 수 있는 조직을 관리합니다.", []string{"ID", "이름", "당사자 ID", "비활성화 시각"}, []string{"id", "name", "partyId", "inactivatedAt"}},
-	"members":       {"/api/v1/orgs/{organizationId}/members", "구성원", "조직 구성원과 멤버십 역할을 관리합니다.", []string{"사용자 ID", "멤버십 역할", "상태"}, []string{"userId", "membershipRole", "status"}},
+	"members":       {"/api/v1/orgs/{organizationId}/members", "구성원", "조직 구성원과 멤버십 역할을 관리합니다.", []string{"사용자 ID", "표시 이름", "이메일", "멤버십 역할", "상태"}, []string{"userId", "displayName", "email", "membershipRole", "status"}},
 	"groups":        {"/api/v1/orgs/{organizationId}/groups", "그룹", "조직 그룹과 그룹 구성원을 관리합니다.", []string{"ID", "이름", "설명"}, []string{"id", "name", "description"}},
 	"agreements":    {"/api/v1/orgs/{organizationId}/agreements", "계약", "조직 간 계약을 조회하고 상태를 변경합니다. 상태를 바꾸어도 계약 기록은 유지됩니다.", []string{"ID", "제목", "계약 유형", "상태", "권한 제공 조직 ID", "권한 수신 조직 ID"}, []string{"id", "title", "agreementType", "status", "grantorOrganizationId", "granteeOrganizationId"}},
 	"roles":         {"/api/v1/orgs/{organizationId}/roles", "역할", "역할에 연결된 액션 권한을 관리합니다.", []string{"ID", "코드", "이름", "설명"}, []string{"id", "code", "name", "description"}},

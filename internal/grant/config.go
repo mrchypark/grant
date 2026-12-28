@@ -25,6 +25,7 @@ type SecurityConfig struct {
 }
 type JWTConfig struct {
 	JWKSURL             string
+	UserInfoURL         string
 	Issuer              string
 	Audience            string
 	ClientID            string
@@ -81,6 +82,7 @@ func ConfigFromEnv() (Config, error) {
 	}
 	c.Auth.JWT = JWTConfig{
 		JWKSURL:             strings.TrimSpace(os.Getenv("GRANT_JWT_JWKS_URL")),
+		UserInfoURL:         strings.TrimSpace(os.Getenv("GRANT_JWT_USERINFO_URL")),
 		Issuer:              strings.TrimSpace(os.Getenv("GRANT_JWT_ISSUER")),
 		Audience:            strings.TrimSpace(os.Getenv("GRANT_JWT_AUDIENCE")),
 		ClientID:            strings.TrimSpace(os.Getenv("GRANT_JWT_CLIENT_ID")),
@@ -481,6 +483,18 @@ func ValidateJWTConfig(cfg JWTConfig) error {
 		host := u.Hostname()
 		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 			return fmt.Errorf("GRANT_JWT_JWKS_URL must use https for non-loopback hosts")
+		}
+	}
+	if cfg.UserInfoURL != "" {
+		ui, e := url.Parse(cfg.UserInfoURL)
+		if e != nil || ui.Host == "" || ui.User != nil || ui.Fragment != "" || (ui.Scheme != "http" && ui.Scheme != "https") {
+			return fmt.Errorf("invalid GRANT_JWT_USERINFO_URL")
+		}
+		if ui.Scheme == "http" {
+			host := ui.Hostname()
+			if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+				return fmt.Errorf("GRANT_JWT_USERINFO_URL must use https for non-loopback hosts")
+			}
 		}
 	}
 	if cfg.Issuer == "" {

@@ -34,6 +34,8 @@ type OrganizationMembership struct {
 	ID             string           `json:"id"`
 	OrganizationID string           `json:"organizationId"`
 	UserID         string           `json:"userId"`
+	DisplayName    string           `json:"displayName,omitempty"`
+	Email          *string          `json:"email,omitempty"`
 	MembershipRole MembershipRole   `json:"membershipRole"`
 	Status         MembershipStatus `json:"status"`
 }
