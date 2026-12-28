@@ -33,10 +33,11 @@ func (s *Store) dirtyTrackerFor() *partitionDirtyTracker {
 }
 
 func (s *Store) stopPartitionReconciler() {
-	if s == nil || s.dirtyTracker == nil {
+	if s == nil {
 		return
 	}
-	t := s.dirtyTracker
+	// Publish shutdown even when the first dirty notification arrives later.
+	t := s.dirtyTrackerFor()
 	t.mu.Lock()
 	t.closed = true
 	t.mu.Unlock()

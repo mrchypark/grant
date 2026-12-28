@@ -48,6 +48,7 @@ func (s *Store) ResolveExistingUserIdentityWithConsistency(ctx context.Context, 
 	return s.resolveScopedIdentity(ctx, ExternalIdentityMaterialization{Provider: p, ExternalUserID: id}, c)
 }
 func (s *Store) resolveScopedIdentity(ctx context.Context, in ExternalIdentityMaterialization, c ReadConsistency) (*User, error) {
+	defer TracePhase(ctx, "identity")()
 	rows, e := s.Query(ctx, c, "SELECT u.* FROM users u JOIN user_identities i ON i.user_id=u.id WHERE i.provider=? AND i.issuer=? AND i.collection_id=? AND i.external_user_id=?", in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID)
 	if e != nil {
 		return nil, e
@@ -59,19 +60,57 @@ func (s *Store) resolveScopedIdentity(ctx context.Context, in ExternalIdentityMa
 	return &u, e
 }
 func (s *Store) HasActiveOrganizationMembershipWithConsistency(ctx context.Context, user, org string, c ReadConsistency) (bool, error) {
+	defer TracePhase(ctx, "membership")()
 	rows, e := s.Query(ctx, c, "SELECT 1 FROM organization_memberships m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.organization_id WHERE m.user_id=? AND m.organization_id=? AND m.status='active' AND u.active=1 AND o.inactivated_at IS NULL", user, org)
 	return len(rows) > 0, e
 }
 func (s *Store) ListUserOrganizationsWithConsistency(ctx context.Context, user string, c ReadConsistency) ([]Organization, error) {
+	defer TracePhase(ctx, "membership")()
 	rows, e := s.Query(ctx, c, "SELECT o.*,p.party_id FROM organizations o JOIN organization_memberships m ON m.organization_id=o.id LEFT JOIN organization_party_links p ON p.organization_id=o.id AND p.relation_type='legal' WHERE m.user_id=? AND m.status='active' AND o.inactivated_at IS NULL ORDER BY o.name,o.id", user)
 	if e != nil {
 		return nil, e
 	}
 	return decodeRows[Organization](rows)
 }
+
+type identityScope struct{ provider, issuer, collection, subject string }
+
 func (s *Store) EnsureExternalIdentity(ctx context.Context, in ExternalIdentityMaterialization) (User, error) {
+	return s.ensureExternalIdentity(ctx, in, nil)
+}
+
+func (s *Store) ensureExternalIdentity(ctx context.Context, in ExternalIdentityMaterialization, refresh func(context.Context)) (User, error) {
 	if in.Provider == "" || in.ExternalUserID == "" {
 		return User{}, fmt.Errorf("external identity requires provider and subject")
+	}
+	// Serialize only this scoped identity on this Store. Each waiter re-reads
+	// strongly and applies its own claims; SQL guards still arbitrate across voters.
+	key := identityScope{in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}
+	done := make(chan struct{})
+	for {
+		prev, loaded := s.identityEnsures.LoadOrStore(key, done)
+		if !loaded {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return User{}, ctx.Err()
+		case <-prev.(chan struct{}):
+		}
+	}
+	defer func() { s.identityEnsures.Delete(key); close(done) }()
+	// A committed change needs projection refresh even if its strong readback
+	// fails. On uncertain execution reconcile without resubmitting the write.
+	apply := func(stmts []Statement) error {
+		r, err := s.Execute(ctx, requestID(), stmts...)
+		if refresh != nil {
+			if err != nil {
+				s.markPartitionDirty("", true)
+			} else if r.RowsAffected > 0 {
+				refresh(ctx)
+			}
+		}
+		return err
 	}
 	if u, e := s.resolveScopedIdentity(ctx, in, ReadStrong); e != nil {
 		return User{}, e
@@ -99,7 +138,7 @@ func (s *Store) EnsureExternalIdentity(ctx context.Context, in ExternalIdentityM
 			return *u, nil
 		}
 		now := nowString()
-		if err := s.Transaction(ctx, []Statement{
+		if err := apply([]Statement{
 			{SQL: "UPDATE users SET email=?,display_name=? WHERE id=? AND active=1", Args: []any{newEmail, newDisplayName, u.ID}, ExpectedRowsAffected: requireOne()},
 			{SQL: "UPDATE user_identities SET email_snapshot=?,display_name_snapshot=?,last_seen_at=?,updated_at=? WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?", Args: []any{newEmail, newDisplayName, now, now, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}, ExpectedRowsAffected: requireOne()},
 		}); err != nil {
@@ -133,7 +172,7 @@ func (s *Store) EnsureExternalIdentity(ctx context.Context, in ExternalIdentityM
 	}
 	id := requestID()
 	now := nowString()
-	err := s.Transaction(ctx, []Statement{
+	err := apply([]Statement{
 		{SQL: "INSERT INTO users(id,email,display_name,active,created_at) SELECT ?,?,?,1,? WHERE NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{id, initEmail, initName, now, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
 		{SQL: "INSERT INTO user_identities(id,user_id,provider,issuer,collection_id,external_user_id,email_snapshot,display_name_snapshot,last_seen_at,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?) AND NOT EXISTS(SELECT 1 FROM user_identities WHERE provider=? AND issuer=? AND collection_id=? AND external_user_id=?)", Args: []any{requestID(), id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID, initEmail, initName, now, now, now, id, in.Provider, in.Issuer, in.CollectionID, in.ExternalUserID}},
 	})

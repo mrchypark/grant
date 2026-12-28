@@ -20,12 +20,13 @@ import (
 
 type Statement = rhiza.SQLStatement
 type Store struct {
-	db            *rhiza.DB
-	managed       *managedruntime.Runtime
-	replica       *rhiza.ReadReplica
-	cfg           Config
-	dirtyTracker  *partitionDirtyTracker
-	dirtyInitOnce sync.Once
+	identityEnsures sync.Map // identityScope -> completion channel; no cached user or decision
+	db              *rhiza.DB
+	managed         *managedruntime.Runtime
+	replica         *rhiza.ReadReplica
+	cfg             Config
+	dirtyTracker    *partitionDirtyTracker
+	dirtyInitOnce   sync.Once
 	feedMu          sync.Mutex
 	feedStore       *partition.FeedStore
 	feedCache       *partition.DiskCache
@@ -278,6 +279,7 @@ func (s *Store) Query(ctx context.Context, consistency, sql string, args ...any)
 	return rows, nil
 }
 func (s *Store) QueryRaw(ctx context.Context, consistency, sql string, args ...any) (rhiza.QueryResponse, error) {
+	defer TracePhase(ctx, "db_read")()
 	if scope := pinnedReadScope(ctx); scope != nil {
 		var result rhiza.QueryResponse
 		var e error
@@ -378,12 +380,32 @@ func sqlArgs(args []any) []any {
 	}
 	return out
 }
+
+// RHIZA_LEARNER describes bootstrap, not current membership. A promoted
+// embedded learner replays the same bootstrap inputs on WAL restart.
+// Never promote a passive replica or cache a positive membership check;
+// Rhiza still enforces quorum and membership at execution time.
+func (s *Store) requireMutationVoter() error {
+	d := &s.cfg.Database
+	if d.Rhiza.Learner != nil && d.RuntimeMode == "embedded" && s.db != nil && s.managed == nil && s.replica == nil {
+		status, err := s.db.MembershipStatus()
+		if err == nil && status.Voting {
+			return nil
+		}
+	} else if d.LocalNodeRole != "learner" && d.Rhiza.Learner == nil && d.RuntimeMode != "replica" && s.replica == nil {
+		return nil
+	}
+	return serviceError(503, "unavailable: mutation requires voter")
+}
+
 func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhiza.ExecuteResponse, error) {
+	defer TracePhase(ctx, "db_write")()
+	committed := TracePhase(ctx, "db_commit")
 	if pinnedReadScope(ctx) != nil {
 		return rhiza.ExecuteResponse{}, serviceError(503, "unavailable: read-only decision cannot mutate authority")
 	}
-	if s.cfg.Database.LocalNodeRole == "learner" {
-		return rhiza.ExecuteResponse{}, fmt.Errorf("mutation requires voter")
+	if err := s.requireMutationVoter(); err != nil {
+		return rhiza.ExecuteResponse{}, err
 	}
 	copied := append([]Statement(nil), stmts...)
 	for i := range copied {
@@ -413,6 +435,7 @@ func (s *Store) Execute(ctx context.Context, id string, stmts ...Statement) (rhi
 	if r.Status != rhiza.MutationCommitted {
 		return r, fmt.Errorf("transaction rejected: %+v", r.MutationReceipt)
 	}
+	committed()
 	return r, nil
 }
 func (s *Store) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
@@ -436,10 +459,13 @@ func (s *Store) ExecuteReturningRow(ctx context.Context, returningStmt Statement
 	if pinnedReadScope(ctx) != nil {
 		return nil, serviceError(503, "unavailable: read-only decision cannot mutate authority")
 	}
-	if s.cfg.Database.LocalNodeRole == "learner" {
-		return nil, fmt.Errorf("mutation requires voter")
+	if err := s.requireMutationVoter(); err != nil {
+		return nil, err
 	}
 	if s.db != nil {
+		written := TracePhase(ctx, "db_write")
+		defer written()
+		committed := TracePhase(ctx, "db_commit")
 		req := rhiza.ExecuteRequest{RequestID: requestID(), SQL: returningStmt.SQL, Args: sqlArgs(returningStmt.Args)}
 		var r rhiza.ExecuteResponse
 		err := retryNativeOutcome(ctx, func(attempt context.Context) error {
@@ -459,6 +485,8 @@ func (s *Store) ExecuteReturningRow(ctx context.Context, returningStmt Statement
 		if r.Status != rhiza.MutationCommitted {
 			return nil, fmt.Errorf("transaction rejected: %+v", r.MutationReceipt)
 		}
+		committed()
+		written()
 		if len(r.Statements) == 1 && len(r.Statements[0].Rows) == 1 {
 			st := r.Statements[0]
 			row := make(map[string]any, len(st.Columns))
@@ -485,11 +513,11 @@ func (s *Store) ExecuteReturningRow(ctx context.Context, returningStmt Statement
 // StorageStatus captures live Rhiza storage, replication, and retention
 // telemetry from the underlying voter or read-replica.
 type StorageStatus struct {
-	RuntimeMode       string                         `json:"runtimeMode"`
-	Ready             bool                           `json:"ready"`
-	ObjectStore       *rhiza.ObjectStoreStats        `json:"objectStore,omitempty"`
+	RuntimeMode       string                           `json:"runtimeMode"`
+	Ready             bool                             `json:"ready"`
+	ObjectStore       *rhiza.ObjectStoreStats          `json:"objectStore,omitempty"`
 	RetentionBarriers *rhiza.SQLRetentionBarrierStatus `json:"retentionBarriers,omitempty"`
-	Replica           *rhiza.ReplicaStatus           `json:"replica,omitempty"`
+	Replica           *rhiza.ReplicaStatus             `json:"replica,omitempty"`
 }
 
 // StorageStatus returns live Rhiza runtime telemetry without executing SQL.

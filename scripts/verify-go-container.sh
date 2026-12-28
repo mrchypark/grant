@@ -18,8 +18,8 @@ docker run -d --name "$container" --platform linux/amd64 \
  --tmpfs /data:rw,uid=10001,gid=10001,size=512m --tmpfs /tmp:rw,uid=10001,gid=10001,size=64m \
  -p 127.0.0.1::8080 \
  -e GRANT_MASTER_KEY=local-smoke-master-secret -e GRANT_APP_AUTH_KEY=local-smoke-app-secret \
- -e GRANT_AUTH_PROVIDER=rauthy -e GRANT_RAUTHY_CLIENT_ID=local-smoke \
- -e GRANT_RAUTHY_CLIENT_SECRET=local-smoke-rauthy-secret -e GRANT_RAUTHY_CLIENT_READ_API_KEY=local-smoke-read-key \
+ -e GRANT_JWT_JWKS_URL=https://issuer.invalid/jwks \
+ -e GRANT_JWT_ISSUER=https://issuer.invalid -e GRANT_JWT_AUDIENCE=grant \
  -e GRANT_NODE_ID=smoke -e GRANT_CLUSTER_ID="$container" -e GRANT_PEER_ADDR=127.0.0.1:8100 \
  -e GRANT_RUNTIME_MODE=embedded -e GRANT_LOCAL_NODE_ROLE=voter -e GRANT_READ_CONSISTENCY=strong \
  -e RHIZA_OBJSTORE_PROVIDER=filesystem -e RHIZA_OBJSTORE_DIR=/data/objects \

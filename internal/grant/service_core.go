@@ -92,6 +92,7 @@ func (s *Service) CheckAuthorizations(ctx context.Context, checks []Authorizatio
 	return s.evaluateAuthorizations(ctx, checks, consistency, nil)
 }
 func (s *Service) evaluateAuthorizations(ctx context.Context, checks []AuthorizationCheck, consistency ReadConsistency, applicationID *string) ([]AuthorizationDecision, error) {
+	defer TracePhase(ctx, "policy")()
 	dbChecks := make([]UserActionCheck, 0, len(checks))
 	for _, check := range checks {
 		if check.Subject.SubjectType != "user" {

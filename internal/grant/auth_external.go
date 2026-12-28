@@ -9,6 +9,8 @@ import (
 )
 
 func (s *Service) introspectionJSON(ctx context.Context, req *http.Request, label string) (map[string]json.RawMessage, error) {
+	defer TracePhase(ctx, "introspection")()
+	TraceOutbound(ctx, req)
 	resp, err := s.client.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, serviceError(503, "unavailable: "+label+" introspection failed")

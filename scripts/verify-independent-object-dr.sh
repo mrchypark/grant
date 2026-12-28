@@ -117,9 +117,11 @@ mkdir "$evidence/harness-source"
 cp scripts/verify-independent-object-dr.sh internal/grant/independent_object_dr_test.go internal/grant/independent_object_dr_authority_test.go "$evidence/harness-source/"
 cp scripts/testdata/independent-object-dr/guards.sh "$evidence/harness-source/"
 gopath=$(GOENV=off go env GOPATH); gocache=$(GOENV=off go env GOCACHE); goroot=$(GOENV=off go env GOROOT)
+# The same Grant process and recovery helper exercise all three storage adapters.
+storage_tags=s3,gcs,azure
 # Empty environment and owned Docker configuration prevent credential inheritance.
-run env -i PATH="$PATH" DOCKER_CONFIG="$work/docker-config" TMPDIR="$work/tmp" GOPATH="$gopath" GOCACHE="$gocache" GOROOT="$goroot" GOENV=off GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org CGO_ENABLED=0 GOMAXPROCS=2 "$goroot/bin/go" build -mod=readonly -p=1 -o "$work/grant" ./cmd/grant > "$evidence/build.log" 2>&1
-run env -i PATH="$PATH" DOCKER_CONFIG="$work/docker-config" TMPDIR="$work/tmp" GOPATH="$gopath" GOCACHE="$gocache" GOROOT="$goroot" GOENV=off GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org CGO_ENABLED=0 GOMAXPROCS=2 "$goroot/bin/go" test -mod=readonly -p=1 -c -o "$work/verify.test" ./internal/grant > "$evidence/test-build.log" 2>&1
+run env -i PATH="$PATH" DOCKER_CONFIG="$work/docker-config" TMPDIR="$work/tmp" GOPATH="$gopath" GOCACHE="$gocache" GOROOT="$goroot" GOENV=off GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org CGO_ENABLED=0 GOMAXPROCS=2 "$goroot/bin/go" build -tags "$storage_tags" -mod=readonly -p=1 -o "$work/grant" ./cmd/grant > "$evidence/build.log" 2>&1
+run env -i PATH="$PATH" DOCKER_CONFIG="$work/docker-config" TMPDIR="$work/tmp" GOPATH="$gopath" GOCACHE="$gocache" GOROOT="$goroot" GOENV=off GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org CGO_ENABLED=0 GOMAXPROCS=2 "$goroot/bin/go" test -tags "$storage_tags" -mod=readonly -p=1 -c -o "$work/verify.test" ./internal/grant > "$evidence/test-build.log" 2>&1
 "$goroot/bin/go" version -m "$work/grant" > "$evidence/buildinfo.txt"
 "$goroot/bin/go" version -m "$work/verify.test" > "$evidence/helper-buildinfo.txt"
 run env -i PATH="$PATH" DOCKER_CONFIG="$work/docker-config" TMPDIR="$work/tmp" DOCKER_HOST="$endpoint" GRANT_INDEPENDENT_OBJECT_DR=1 GRANT_INDEPENDENT_BINARY="$work/grant" GRANT_INDEPENDENT_EVIDENCE="$evidence" GOMAXPROCS=2 "$work/verify.test" -test.run='^TestIndependentObjectDR$' -test.v -test.timeout=15m > "$evidence/results.log" 2>&1

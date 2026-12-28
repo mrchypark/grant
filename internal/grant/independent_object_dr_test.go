@@ -570,7 +570,7 @@ func TestIndependentObjectDR(t *testing.T) {
 				http.Error(w, "fixture does not authenticate external users", http.StatusUnauthorized)
 			}))
 			t.Cleanup(idp.Close)
-			f.env = append(f.env, "GRANT_JWT_JWKS_URL="+idp.URL)
+			f.env = append(f.env, "GRANT_JWT_JWKS_URL="+idp.URL, "GRANT_JWT_ISSUER="+idp.URL, "GRANT_JWT_AUDIENCE=grant")
 			if err = os.Mkdir(filepath.Join(dir, "docker-config"), 0700); err != nil {
 				t.Fatal(err)
 			}

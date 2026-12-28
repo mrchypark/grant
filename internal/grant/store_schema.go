@@ -180,6 +180,7 @@ func retryNativeOutcome(ctx context.Context, call func(context.Context) error) e
 func (s *Store) VerifySchema(ctx context.Context) error {
 	return s.verifySchemaAt(ctx, ReadStrong)
 }
+
 var errSchemaIncomplete = errors.New("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
 
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {

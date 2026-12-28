@@ -212,11 +212,11 @@ type principalExposureClaims struct {
 }
 
 type principalExposureSystem struct {
-	ctx                                     context.Context
-	config                                  grant.Config
-	mode                                    string
-	providerID, providerOrigin              string
-	store                                   *grant.Store
+	ctx                           context.Context
+	config                        grant.Config
+	mode                          string
+	providerID, providerOrigin    string
+	store                         *grant.Store
 	grantServer, issuer, upstream *httptest.Server
 	tokens                        map[string]string
 	upstreamHits, introspections  atomic.Int64

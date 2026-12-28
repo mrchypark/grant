@@ -339,4 +339,3 @@ func pdpTestJSON(t *testing.T, value any) []byte {
 func pdpTestDigest(value string) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
 }
-

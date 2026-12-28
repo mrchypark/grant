@@ -90,8 +90,8 @@ func TestAuditReceiptReadEndpointsHTTP(t *testing.T) {
 				ID:           grant.HttpResourceExtractor{Kind: "pathSegment", Name: "id", Format: "asciiToken"},
 			},
 			Query:    grant.HttpQueryPolicy{Mode: "none"},
-			Request:        grant.HttpRequestPolicy{Body: "none", MaxBytes: 0, ForwardHeaders: []string{}},
-			Response:       grant.HttpResponsePolicy{MaxBytes: 1024, ForwardHeaders: []string{}, Redirects: "deny"},
+			Request:  grant.HttpRequestPolicy{Body: "none", MaxBytes: 0, ForwardHeaders: []string{}},
+			Response: grant.HttpResponsePolicy{MaxBytes: 1024, ForwardHeaders: []string{}, Redirects: "deny"},
 		}
 		var err error
 		cap.ContractDigest, err = grant.HttpCapabilityContractDigest(cap)
