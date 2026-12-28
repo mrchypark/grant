@@ -51,8 +51,9 @@ v0.9.1 runtime evidence above.
 Actual owner qualification still includes KSA Workload Identity/ADC-backed GCS
 import and cross-Pod learner operation, including HTTPS fence trust, QUIC sync
 and real-user consumer checks. Isolated CI/emulator success is not a live-cloud PASS.
-The [single-voter admission checks](../internal/grant/store_single_voter_restore.go)
-and [logical importer](../internal/grant/store_backup.go) define the behavior below.
+The single-voter admission checks and logical importer below describe v0.9.1
+only. The current [local recovery command](../internal/grant/local_storage_recovery.go)
+reconciles archived history; it does not import a logical snapshot.
 
 The target has one authoritative non-Local Grant voter and a read-only passive
 learner beside the provider's Exposure/backend. Consumers call that learner;

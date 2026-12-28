@@ -52,7 +52,13 @@ jq -e '
  {Local:true,NodeID:"grant-standalone",ClusterID:"grant-standalone-v1",Members:[],PeerAddr:""}
 ' "$task_dir/rendered.json" >/dev/null
 jq '[.[] | select(.kind == "ConfigMap")][0].data' "$task_dir/rendered.json" > "$task_dir/config.json"
-cp "$root/scripts/testdata/standalone-nopvc/config_test.go" "$task_dir/config_test.go"
+# Update only synthetic auth; provided secrets must satisfy ConfigFromEnv unchanged.
+# Check both current membership sources and reject legacy remote-node input.
+sed '
+ s|"GRANT_AUTH_PROVIDER": .*|"GRANT_JWT_JWKS_URL": "https://issuer.invalid/jwks",|
+ s|"GRANT_RAUTHY_CLIENT_SECRET": .*|"GRANT_JWT_ISSUER": "https://issuer.invalid", "GRANT_JWT_AUDIENCE": "grant",|
+ s/len(cfg.Database.RemoteNodes) != 0/os.Getenv("GRANT_REMOTE_NODES") != "" || len(cfg.Database.Members) != 0 || len(cfg.Database.Replica.Members) != 0/
+' "$root/scripts/testdata/standalone-nopvc/config_test.go" > "$task_dir/config_test.go"
 if [ -n "${STORAGE_ENV_FILE:-}" ]; then
  [ -s "$STORAGE_ENV_FILE" ] || { echo 'STORAGE_ENV_FILE must be nonempty' >&2; exit 1; }
  cp "$STORAGE_ENV_FILE" "$task_dir/secret.json"

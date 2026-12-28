@@ -95,7 +95,7 @@ run_phase verify-kubernetes-storage-profiles \
 
 log_storage_state
 run_phase build-grant-image \
-  docker buildx build --load --network "${BUILD_NETWORK}" -t "${IMAGE_NAME}" .
+  docker buildx build --load --build-arg GRANT_BUILD_TAGS=s3 --network "${BUILD_NETWORK}" -t "${IMAGE_NAME}" .
 if is_private_rauthy_launcher_image "${RAUTHY_IMAGE}"; then
   run_phase authenticate-private-rauthy-image prepare_rauthy_registry_auth
   run_phase pull-rauthy-image \

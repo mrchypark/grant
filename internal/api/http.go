@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -57,6 +58,14 @@ func New(service *grant.Service, learner bool) *Server {
 	return s
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("GRANT_AUTH_TRACE") == "1" {
+		var parent string
+		if values := r.Header.Values("Traceparent"); len(values) == 1 {
+			parent = values[0]
+		}
+		r = r.WithContext(grant.StartAuthTrace(r.Context(), parent))
+		defer grant.LogAuthTrace(r.Context())
+	}
 	if grpcCapabilityRead(r) {
 		w.Header().Set("Cache-Control", "no-store")
 	}

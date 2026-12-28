@@ -109,3 +109,19 @@ func TestNativeOutcomeRetryRetainsOperationAndRejectsPermanentFailure(t *testing
 		t.Fatalf("permanent failure retried: %d %v", attempts, e)
 	}
 }
+
+func TestLearnerMutationsRequireVotingMembership(t *testing.T) {
+	for _, mode := range []string{"embedded", "replica"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &Store{cfg: Config{Database: DatabaseConfig{RuntimeMode: mode, LocalNodeRole: "learner"}}}
+			ctx := context.Background()
+			stmt := Statement{SQL: "INSERT INTO service_providers(id) VALUES('blocked') RETURNING id"}
+			if _, err := s.Execute(ctx, "blocked", stmt); err == nil || ErrorStatus(err) != 503 {
+				t.Fatalf("Execute: want 503, got %v", err)
+			}
+			if _, err := s.ExecuteReturningRow(ctx, stmt, "SELECT id FROM service_providers"); err == nil || ErrorStatus(err) != 503 {
+				t.Fatalf("ExecuteReturningRow: want 503, got %v", err)
+			}
+		})
+	}
+}

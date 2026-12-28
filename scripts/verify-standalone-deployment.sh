@@ -46,7 +46,12 @@ jq -e '
 # Compile this test through Go overlay; never write into the dirty app package.
 command -v go >/dev/null
 jq '[.[] | select(.kind == "ConfigMap" and .data.GRANT_RHIZA_CONFIG_JSON)][0].data' "$task_dir/rendered.json" > "$task_dir/config.json"
-cp "$root/scripts/testdata/standalone/config_test.go" "$task_dir/config_test.go"
+# Supply synthetic JWT settings in the hermetic Go overlay, not the deployment.
+sed '
+ s/"GRANT_AUTH_PROVIDER", "rauthy"/"GRANT_JWT_JWKS_URL", "https:\/\/issuer.invalid\/jwks"/
+ s/"GRANT_RAUTHY_CLIENT_ID", "test"/"GRANT_JWT_ISSUER", "https:\/\/issuer.invalid"/
+ s/"GRANT_RAUTHY_CLIENT_SECRET", "test"/"GRANT_JWT_AUDIENCE", "grant"/
+' "$root/scripts/testdata/standalone/config_test.go" > "$task_dir/config_test.go"
 printf '\nconst standaloneConfigFixture = "%s/config.json"\n' "$task_dir" >> "$task_dir/config_test.go"
 jq -n --arg virtual "$root/internal/grant/standalone_rendered_contract_test.go" --arg source "$task_dir/config_test.go" '{Replace:{($virtual):$source}}' > "$task_dir/overlay.json"
 (cd "$root" && go test -overlay "$task_dir/overlay.json" ./internal/grant -run '^TestStandaloneRenderedConfig$' -count=1 -v)

@@ -73,8 +73,8 @@ run_grant() {
   --tmpfs /tmp:rw,uid=10001,gid=10001,size=64m \
   -v "$data:/var/lib/grant" -v "$archive:/archive" -p 127.0.0.1::8080 \
   -e GRANT_MASTER_KEY=local-contract-master -e GRANT_APP_AUTH_KEY=local-contract-app \
-  -e GRANT_AUTH_PROVIDER=rauthy -e GRANT_RAUTHY_CLIENT_ID=local-contract \
-  -e GRANT_RAUTHY_CLIENT_SECRET=local-contract-secret -e GRANT_RAUTHY_CLIENT_READ_API_KEY=local-contract-read \
+  -e GRANT_JWT_JWKS_URL=https://issuer.invalid/jwks \
+  -e GRANT_JWT_ISSUER=https://issuer.invalid -e GRANT_JWT_AUDIENCE=grant \
   -e GRANT_RUNTIME_MODE=embedded -e GRANT_LOCAL_NODE_ROLE=voter -e GRANT_READ_CONSISTENCY=strong \
   -e GRANT_DATA_DIR=/var/lib/grant/rhiza -e GRANT_BACKUP_DIR=/var/lib/grant/backups \
   -e GRANT_NODE_ID=standalone-contract -e GRANT_CLUSTER_ID="$owner" -e GRANT_PEER_ADDR= \

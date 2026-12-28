@@ -170,7 +170,7 @@ func newAdminE2ESystemWithPreview(t *testing.T, bindAddr string, browserHTTP boo
 	trustLocalIssuerForGrantAPI(t, issuer.server.Certificate())
 	cfg := grant.Config{
 		Security: grant.SecurityConfig{BootstrapUserID: adminE2EIssuerUser, BootstrapUserName: "Synthetic Owner", ManagementOrganizationID: adminE2EOrg, MasterKey: "synthetic-master-key", AppAuthKey: "synthetic-app-key"},
-		Auth: grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: issuer.server.URL + "/.well-known/jwks.json", Issuer: issuer.server.URL, Audience: adminE2EResource}},
+		Auth:     grant.AuthConfig{JWT: grant.JWTConfig{JWKSURL: issuer.server.URL + "/.well-known/jwks.json", Issuer: issuer.server.URL, Audience: adminE2EResource}},
 		Database: grant.DatabaseConfig{DataDir: t.TempDir(), DefaultReadConsistency: grant.ReadStrong},
 	}
 	store, err := grant.OpenStore(ctx, cfg)

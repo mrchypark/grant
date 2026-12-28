@@ -180,6 +180,7 @@ func retryNativeOutcome(ctx context.Context, call func(context.Context) error) e
 func (s *Store) VerifySchema(ctx context.Context) error {
 	return s.verifySchemaAt(ctx, ReadStrong)
 }
+
 var errSchemaIncomplete = errors.New("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
 
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
@@ -196,30 +197,85 @@ func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	return s.coarsePreflight(ctx, consistency)
 }
 func (s *Store) coarsePreflight(ctx context.Context, consistency string) error {
-	optional, e := s.Query(ctx, consistency, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN('actions','role_action_field_views','field_view_policy_audit_outbox','field_view_policy_audit_deliveries','mask_catalog_manifests','mask_catalog_active')")
-	if e != nil {
-		return e
-	}
-	for _, r := range optional {
-		table := rowString(r, "name")
-		query := "SELECT COUNT(*) AS n FROM " + quoteIdentifier(table)
-		if table == "actions" {
-			cols, e := s.Query(ctx, consistency, "SELECT 1 FROM pragma_table_info('actions') WHERE name='visibility_granting'")
-			if e != nil {
-				return e
+	return checkCoarseSchema(ctx, func(sql string) ([]map[string]any, error) {
+		return s.Query(ctx, consistency, sql)
+	})
+}
+
+const legacyVisibilitySQL = "SELECT 1 FROM pragma_table_info('actions') WHERE name='visibility_granting'"
+
+// A peer may commit v13 or v14 between discovery and COUNT. Only restart
+// the read-only scan for a confirmed removal, once per retired object.
+// Never skip the remaining checks or replay a migration.
+func checkCoarseSchema(ctx context.Context, query func(string) ([]map[string]any, error)) error {
+	rechecked := make(map[string]bool)
+scan:
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		optional, err := query("SELECT name FROM sqlite_schema WHERE type='table' AND name IN('actions','role_action_field_views','field_view_policy_audit_outbox','field_view_policy_audit_deliveries','mask_catalog_manifests','mask_catalog_active')")
+		if err != nil {
+			return err
+		}
+		for _, r := range optional {
+			table := rowString(r, "name")
+			sql := "SELECT COUNT(*) AS n FROM " + quoteIdentifier(table)
+			if table == "actions" {
+				cols, err := query(legacyVisibilitySQL)
+				if err != nil {
+					return err
+				}
+				if len(cols) == 0 {
+					continue
+				}
+				sql += " WHERE visibility_granting<>0"
 			}
-			if len(cols) == 0 {
-				continue
+			counts, err := query(sql)
+			if err != nil {
+				if ctx.Err() != nil || rechecked[table] {
+					return err
+				}
+				confirm := coarseDropConfirmation(table, err)
+				if confirm == "" {
+					return err
+				}
+				rows, checkErr := query(confirm)
+				if checkErr != nil {
+					return errors.Join(err, checkErr)
+				}
+				if len(rows) != 0 {
+					return err
+				}
+				rechecked[table] = true
+				continue scan
 			}
-			query += " WHERE visibility_granting<>0"
+			if rowInt(counts[0], "n") > 0 {
+				return fmt.Errorf("active legacy %s blocks coarse deployment", table)
+			}
 		}
-		counts, e := s.Query(ctx, consistency, query)
-		if e != nil {
-			return e
-		}
-		if rowInt(counts[0], "n") > 0 {
-			return fmt.Errorf("active legacy %s blocks coarse deployment", table)
-		}
+		return nil
 	}
-	return nil
+}
+
+// The SQLite diagnostic is only a candidate. Confirm the exact v13/v14
+// object disappeared before discarding the failed scan.
+func coarseDropConfirmation(table string, err error) string {
+	var diagnostic, sql string
+	switch table {
+	case "role_action_field_views", "field_view_policy_audit_outbox":
+		diagnostic = "no such table: " + table
+		sql = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='" + table + "'"
+	case "actions":
+		diagnostic = "no such column: visibility_granting"
+		// A missing actions table is not a v14 column removal.
+		sql = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='actions') OR EXISTS (" + legacyVisibilitySQL + ")"
+	default:
+		return ""
+	}
+	_, tail, found := strings.Cut(err.Error(), diagnostic)
+	if !found || (tail != "" && !strings.ContainsAny(tail[:1], " \t\n)")) {
+		return ""
+	}
+	return sql
 }

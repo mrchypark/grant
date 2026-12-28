@@ -19,7 +19,7 @@ on:
         default: ''
         type: string
       exposure_artifact_asset_id:
-        description: Optional Grant asset ID for Linux amd64 Exposure Process + Native PDP
+        description: Optional Grant asset ID for Linux amd64 Exposure Process
         required: false
         default: ''
         type: string
@@ -195,17 +195,27 @@ jobs:
       - name: Compile Grant and API tests
         run: go test -run '^$' ./internal/grant ./internal/api
 
-      - name: Verify direct three-voter passive learner
-        env:
-          GRANT_DIRECT_HA_CONTRACT: "1"
-          DOCKER_HOST: unix:///var/run/docker.sock
+      - name: Verify three-voter identity, replica, partition, PDP and recovery contracts
+        shell: sh
         run: |
           set -eu
           log=$(mktemp)
-          trap 'rm -f "$log"' EXIT
-          go test -count=1 -v -run "^TestDirectThreeVoterPassiveLearner$" ./internal/grant >"$log" 2>&1 || { cat "$log"; exit 1; }
-          cat "$log"
-          grep -q "^--- PASS: TestDirectThreeVoterPassiveLearner (" "$log"
+          trap 'unlink "$log"' EXIT
+          require_pass() {
+            package=$1
+            shift
+            pattern=$(IFS='|'; printf '%s' "$*")
+            go test -count=1 -v -run "^($pattern)$" "$package" >"$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            for name do
+              grep -q "^--- PASS: $name (" "$log" || { echo "::error::Missing PASS: $name"; exit 1; }
+            done
+          }
+          require_pass ./internal/grant TestEnsureCurrentUserThreeVoters TestUserAuthorizationRealVoterAndReplica \
+            TestPartitionFeedWatchTablesWakesFollowerVoter TestPartitionLearnerIsolationAndRefresh \
+            TestPartitionPDPUserModeEndToEnd TestServiceLocalArchiveTotalLoss TestRestoreLocalStorageAuthorityContinuity
+          require_pass ./internal/api TestPDPGRPCProviderUserBatchBoundary TestPDPGRPCUsesGrantCatalogAndRBAC
+          require_pass ./cmd/grant-partition-learner TestE2E10FakeProvidersPartitionLearner
 
       - name: Build Go executables
         run: CGO_ENABLED=0 go build ./cmd/...
@@ -252,26 +262,24 @@ jobs:
             | sha256sum --check | tee "$exposure_dir/evidence/binary-check.log"
           chmod +x "$exposure_dir/exposure"
 
-      - name: Verify optional Exposure Process and Native PDP interop
+      - name: Verify optional Exposure Process interop
         if: ${{ inputs.exposure_artifact_asset_id != '' }}
         shell: bash
         env:
           GRANT_EXPOSURE_BINARY: ${{ steps.exposure-artifact.outputs.directory }}/exposure
           GRANT_EXPOSURE_BINARY_SHA256: ${{ inputs.exposure_binary_sha256 }}
           GRANT_EXPOSURE_INTEROP: '1'
-          GRANT_EXPOSURE_NATIVE_PDP_INTEROP: "1"
           TMPDIR: ${{ steps.exposure-artifact.outputs.directory }}/evidence/process-logs
           GRANT_EXPOSURE_EVIDENCE: ${{ steps.exposure-artifact.outputs.directory }}/evidence
         run: |
           set -euo pipefail
-          for fixture in Process NativePDP; do
-            name="TestPrincipalExposure$fixture"
-            log="$GRANT_EXPOSURE_EVIDENCE/$fixture.log"
-            GRANT_EXPOSURE_EVIDENCE="$GRANT_EXPOSURE_EVIDENCE/$fixture" \
-              go test -mod=readonly -run "^${name}$" -count=1 -v -timeout 2m ./internal/api \
-              2>&1 | tee "$log"
-            grep -q "^--- PASS: $name (" "$log"
-          done
+          fixture=Process
+          name="TestPrincipalExposure$fixture"
+          log="$GRANT_EXPOSURE_EVIDENCE/$fixture.log"
+          GRANT_EXPOSURE_EVIDENCE="$GRANT_EXPOSURE_EVIDENCE/$fixture" \
+            go test -mod=readonly -run "^${name}$" -count=1 -v -timeout 2m ./internal/api \
+            2>&1 | tee "$log"
+          grep -q "^--- PASS: $name (" "$log"
 
       - name: Preserve optional Exposure interop evidence
         if: ${{ always() && inputs.exposure_artifact_asset_id != '' }}
@@ -300,7 +308,14 @@ jobs:
 
       - name: Verify independent S3 GCS and Azure process recovery
         timeout-minutes: 30
-        run: sh scripts/verify-independent-environment.sh dr
+        shell: sh
+        run: |
+          set -eu
+          log=$(mktemp)
+          trap 'unlink "$log"' EXIT
+          sh scripts/verify-independent-environment.sh dr >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q "^--- PASS: TestIndependentObjectDR (" "$log"
         env:
           TMPDIR: ${{ runner.temp }}
 
@@ -319,7 +334,6 @@ jobs:
 
       - name: Test Go contracts and race safety
         env:
-          GRANT_SINGLE_VOTER_RESTORE_CONTRACT: "1"
           GRANT_SINGLE_VOTER_RESTORE_SCOPE: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           GRANT_SINGLE_VOTER_RESTORE_EVIDENCE: ${{ runner.temp }}/grant-single-voter-restore-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           DOCKER_HOST: unix:///var/run/docker.sock
@@ -395,13 +409,13 @@ jobs:
           path: ${{ runner.temp }}/grant-single-voter-restore-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           if-no-files-found: error
 
-      - name: Verify executable stdout and SQLite export contracts
+      - name: Verify executable CLI contracts
         run: |
           sudo apt-get update
           sudo apt-get install -y sqlite3 jq
           sh scripts/verify-go-cli-contract.sh
 
-      - name: Verify native quorum and fresh-cluster restore
+      - name: Verify native three-voter quorum contracts
         run: sh scripts/verify-go-three-voter.sh
 
       - name: Install pinned standalone render tools
@@ -428,10 +442,19 @@ jobs:
           rm kubectl.sha256
 
       - name: Verify standalone manifests and configuration
+        shell: sh
         run: |
+          set -eu
           sh scripts/verify-standalone-container-ownership.sh
-          sh scripts/verify-standalone-deployment.sh
-          sh scripts/verify-standalone-nopvc-deployment.sh
+          log=$(mktemp)
+          trap 'unlink "$log"' EXIT
+          sh scripts/verify-standalone-deployment.sh >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q "^--- PASS: TestStandaloneRenderedConfig (" "$log"
+          grep -q "^--- PASS: TestRestoreLocalStorageEntrypoint (" "$log"
+          sh scripts/verify-standalone-nopvc-deployment.sh >"$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q "^--- PASS: TestNoPVCRemoteRenderedConfig (" "$log"
 
       - name: Verify native AMD64 container under production security limits
         run: |

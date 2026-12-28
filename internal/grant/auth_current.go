@@ -100,14 +100,13 @@ func (s *Service) EnsureCurrentUser(ctx context.Context, token string) (EnsuredU
 		return EnsuredUserView{}, serviceError(403, "forbidden: local user is inactive")
 	}
 	identity = s.enrichIdentityFromUserInfo(ctx, token, identity)
-	user, err := s.store.EnsureExternalIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID, Email: identity.Email, DisplayName: identity.DisplayName, HasProfileName: identity.HasProfileName})
+	user, err := s.store.ensureExternalIdentity(ctx, ExternalIdentityMaterialization{Provider: identity.Provider, Issuer: identity.Issuer, CollectionID: identity.CollectionID, ExternalUserID: identity.ExternalUserID, Email: identity.Email, DisplayName: identity.DisplayName, HasProfileName: identity.HasProfileName}, s.notifyAllPartitionsRefresh)
 	if err != nil {
 		return EnsuredUserView{}, serviceError(403, "forbidden: identity ensure failed")
 	}
 	if !user.Active {
 		return EnsuredUserView{}, serviceError(403, "forbidden: local user is inactive")
 	}
-	s.notifyAllPartitionsRefresh(ctx)
 	return EnsuredUserView{UserID: user.ID}, nil
 }
 func (s *Service) SetUserActiveAdmin(ctx context.Context, id string, active bool) (User, error) {
