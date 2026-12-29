@@ -67,3 +67,13 @@ Canonical schema ([store_schema.sql](../internal/grant/store_schema.sql), [store
 
 - **Container** ([Dockerfile](../Dockerfile)): `golang:1.27.5-bookworm` builder (`CGO_ENABLED=0`), `alpine:3.21` runtime (`USER 10001:10001`), ports `8080/tcp` and `8100/udp`.
 - **Kubernetes**: 3-voter `StatefulSet` sharing an S3-compatible object store (`RHIZA_OBJSTORE_DURABILITY=before-ack`), with optional `learner` sidecars.
+
+### Organization role bindings GET
+
+`GET /api/v1/orgs/{organizationId}/bindings` accepts `consistency`, optional
+`limit` (1–200, default 200) and optional opaque `cursor` (1024 bytes max).
+Returns 200 with `{"items":[...],"nextCursor":"..."}` instead of an array;
+omit `nextCursor` at end. Require organization match and
+`organization.permission.manage` per request. SQL filters by subject
+organization, seeks by `created_at DESC, id ASC` and fetches at most
+`limit + 1` rows. See [management contract](management-api.md#organization-role-binding-pages).

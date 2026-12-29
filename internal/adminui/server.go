@@ -102,6 +102,12 @@ func (s *server) view(w http.ResponseWriter, r *http.Request) {
 		vars["providerId"] = provider
 	}
 	query := url.Values{}
+	if key == "bindings" {
+		query.Set("limit", "50")
+		if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+			query.Set("cursor", cursor)
+		}
+	}
 	if key == "users" {
 		query.Set("limit", "50")
 		for _, name := range []string{"q", "cursor"} {
@@ -179,6 +185,9 @@ func (s *server) view(w http.ResponseWriter, r *http.Request) {
 		if provider != "" {
 			q.Set("provider", provider)
 		}
+		if key == "bindings" && query.Has("cursor") {
+			q.Set("cursor", query.Get("cursor"))
+		}
 		page.Rows[i].Link = r.URL.Path + "?" + q.Encode()
 	}
 	selectedID := r.URL.Query().Get("id")
@@ -250,7 +259,7 @@ func (s *server) view(w http.ResponseWriter, r *http.Request) {
 			setFormValue(page.Forms, opGrantRevoke, "id", grantID)
 		}
 	}
-	if key == "users" {
+	if key == "users" || key == "bindings" {
 		var response struct {
 			NextCursor string `json:"nextCursor"`
 		}
@@ -259,7 +268,7 @@ func (s *server) view(w http.ResponseWriter, r *http.Request) {
 			if page.Search != "" {
 				q.Set("q", page.Search)
 			}
-			page.NextURL = "/users?" + q.Encode()
+			page.NextURL = "/" + key + "?" + q.Encode()
 		}
 	}
 	partial := strings.EqualFold(r.Header.Get("HX-Request"), "true")

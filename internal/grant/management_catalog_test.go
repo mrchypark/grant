@@ -308,6 +308,12 @@ func TestManagementCatalogGetReadQueryConsistency(t *testing.T) {
 				}
 				continue
 			}
+			if c.PathTemplate == "/api/v1/orgs/{organizationId}/bindings" {
+				if _, err := canonicalQuery(c.Query, "consistency=strong&cursor=YWJj&limit=2"); err != nil || c.Version != 2 {
+					t.Fatalf("bindings policy: %+v %v", c, err)
+				}
+				continue
+			}
 			if c.PathTemplate == "/api/v1/orgs/{organizationId}/delegations" {
 				if len(c.Query.Parameters) != 3 || c.Query.Parameters[0].Name != "consistency" || c.Query.Parameters[1].Name != "cursor" || c.Query.Parameters[1].MaxBytes != 256 || c.Query.Parameters[2].Name != "limit" || c.Query.Parameters[2].MaxBytes != 20 {
 					t.Fatalf("delegations query parameters = %+v", c.Query.Parameters)

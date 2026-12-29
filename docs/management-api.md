@@ -555,3 +555,25 @@ to management applications and roles, and activating the new catalog with the
 matching Exposure digest. Existing activation does not automatically publish
 new routes or grant their permissions. This document does not claim deployment
 or live acceptance of this branch.
+
+### Organization role binding pages
+
+`GET /api/v1/orgs/{organizationId}/bindings?limit=50&consistency=strong`
+requires the active organization to match the path and checks
+`organization.permission.manage` on every page. Through the management
+catalog, activate version 2 of the GET capability (`bindings.read`) before
+sending pagination parameters. POST and DELETE are unchanged.
+
+The response is now an object rather than a bare array. Read `items` (full
+role bindings, including disabled ones) and pass the optional `nextCursor`
+unchanged as the URL-encoded `cursor` on the next GET with the same organization
+and consistency. Stop when it is absent, including on an exact full last
+page. An empty result is `{"items":[]}`. The admin UI requests 50 rows.
+The Go engine's separate full-list method is unchanged.
+
+- `limit`: 1–200, default 200. `cursor`: opaque, at most 1024 bytes.
+  Invalid or repeated pagination parameters return 400.
+- Only rows with the caller's subject organization qualify. Order is
+  `created_at DESC, id ASC`; a cursor resumes exclusively after that pair
+  even if its row has been deleted. A cursor is not a credential or a
+  snapshot. Concurrent changes may affect later pages; restart for a new scan.
