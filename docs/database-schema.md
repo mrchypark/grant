@@ -539,21 +539,23 @@ eligibility behavior. No physical schema migration or rewrite of existing IDs is
 Grant v0.13.3의 V7 백업은 기존 gRPC 카탈로그와 PEP 정책을 그대로 검증하고 복원한다.
 V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어야 한다.
 
-## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partitionclient`)
+## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partition`)
 
-[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.50.0`의 `pkg/partitionclient` 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
+[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.56.0`의 [페이지 전송](partition-pagination.md) 기반 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
 
 - **테이블**: `provider_authz_projection`
 - **주요 컬럼**:
-  - `partition_id` (`TEXT NOT NULL`): `provider_id` 값이며, `partition.ManagedSource`가 `WHERE partition_id COLLATE BINARY = ? ORDER BY rowid` 조건으로 파티션을 분리하는 기준 키다.
+  - `partition_id` (`TEXT NOT NULL`): `provider_id` 값이며, `partition.ManagedSourceWithLimits`가 `WHERE partition_id COLLATE BINARY = ? ORDER BY rowid` 조건으로 파티션을 분리하는 기준 키다.
   - `entry_key` (`TEXT NOT NULL`): 파티션 내부의 결정론적 복합 키. `PRIMARY KEY (partition_id, entry_key)`로 중복을 방지한다.
-  - `entry_kind` (`TEXT NOT NULL`): `provider_status`, `action`, `user_identity`, `org_status`, `org_membership`, `group_membership`, `role_grant`, `http_capability_active`, `grpc_capability_active`, `pep_client` 투영 행 유형을 사용한다.
+  - `entry_kind` (`TEXT NOT NULL`): `provider_status`, `action`, `user_identity`, `org_status`, `org_membership`, `group_membership`, `role_binding`, `role_action`, `http_capability_active`, `grpc_capability_active`, `pep_client` 투영 행 유형을 사용한다.
   - `organization_id`, `subject_type`, `subject_id`, `application_id`, `action_id`, `resource_type`, `resource_id`, `allow`, `valid_from`, `valid_until`, `payload_json`: 권한 평가에 필요한 정규화된 필드.
 - **릴레이션**:
   - 쓰기 원본(`service_providers`, `actions`, `user_identities`, `users`, `organizations`, `organization_memberships`, `groups`, `group_memberships`, `agreements`, `role_bindings`, `role_actions`, `provider_http_capability_active`, `provider_http_capability_sets`, `provider_grpc_capability_active`, `provider_grpc_capability_sets`, `provider_pep_clients`)에 대한 논리적 읽기 전용 투영이다.
   - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)와 주요 변경 커밋 후 자동 갱신 훅(`notifyPartitionRefresh`, `notifyAllPartitionsRefresh`)이 단일 SQL 트랜잭션 내부에서 `DELETE` + `INSERT INTO ... SELECT` 문으로 파티션을 원자적으로 재구축한다. 이 방식은 읽기-쓰기 경합(TOCTOU)을 제거하고 복제 명령 크기를 상수 크기로 유지한다.
-  - `role_grant` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함하며, `agreement_id`가 있는 경우 `agreements.status = 'active'`인 행만 포함하고 `starts_at`/`ends_at`을 `valid_from`/`valid_until`에 복사한다.
-  - Partition learner는 로컬 SQLite 뷰에 `idx_pap_lookup`, `idx_pap_kind`, 역방향 스코프 스캔용 `idx_pap_scope_scan (entry_kind, partition_id, organization_id, action_id, resource_type, subject_type, subject_id, resource_id)`, 응답 확장 배치 검증용 `idx_pap_resource_check (entry_kind, partition_id, organization_id, action_id, resource_type, resource_id)` 인덱스를 생성한다.
+  - `role_binding` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함하며, `agreement_id`가 있는 경우 `agreements.status = 'active'`인 행만 포함하고 `starts_at`/`ends_at`을 `valid_from`/`valid_until`에 복사한다.
+  - `role_binding`은 바인딩당 한 행, `role_action`은 투영된 역할과 해당 제공자의 동작 쌍당 한 행이다. 두 종류에서만 `application_id`를 역할 ID로 사용한다. 같은 `partition_id`와 역할 ID로 연결된 두 행 모두 `allow=1`이어야 하며 동작은 `role_action.action_id`로 확인한다.
+  - `provider_status.subject_type=normalized_v2`가 없는 비어 있지 않은 파티션이나 구형 `role_grant`가 섞인 파티션은 거부한다. 모든 쓰기 voter를 갱신한 뒤 관리용 `X-Grant-Master-Key`로 `POST /ops/partition/refresh?providerId=<id>`를 호출하고 learner 재동기화 성공을 확인한다. `providerId`를 생략하면 등록된 모든 제공자를 갱신한다. 원본 권한 데이터는 변경하지 않는다.
+  - Partition learner는 로컬 SQLite 뷰에 `idx_pap_lookup`, `idx_pap_kind`, `idx_pap_role_action`, 역방향 스코프 스캔용 `idx_pap_scope_scan (entry_kind, partition_id, organization_id, application_id, resource_type, subject_type, subject_id, resource_id)`, 응답 확장 배치 검증용 `idx_pap_resource_check (entry_kind, partition_id, organization_id, application_id, resource_type, resource_id)` 인덱스를 생성한다.
   - Partition learner는 `user` 모드 전용 voter-free gRPC `PolicyDecisionPoint`(`GetHttpCatalog`, `GetGrpcCatalog`, `DecideHttp`—`RecordScope` 및 `ResponseAuthorization` 포함, `DecideGrpc`, `BatchCheckProviderUser`), 인프로세스 스코프/응답 검증 API(`ResolveRecordScope`, `VerifyResponseReferences`), 읽기 전용 HTTP 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`), coarse 투영 조회(`POST /partition/check`)를 로컬 스냅샷(`"local"`)과 `GRANT_PARTITION_MAX_STALENESS` fail-closed 가드로 제공한다. `application` 모드, 배치 mutation, 쓰기/관리 경로는 voter에서만 처리한다.
 - **구조의 이유**:
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.

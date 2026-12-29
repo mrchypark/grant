@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
 func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
@@ -78,26 +78,28 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 		"canonicalJson": string(grpcCapJSON),
 	})
 
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		return partition.Snapshot{
 			SourceID: "src-pdp-1", Partition: providerID, Table: AuthzProjectionTable, Slot: 42, Columns: cols,
 			Rows: [][]any{
-				{providerID, "provider:" + providerID, "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"Provider A"}`},
-				{providerID, "ident:" + extSub, "user_identity", "", "", extSub, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
-				{providerID, "org:" + orgID, "org_status", orgID, "", "", "", "", "", int64(1), nil, nil, nil},
-				{providerID, "member:" + orgID + ":" + userID, "org_membership", orgID, "", userID, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
-				{providerID, "gmember:" + orgID + ":grp-1:" + userID, "group_membership", orgID, "grp-1", userID, "", "", "", int64(1), nil, nil, nil},
-				{providerID, "grant:g1", "role_grant", orgID, "group", "grp-1", actionID, resType, resID, int64(1), nil, future, `{"roleId":"r1"}`},
-				{providerID, "grant:g2-expired", "role_grant", orgID, "user", userID, actionID, resType, "expired-item", int64(1), nil, past, `{"roleId":"r1"}`},
-				{providerID, "grpc_cap_active:" + providerID, "grpc_capability_active", "", "", "", "", "", "", int64(1), nil, nil, string(grpcCatalogPayload)},
-				{providerID, "pep:" + pepID, "pep_client", "", "service", pepID, "", "", "", int64(1), nil, future, `{"pepClientId":"` + pepID + `","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
+				{providerID, "provider:" + providerID, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Provider A"}`},
+				{providerID, "ident:" + extSub, "user_identity", "", "", extSub, nil, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
+				{providerID, "org:" + orgID, "org_status", orgID, "", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{providerID, "member:" + orgID + ":" + userID, "org_membership", orgID, "", userID, nil, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
+				{providerID, "gmember:" + orgID + ":grp-1:" + userID, "group_membership", orgID, "grp-1", userID, nil, "", "", "", int64(1), nil, nil, nil},
+				{providerID, "grant:g1", "role_binding", orgID, "group", "grp-1", "r1", "", resType, resID, int64(1), nil, future, `{"roleId":"r1"}`},
+				{providerID, "ra:1", "role_action", "", "", "", "r1", actionID, "", "", int64(1), nil, nil, nil},
+				{providerID, "grant:g2-expired", "role_binding", orgID, "user", userID, "r2", "", resType, "expired-item", int64(1), nil, past, `{"roleId":"r1"}`},
+				{providerID, "ra:2", "role_action", "", "", "", "r2", actionID, "", "", int64(1), nil, nil, nil},
+				{providerID, "grpc_cap_active:" + providerID, "grpc_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, string(grpcCatalogPayload)},
+				{providerID, "pep:" + pepID, "pep_client", "", "service", pepID, nil, "", "", "", int64(1), nil, future, `{"pepClientId":"` + pepID + `","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
 			},
 		}, nil
 	}
-	partSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	partSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
 	defer partSrv.Close()
 
 	learner, err := OpenPartitionLearner(PartitionLearnerConfig{Endpoint: partSrv.URL + "/partition", Token: token, ProviderID: providerID})
@@ -161,4 +163,12 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 	if _, err := NewPartitionPDP(mgmtLearner, verifier, PartitionPDPConfig{PEPClientID: pepID}); err == nil {
 		t.Fatal("expected NewPartitionPDP to reject grant-management provider")
 	}
+}
+
+// Match the voter HTTP limits so the fixture and learner negotiate the same paging format.
+func newPartitionTestServer(handler http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := partitionContext(r.Context())
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }

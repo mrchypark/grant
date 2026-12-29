@@ -12,7 +12,7 @@ import (
 
 	"github.com/mrchypark/rhiza"
 	rhizanode "github.com/mrchypark/rhiza/pkg/node"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
 func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
@@ -20,14 +20,22 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 	var version atomic.Int64
 	version.Store(1)
 
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow"}
 	providerASource := func(ctx context.Context) (partition.Snapshot, error) {
 		v := version.Load()
 		rows := [][]any{
-			{"provider-a", "k1", "role_grant", "org-1", "user", "user-1", "doc.read", "doc", "d1", int64(1)},
+			{"provider-a", "k1", "role_binding", "org-1", "user", "user-1", "r1", "", "doc", "d1", int64(1)},
+			{"provider-a", "ra:1", "role_action", "", "", "", "r1", "doc.read", "", "", int64(1)},
+			{"provider-a", "provider:a", "provider_status", "", "normalized_v2", "", nil, nil, nil, nil, int64(1)},
 		}
+		if v == 3 {
+			rows[2][4] = ""
+		} // old provider marker
+		if v == 4 {
+			rows[0][2] = "role_grant"
+		} // mixed formats
 		if v >= 2 {
-			rows[0][9] = int64(0) // revoked on refresh
+			rows[0][10] = int64(0) // revoked on refresh
 		}
 		return partition.Snapshot{
 			SourceID:  "src-test-a",
@@ -39,7 +47,7 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 		}, nil
 	}
 
-	srv := httptest.NewServer(partition.SnapshotHandler(token, providerASource))
+	srv := newPartitionTestServer(partition.SnapshotHandler(token, providerASource))
 	defer srv.Close()
 
 	learner, err := OpenPartitionLearner(PartitionLearnerConfig{
@@ -56,7 +64,7 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 		t.Fatalf("initial Sync: %v", err)
 	}
 	res, err := learner.Query(context.Background(), "local",
-		"SELECT partition_id, allow FROM provider_authz_projection WHERE organization_id=? AND subject_id=? AND action_id=?",
+		"SELECT partition_id, allow FROM provider_authz_projection rb WHERE organization_id=? AND subject_id=? AND "+partitionRoleActionSQL,
 		"org-1", "user-1", "doc.read")
 	if err != nil {
 		t.Fatalf("local Query: %v", err)
@@ -80,6 +88,16 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 	if err != nil || len(localAfter.Rows) != 1 || localAfter.Rows[0][0] != int64(0) {
 		t.Fatalf("expected local allow=0 after refresh, got %#v (err=%v)", localAfter.Rows, err)
 	}
+	for _, v := range []int64{3, 4} {
+		version.Store(v)
+		if err := learner.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "/ops/partition/refresh") || learner.IsFresh(time.Minute) {
+			t.Fatalf("legacy/mixed projection %d did not fail closed: %v", v, err)
+		}
+	}
+	version.Store(5)
+	if err := learner.Sync(context.Background()); err != nil || !learner.IsFresh(time.Minute) {
+		t.Fatalf("resync after rebuild: %v", err)
+	}
 }
 
 func TestPartitionLearnerRejectsEmptyProviderAndUnmanagedVoter(t *testing.T) {
@@ -93,7 +111,7 @@ func TestPartitionLearnerRejectsEmptyProviderAndUnmanagedVoter(t *testing.T) {
 
 func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 	const token = "partition-test-token-0123456789abcdef"
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		return partition.Snapshot{
 			SourceID:  "src-cat-1",
@@ -102,13 +120,13 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 			Slot:      10,
 			Columns:   cols,
 			Rows: [][]any{
-				{"provider-a", "provider:provider-a", "provider_status", "", "", "", "", "", "", int64(1), nil, `{"name":"Provider A"}`},
-				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
-				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
+				{"provider-a", "provider:provider-a", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, `{"name":"Provider A"}`},
+				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
+				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", nil, "", "", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
 			},
 		}, nil
 	}
-	srv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	srv := newPartitionTestServer(partition.SnapshotHandler(token, source))
 	defer srv.Close()
 
 	learner, err := OpenPartitionLearner(PartitionLearnerConfig{

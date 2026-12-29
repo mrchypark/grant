@@ -7,7 +7,7 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/mrchypark/elysdui v0.23.1
-	github.com/mrchypark/rhiza v0.55.1
+	github.com/mrchypark/rhiza v0.56.0
 	github.com/nlnwa/whatwg-url v0.6.2
 	google.golang.org/api v0.319.0
 	google.golang.org/grpc v1.86.0

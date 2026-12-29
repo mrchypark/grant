@@ -17,7 +17,8 @@ import (
 	"time"
 
 	"github.com/mrchypark/rhiza/pkg/network"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
+	"github.com/mrchypark/rhiza/pkg/partitionclient"
 )
 
 // AuthzProjectionTable is the CQRS read-model table partitioned by provider_id
@@ -46,18 +47,18 @@ type PartitionLearnerConfig struct {
 // GuardedPartitionLearnerConfig configures a Kubernetes-guarded single-provider
 // partition learner backed by Rhiza's GuardedLearner.
 type GuardedPartitionLearnerConfig struct {
-	Binding           partition.Binding
-	Guard             partition.GuardConfig
+	Binding           partitionclient.Binding
+	Guard             partitionclient.GuardConfig
 	DataDir           string
 	RefreshInterval   time.Duration
 	AllowInsecureHTTP bool
 }
 
-// PartitionLearner wraps Rhiza's partition.Learner for one provider's CQRS
+// PartitionLearner wraps Rhiza's partitionclient.Learner for one provider's CQRS
 // authorization projection.
 type PartitionLearner struct {
 	providerID      string
-	learner         *partition.Learner
+	learner         *partitionclient.Learner
 	lastSync        atomic.Pointer[time.Time]
 	longPollWait    time.Duration
 	refreshInterval time.Duration
@@ -157,15 +158,19 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 	return p, nil
 }
 
-var partitionLearnerIndexes = []partition.IndexSpec{
-	{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "action_id"}},
+var partitionLearnerIndexes = []partitionclient.IndexSpec{
+	{Name: "idx_pap_role_action", Columns: []string{"entry_kind", "partition_id", "action_id", "application_id", "allow"}},
+	{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "application_id"}},
 	{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
-	{Name: "idx_pap_scope_scan", Columns: []string{"entry_kind", "partition_id", "organization_id", "action_id", "resource_type", "subject_type", "subject_id", "resource_id"}},
-	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "action_id", "resource_type", "resource_id"}},
+	{Name: "idx_pap_scope_scan", Columns: []string{"entry_kind", "partition_id", "organization_id", "application_id", "resource_type", "subject_type", "subject_id", "resource_id"}},
+	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "application_id", "resource_type", "resource_id"}},
 }
 
 func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
-	learner, err := partition.NewLearner(providerID, AuthzProjectionTable, source)
+	learner, err := partitionclient.NewLearner(providerID, AuthzProjectionTable, func(ctx context.Context) (partitionclient.Snapshot, error) {
+		snap, err := source(partitionContext(ctx))
+		return partitionclient.Snapshot(snap), err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create partition learner: %w", err)
 	}
@@ -191,6 +196,13 @@ func (p *PartitionLearner) Sync(ctx context.Context) error {
 	}
 	if err := p.learner.Sync(ctx); err != nil {
 		return err
+	}
+	// An empty partition is valid before provisioning but cannot authorize.
+	res, err := p.Query(ctx, "local", `SELECT 1 FROM provider_authz_projection
+	 WHERE NOT EXISTS (SELECT 1 FROM provider_authz_projection ps WHERE `+partitionProviderSQL+` AND ps.partition_id=?) LIMIT 1`, p.providerID)
+	if err != nil || len(res.Rows) != 0 {
+		p.lastSync.Store(nil)
+		return serviceError(503, "unavailable: invalid partition projection; run POST /ops/partition/refresh on the upgraded voter and resync")
 	}
 	now := time.Now()
 	p.lastSync.Store(&now)
@@ -325,9 +337,9 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 }
 
 // Status returns Rhiza's learner synchronization status.
-func (p *PartitionLearner) Status() partition.LearnerStatus {
+func (p *PartitionLearner) Status() partitionclient.LearnerStatus {
 	if p == nil || p.learner == nil {
-		return partition.LearnerStatus{}
+		return partitionclient.LearnerStatus{}
 	}
 	return p.learner.Status()
 }
@@ -390,10 +402,10 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 	}
 	res, err := p.Query(ctx, consistency,
 		`SELECT rb.valid_from, rb.valid_until FROM provider_authz_projection rb
-		 WHERE rb.entry_kind='role_grant'
+		 WHERE rb.entry_kind='role_binding'
 		   AND rb.partition_id=?
 		   AND rb.organization_id=?
-		   AND rb.action_id=?
+		   AND `+partitionRoleActionSQL+`
 		   AND rb.resource_type=?
 		   AND rb.resource_id=?
 		   AND rb.allow=1
@@ -412,7 +424,7 @@ func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req Pr
 		   )
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status'
+		     WHERE `+partitionProviderSQL+`
 		       AND ps.partition_id=?
 		       AND ps.allow=1
 		   )
@@ -476,7 +488,7 @@ func (p *PartitionLearner) getActiveCatalog(ctx context.Context, entryKind, cons
 		 WHERE entry_kind=? AND partition_id=?
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+		     WHERE `+partitionProviderSQL+` AND ps.partition_id=? AND ps.allow=1
 		   )
 		 LIMIT 1`,
 		entryKind, p.providerID, p.providerID)
@@ -531,7 +543,7 @@ func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string)
 		   AND subject_id=?
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status'
+		     WHERE `+partitionProviderSQL+`
 		       AND ps.partition_id=?
 		       AND ps.allow=1
 		   )`,
@@ -656,7 +668,7 @@ func (s *Store) stopPartitionFeedWatcher() {
 }
 
 // PartitionHandler exposes one provider's CQRS authorization projection from
-// a local Rhiza voter using Rhiza's pkg/partitionclient FeedHandler.
+// a local Rhiza voter using Rhiza's pkg/partition FeedHandler.
 func (s *Store) PartitionHandler(providerID, token string) (http.Handler, error) {
 	if providerID == "" {
 		return nil, fmt.Errorf("provider ID is required for partition handler")
@@ -692,20 +704,8 @@ func (s *Store) buildPartitionSource(providerID string) (partition.Scope, partit
 		default:
 			sourceID = "grant-embedded-voter"
 		}
-		const sql = "SELECT * FROM \"" + AuthzProjectionTable + "\" WHERE partition_id COLLATE BINARY = ? ORDER BY rowid"
 		source = func(ctx context.Context) (partition.Snapshot, error) {
-			result, err := s.QueryRaw(ctx, ReadStrong, sql, providerID)
-			if err != nil {
-				return partition.Snapshot{}, err
-			}
-			return partition.Snapshot{
-				SourceID:  sourceID,
-				Partition: providerID,
-				Table:     AuthzProjectionTable,
-				Slot:      result.AppliedSlot,
-				Columns:   result.Columns,
-				Rows:      result.Rows,
-			}, nil
+			return s.directPartitionSnapshot(ctx, sourceID, providerID)
 		}
 	} else {
 		return partition.Scope{}, nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
@@ -776,7 +776,7 @@ func OpenGuardedPartitionLearner(cfg GuardedPartitionLearnerConfig) (*PartitionL
 	if err := PreparePartitionDataDir(dataDir); err != nil {
 		return nil, err
 	}
-	learner, err := partition.NewGuardedLearnerFromBinding(cfg.Binding, cfg.Guard)
+	learner, err := partitionclient.NewGuardedLearnerFromBinding(cfg.Binding, cfg.Guard)
 	if err != nil {
 		return nil, fmt.Errorf("open guarded partition learner: %w", err)
 	}
@@ -879,7 +879,7 @@ func (s *Store) NewPartitionTokenRegistry(initial map[string]string) (*Partition
 	}
 	s.feedMu.Lock()
 	if s.feedStore == nil {
-		s.feedStore = partition.NewFeedStore(partition.FeedConfig{Cache: s.feedCache})
+		s.feedStore = partition.NewFeedStore(partition.FeedConfig{Cache: s.feedCache, PKCols: []int{0, 1}})
 	}
 	if s.feedScopes == nil {
 		s.feedScopes = make(map[string]partition.Scope)
@@ -1012,5 +1012,31 @@ func (r *PartitionTokenRegistry) Handler() http.Handler {
 			Key:    m.token,
 		}, nil
 	}
-	return partition.FeedHandler(resolver, r.fs)
+	handler := partition.FeedHandler(resolver, r.fs)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		handler.ServeHTTP(w, req.WithContext(partitionContext(req.Context())))
+	})
+}
+
+// application_id stores the role key for both normalized edge kinds.
+// A semi-join preserves one result per binding and its agreement window.
+const partitionRoleActionSQL = `EXISTS (
+ SELECT 1 FROM provider_authz_projection ra
+ WHERE ra.partition_id=rb.partition_id AND ra.entry_kind='role_action'
+ AND ra.action_id=? AND ra.application_id=rb.application_id AND ra.allow=1
+)`
+
+// Check the format within each authorization statement too: a linearizable
+// read can replace the local view without going through Sync.
+const partitionProviderSQL = `ps.entry_kind='provider_status' AND ps.subject_type='normalized_v2'
+ AND NOT EXISTS (SELECT 1 FROM provider_authz_projection WHERE entry_kind='role_grant')`
+
+const (
+	// 14 columns per projection row; stay below the SDK million-cell cap.
+	partitionMaxRows  = 70_000
+	partitionMaxBytes = 64 << 20
+)
+
+func partitionContext(ctx context.Context) context.Context {
+	return partition.WithLimits(ctx, partition.Limits{MaxRows: partitionMaxRows, MaxBytes: partitionMaxBytes, PageRows: 4096, PageBytes: 16 << 20})
 }

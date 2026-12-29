@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
 type fakeProviderSpec struct {
@@ -107,7 +107,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 
 	cols := []string{
 		"partition_id", "entry_key", "entry_kind", "organization_id",
-		"subject_type", "subject_id", "action_id", "resource_type", "resource_id",
+		"subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id",
 		"allow", "valid_from", "valid_until", "payload_json",
 	}
 
@@ -238,29 +238,31 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 		defer mu.Unlock()
 		st := states[p.id]
 		rows := [][]any{
-			{p.id, "provider:" + p.id, "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"` + p.id + `"}`},
-			{p.id, "ident:" + extSub, "user_identity", "", "", extSub, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
-			{p.id, "member:" + p.orgID + ":" + userID, "org_membership", p.orgID, "", userID, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
-			{p.id, "http_cap_active:" + p.id, "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, st.httpPayload},
-			{p.id, "pep:" + p.pepID, "pep_client", "", "service", p.pepID, "", "", "", int64(1), nil, future, `{"pepClientId":"` + p.pepID + `","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
+			{p.id, "provider:" + p.id, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"` + p.id + `"}`},
+			{p.id, "ident:" + extSub, "user_identity", "", "", extSub, nil, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
+			{p.id, "member:" + p.orgID + ":" + userID, "org_membership", p.orgID, "", userID, nil, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
+			{p.id, "http_cap_active:" + p.id, "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, st.httpPayload},
+			{p.id, "pep:" + p.pepID, "pep_client", "", "service", p.pepID, nil, "", "", "", int64(1), nil, future, `{"pepClientId":"` + p.pepID + `","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
 		}
 		if st.orgActive {
-			rows = append(rows, []any{p.id, "org:" + p.orgID, "org_status", p.orgID, "", "", "", "", "", int64(1), nil, nil, nil})
+			rows = append(rows, []any{p.id, "org:" + p.orgID, "org_status", p.orgID, "", "", nil, "", "", "", int64(1), nil, nil, nil})
 		}
 		if p.useGroup {
-			rows = append(rows, []any{p.id, "gmember:" + p.orgID + ":" + p.groupID + ":" + userID, "group_membership", p.orgID, p.groupID, userID, "", "", "", int64(1), nil, nil, nil})
+			rows = append(rows, []any{p.id, "gmember:" + p.orgID + ":" + p.groupID + ":" + userID, "group_membership", p.orgID, p.groupID, userID, nil, "", "", "", int64(1), nil, nil, nil})
 		}
 		if p.hasGRPC {
-			rows = append(rows, []any{p.id, "grpc_cap_active:" + p.id, "grpc_capability_active", "", "", "", "", "", "", int64(1), nil, nil, st.grpcPayload})
+			rows = append(rows, []any{p.id, "grpc_cap_active:" + p.id, "grpc_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, st.grpcPayload})
 		}
 		if st.bindingActive {
 			subjType, subjID := "user", userID
 			if p.useGroup {
 				subjType, subjID = "group", p.groupID
 			}
-			rows = append(rows, []any{p.id, "grant:" + p.id + ":1", "role_grant", p.orgID, subjType, subjID, p.httpAction, p.resType, p.resID, int64(1), nil, future, `{"roleId":"role-` + p.id + `"}`})
+			rows = append(rows, []any{p.id, "grant:" + p.id + ":1", "role_binding", p.orgID, subjType, subjID, "role-1", "", p.resType, p.resID, int64(1), nil, future, `{"roleId":"role-` + p.id + `"}`})
+			rows = append(rows, []any{p.id, "edge-1", "role_action", "", "", "", "role-1", p.httpAction, "", "", int64(1), nil, nil, nil})
 			if p.hasGRPC && p.grpcAction != p.httpAction {
-				rows = append(rows, []any{p.id, "grant:" + p.id + ":grpc", "role_grant", p.orgID, subjType, subjID, p.grpcAction, p.resType, p.resID, int64(1), nil, future, `{"roleId":"role-` + p.id + `-grpc"}`})
+				rows = append(rows, []any{p.id, "grant:" + p.id + ":grpc", "role_binding", p.orgID, subjType, subjID, "role-2", "", p.resType, p.resID, int64(1), nil, future, `{"roleId":"role-` + p.id + `-grpc"}`})
+				rows = append(rows, []any{p.id, "edge-2", "role_action", "", "", "", "role-2", p.grpcAction, "", "", int64(1), nil, nil, nil})
 			}
 		}
 		return partition.Snapshot{
@@ -297,7 +299,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 			},
 		}, nil
 	}
-	voterFeedSrv := httptest.NewServer(partition.FeedHandler(resolver, feedStore))
+	voterFeedSrv := newPartitionTestServer(partition.FeedHandler(resolver, feedStore))
 	defer voterFeedSrv.Close()
 
 	// Verify voter feed auth & cross-provider ?partition= isolation.

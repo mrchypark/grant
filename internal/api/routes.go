@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/mrchypark/grant/internal/grant"
 	"net/http"
+	"net/url"
 )
 
 type actionsRequest struct {
@@ -163,7 +164,18 @@ func (s *Server) routes() {
 		return s.service.ReplaceRoleActionsConditional(r.Context(), r.principal.UserID, r.principal.OrganizationID, r.PathValue("roleId"), v.ActionIDs, match)
 	}))
 	s.route("GET", "/api/v1/orgs/{organizationId}/bindings", "user", false, 200, func(r *request) (any, error) {
-		return s.service.ListRoleBindingsAuthorized(r.Context(), r.principal.UserID, r.principal.OrganizationID, r.consistency)
+		if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+			return nil, failure(400, "malformed query")
+		}
+		limit, err := parseReceiptLimit(r)
+		if err != nil {
+			return nil, err
+		}
+		cursor, err := parseOptionalSingleTextQuery(r, "cursor", grant.BindingCursorMaxBytes)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ListRoleBindingsPageAuthorized(r.Context(), r.principal.UserID, r.principal.OrganizationID, r.consistency, cursor, limit)
 	})
 	s.route("POST", "/api/v1/orgs/{organizationId}/bindings", "user", true, 201, body(false, func(r *request, v grant.CreateRoleBindingInput) (any, error) {
 		return s.service.CreateRoleBindingAuthorized(r.Context(), r.principal.UserID, r.principal.OrganizationID, v)

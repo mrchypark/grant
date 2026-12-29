@@ -9,7 +9,7 @@ import (
 	"github.com/mrchypark/rhiza"
 	"github.com/mrchypark/rhiza/pkg/managedruntime"
 	"github.com/mrchypark/rhiza/pkg/network"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	partition "github.com/mrchypark/rhiza/pkg/partition"
 	"net/http"
 	"os"
 	"path/filepath"

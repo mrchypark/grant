@@ -227,6 +227,10 @@ func ManagementCatalog(generation uint64, previous *uint64) (StageHttpCapability
 			c.Query.Parameters = append(c.Query.Parameters,
 				HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20})
 		}
+		if route.Method == "GET" && route.Path == "/api/v1/orgs/{organizationId}/bindings" {
+			c.Version = 2
+			c.Query.Parameters = append(c.Query.Parameters, HttpQueryParameter{Name: "cursor", Format: "text", MaxBytes: BindingCursorMaxBytes}, HttpQueryParameter{Name: "limit", Format: "text", MaxBytes: 20})
+		}
 		if route.Method == "GET" && route.Path == "/api/v1/orgs/{organizationId}/delegations" {
 			c.Query.Parameters = append(c.Query.Parameters,
 				HttpQueryParameter{Name: "cursor", Format: "text", MaxBytes: 256},

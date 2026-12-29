@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/grant/internal/grant"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
 func TestPartitionLearnerValidateJWTConfig(t *testing.T) {
@@ -49,7 +49,7 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 	)
 	cols := []string{
 		"partition_id", "entry_key", "entry_kind", "organization_id",
-		"subject_type", "subject_id", "action_id", "resource_type", "resource_id",
+		"subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id",
 		"allow", "valid_from", "valid_until", "payload_json",
 	}
 	scope := partition.Scope{SourceID: "test-cluster/v1", Table: grant.AuthzProjectionTable, Partition: provider}
@@ -69,12 +69,13 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 			Slot:      curSlot,
 			Columns:   cols,
 			Rows: [][]any{
-				{provider, "provider:" + provider, "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"Items"}`},
-				{provider, "pep:" + pepID, "pep_client", "", "service", pepID, "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-items","authorizationMode":"user","lifecycle":"active","policyRevision":7}`},
-				{provider, "http_cap_active:" + provider, "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, `{"generation":3,"catalogDigest":"sha256:deadbeef","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":` + mustQuote(canon) + `}`},
-				{provider, "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", "", "", "", int64(1), nil, nil, nil},
-				{provider, "grant:direct", "role_grant", "org-1", "user", "u1", "items.read", "item", "doc-1", int64(1), nil, nil, nil},
+				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Items"}`},
+				{provider, "pep:" + pepID, "pep_client", "", "service", pepID, nil, "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-items","authorizationMode":"user","lifecycle":"active","policyRevision":7}`},
+				{provider, "http_cap_active:" + provider, "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, `{"generation":3,"catalogDigest":"sha256:deadbeef","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":` + mustQuote(canon) + `}`},
+				{provider, "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+				{provider, "grant:direct", "role_binding", "org-1", "user", "u1", "r1", "", "item", "doc-1", int64(1), nil, nil, nil},
+				{provider, "ra:1", "role_action", "", "", "", "r1", "items.read", "", "", int64(1), nil, nil, nil},
 			},
 		}, nil
 	}
@@ -84,7 +85,7 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 		}
 		return partition.ResolvedSource{Scope: scope, Source: source, Key: partToken}, nil
 	}
-	srv := httptest.NewServer(partition.FeedHandler(resolver, feedStore))
+	srv := newPartitionTestServer(partition.FeedHandler(resolver, feedStore))
 	defer srv.Close()
 
 	learner, err := grant.OpenPartitionLearner(grant.PartitionLearnerConfig{
@@ -278,7 +279,7 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 	)
 	cols := []string{
 		"partition_id", "entry_key", "entry_kind", "organization_id",
-		"subject_type", "subject_id", "action_id", "resource_type", "resource_id",
+		"subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id",
 		"allow", "valid_from", "valid_until", "payload_json",
 	}
 	scope := partition.Scope{SourceID: "file-cluster/v1", Table: grant.AuthzProjectionTable, Partition: provider}
@@ -291,10 +292,11 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 			Slot:      1,
 			Columns:   cols,
 			Rows: [][]any{
-				{provider, "provider:" + provider, "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"Files"}`},
-				{provider, "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", "", "", "", int64(1), nil, nil, nil},
-				{provider, "grant:direct", "role_grant", "org-1", "user", "u1", "files.read", "file", "f1", int64(1), nil, nil, nil},
+				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Files"}`},
+				{provider, "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+				{provider, "grant:direct", "role_binding", "org-1", "user", "u1", "r2", "", "file", "f1", int64(1), nil, nil, nil},
+				{provider, "ra:2", "role_action", "", "", "", "r2", "files.read", "", "", int64(1), nil, nil, nil},
 			},
 		}, nil
 	}
@@ -304,7 +306,7 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 		}
 		return partition.ResolvedSource{Scope: scope, Source: source, Key: partToken}, nil
 	}
-	srv := httptest.NewServer(partition.FeedHandler(resolver, feedStore))
+	srv := newPartitionTestServer(partition.FeedHandler(resolver, feedStore))
 	defer srv.Close()
 
 	// Seed a leftover crash orphan and verify preparePartitionDataDir sweeps it cleanly.
@@ -411,4 +413,12 @@ func TestRunEntrypointValidationRejectsBadConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Match the voter HTTP limits so the fixture and learner negotiate the same paging format.
+func newPartitionTestServer(handler http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := partition.WithLimits(r.Context(), partition.Limits{MaxRows: 70000, MaxBytes: 64 << 20, PageRows: 4096, PageBytes: 16 << 20})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }

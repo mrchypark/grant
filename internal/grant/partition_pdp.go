@@ -291,10 +291,10 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 	now := time.Now().UTC()
 	res, err := p.learner.Query(ctx, "local",
 		`SELECT valid_from, valid_until FROM provider_authz_projection rb
-		 WHERE rb.entry_kind='role_grant'
+		 WHERE rb.entry_kind='role_binding'
 		   AND rb.partition_id=?
 		   AND rb.organization_id=?
-		   AND rb.action_id=?
+		   AND `+partitionRoleActionSQL+`
 		   AND rb.resource_type=?
 		   AND rb.resource_id=?
 		   AND rb.allow=1
@@ -313,7 +313,7 @@ func (p *PartitionPDP) isActionAllowed(ctx context.Context, userID, org, actionI
 		   )
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+		     WHERE `+partitionProviderSQL+` AND ps.partition_id=? AND ps.allow=1
 		   )`,
 		p.learner.ProviderID(), org, actionID, resourceType, resourceID,
 		userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
@@ -526,10 +526,10 @@ func (p *PartitionPDP) isActionAllowedWithBoundary(ctx context.Context, userID, 
 	now := time.Now().UTC()
 	res, err := p.learner.Query(ctx, "local",
 		`SELECT valid_from, valid_until FROM provider_authz_projection rb
-		 WHERE rb.entry_kind='role_grant'
+		 WHERE rb.entry_kind='role_binding'
 		   AND rb.partition_id=?
 		   AND rb.organization_id=?
-		   AND rb.action_id=?
+		   AND `+partitionRoleActionSQL+`
 		   AND rb.resource_type=?
 		   AND rb.resource_id=?
 		   AND rb.allow=1
@@ -548,7 +548,7 @@ func (p *PartitionPDP) isActionAllowedWithBoundary(ctx context.Context, userID, 
 		   )
 		   AND EXISTS (
 		     SELECT 1 FROM provider_authz_projection ps
-		     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+		     WHERE `+partitionProviderSQL+` AND ps.partition_id=? AND ps.allow=1
 		   )`,
 		p.learner.ProviderID(), org, actionID, resourceType, resourceID,
 		userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
@@ -621,10 +621,10 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 	if !containerAllowed {
 		res, err := p.learner.Query(ctx, "local",
 			`SELECT rb.resource_id, rb.valid_from, rb.valid_until FROM provider_authz_projection rb
-			 WHERE rb.entry_kind='role_grant'
+			 WHERE rb.entry_kind='role_binding'
 			   AND rb.partition_id=?
 			   AND rb.organization_id=?
-			   AND rb.action_id=?
+			   AND `+partitionRoleActionSQL+`
 			   AND rb.resource_type=?
 			   AND rb.allow=1
 			   AND (
@@ -642,7 +642,7 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 			   )
 			   AND EXISTS (
 			     SELECT 1 FROM provider_authz_projection ps
-			     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+			     WHERE `+partitionProviderSQL+` AND ps.partition_id=? AND ps.allow=1
 			   )`,
 			p.learner.ProviderID(), org, actionID, resourceType,
 			userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
@@ -756,10 +756,10 @@ func (p *PartitionPDP) checkResourcesBatchPinned(ctx context.Context, userID, or
 			args = append(args, userID, org, p.learner.ProviderID(), org, userID, p.learner.ProviderID())
 			res, err := p.learner.Query(ctx, "local",
 				`SELECT rb.resource_id, rb.valid_from, rb.valid_until FROM provider_authz_projection rb
-				 WHERE rb.entry_kind='role_grant'
+				 WHERE rb.entry_kind='role_binding'
 				   AND rb.partition_id=?
 				   AND rb.organization_id=?
-				   AND rb.action_id=?
+				   AND `+partitionRoleActionSQL+`
 				   AND rb.resource_type=?
 				   AND rb.resource_id IN (`+placeholders+`)
 				   AND rb.allow=1
@@ -778,7 +778,7 @@ func (p *PartitionPDP) checkResourcesBatchPinned(ctx context.Context, userID, or
 				   )
 				   AND EXISTS (
 				     SELECT 1 FROM provider_authz_projection ps
-				     WHERE ps.entry_kind='provider_status' AND ps.partition_id=? AND ps.allow=1
+				     WHERE `+partitionProviderSQL+` AND ps.partition_id=? AND ps.allow=1
 				   )`,
 				args...)
 			if err != nil {
