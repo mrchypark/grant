@@ -171,8 +171,8 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		},
 		{
 			SQL: `INSERT INTO provider_authz_projection
-				(partition_id, entry_key, entry_kind, allow, payload_json)
-				SELECT id, 'provider:' || id, 'provider_status',
+				(partition_id, entry_key, entry_kind, subject_type, allow, payload_json)
+				SELECT id, 'provider:' || id, 'provider_status', 'normalized_v2',
 					CASE WHEN active != 0 THEN 1 ELSE 0 END,
 					json_object('name', name, 'refreshedAt', ?)
 				FROM service_providers
@@ -260,14 +260,14 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 		},
 		{
 			SQL: `INSERT INTO provider_authz_projection
-				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, action_id, resource_type, resource_id, allow, valid_from, valid_until, payload_json)
+				(partition_id, entry_key, entry_kind, organization_id, subject_type, subject_id, application_id, resource_type, resource_id, allow, valid_from, valid_until, payload_json)
 				SELECT rb.provider_id,
-					'grant:' || rb.id || ':' || ra.action_id,
-					'role_grant',
+					'binding:' || rb.id,
+					'role_binding',
 					rb.subject_organization_id,
 					rb.subject_type,
 					rb.subject_id,
-					ra.action_id,
+					rb.role_id,
 					rb.resource_type,
 					rb.resource_id,
 					1,
@@ -275,8 +275,6 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 					ag.ends_at,
 					json_object('roleId', rb.role_id, 'bindingId', rb.id, 'agreementId', COALESCE(rb.agreement_id, ''))
 				FROM role_bindings rb
-				JOIN role_actions ra ON ra.role_id = rb.role_id
-				JOIN actions a ON a.id = ra.action_id AND a.provider_id = rb.provider_id
 				LEFT JOIN organizations o ON o.id = rb.subject_organization_id
 				LEFT JOIN users u ON rb.subject_type = 'user' AND u.id = rb.subject_id
 				LEFT JOIN organization_memberships om
@@ -288,6 +286,20 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 				  AND (rb.subject_type != 'user' OR (u.active = 1 AND (rb.subject_organization_id = '' OR om.status = 'active')))
 				  AND (rb.agreement_id IS NULL OR rb.agreement_id = '' OR ag.status = 'active')`,
 			Args: []any{providerID},
+		},
+		{
+			SQL: `INSERT INTO provider_authz_projection
+				(partition_id, entry_key, entry_kind, application_id, action_id, allow)
+				SELECT a.provider_id, 'role_action:' || json_array(ra.role_id, ra.action_id),
+					'role_action', ra.role_id, ra.action_id, 1
+				FROM role_actions ra
+				JOIN actions a ON a.id = ra.action_id
+				WHERE a.provider_id = ?
+				  AND ra.role_id IN (
+				    SELECT application_id FROM provider_authz_projection
+				    WHERE partition_id = ? AND entry_kind = 'role_binding'
+				  )`,
+			Args: []any{providerID, providerID},
 		},
 		{
 			SQL: `INSERT INTO provider_authz_projection

@@ -6,9 +6,9 @@ import (
 	"fmt"
 
 	"github.com/mrchypark/rhiza/pkg/managedsql"
-	"github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
-func managedPartitionSource(_ *managedsql.Host, _, _ string) (partitionclient.Source, error) {
+func managedPartitionSource(_ *managedsql.Host, _, _ string) (partition.Source, error) {
 	return nil, fmt.Errorf("managed voter partition source is disabled in lightweight no-objstore build")
 }

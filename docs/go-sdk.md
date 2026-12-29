@@ -107,6 +107,8 @@ func main() {
 }
 ```
 
+일반 `pdp.Open`의 페이지 한도와 증분 갱신 설정은 [파티션 동기화](partition-pagination.md)를 참고하세요. 별도 `OpenGuarded` 경로는 이 전송 설정을 사용하지 않습니다.
+
 ### Kubernetes Guarded Learner (`pdp.OpenGuarded`)
 
 Rhiza Operator가 주입하는 바인딩 환경 변수(`RHIZA_PARTITION_*`)를 사용해 Service/RhizaCluster 아이덴티티를 검증하려면 `pdp.OpenGuarded`를 사용합니다.

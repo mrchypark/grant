@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/mrchypark/grant/pkg/pdp"
-	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
+	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
 func newTestJWKS(t *testing.T) (*httptest.Server, func(sub string, exp time.Time) string) {
@@ -57,19 +57,20 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 	jwksSrv, signJWT := newTestJWKS(t)
 
 	var revoked atomic.Bool
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		slot := uint64(42)
 		rows := [][]any{
-			{"docs", "provider:docs", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, `{"name":"Docs"}`},
-			{"docs", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-			{"docs", "user:u1", "user_status", "", "user", "u1", "", "", "", int64(1), nil, nil, nil},
-			{"docs", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
-			{"docs", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
-			{"docs", "pep:docs-pep", "pep_client", "", "service", "docs-pep", "", "", "", int64(1), nil, nil, `{"pepClientId":"docs-pep","authorizationMode":"user","lifecycle":"active","policyRevision":3}`},
+			{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Docs"}`},
+			{"docs", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"docs", "user:u1", "user_status", "", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+			{"docs", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
+			{"docs", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+			{"docs", "pep:docs-pep", "pep_client", "", "service", "docs-pep", nil, "", "", "", int64(1), nil, nil, `{"pepClientId":"docs-pep","authorizationMode":"user","lifecycle":"active","policyRevision":3}`},
 		}
 		if !revoked.Load() {
-			rows = append(rows, []any{"docs", "grant:1", "role_grant", "org-1", "user", "u1", "docs.file.read", "file", "f1", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"docs", "grant:1", "role_binding", "org-1", "user", "u1", "role-1", "", "file", "f1", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"docs", "edge-1", "role_action", "", "", "", "role-1", "docs.file.read", "", "", int64(1), nil, nil, nil})
 		} else {
 			slot = 43
 		}
@@ -82,7 +83,7 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 			Rows:      rows,
 		}, nil
 	}
-	feedSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	feedSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
 	defer feedSrv.Close()
 
 	// Test both file-backed (DataDir) and :memory: modes.
@@ -208,20 +209,21 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 func TestPDPInMemoryLongPollRefreshAndShutdown(t *testing.T) {
 	const token = "pkg-pdp-longpoll-partition-token-0123456"
 	fs := partition.NewFeedStore(partition.FeedConfig{})
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	scope := partition.Scope{SourceID: "src-lp", Table: "provider_authz_projection", Partition: "docs"}
 	src := func(ctx context.Context) (partition.Snapshot, error) {
 		return partition.Snapshot{
 			SourceID: "src-lp", Partition: "docs", Table: "provider_authz_projection", Slot: 1, Columns: cols,
 			Rows: [][]any{
-				{"docs", "provider:docs", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, nil},
-				{"docs", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-				{"docs", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
-				{"docs", "grant:1", "role_grant", "org-1", "user", "u1", "docs.read", "file", "f1", int64(1), nil, nil, nil},
+				{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{"docs", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{"docs", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+				{"docs", "grant:1", "role_binding", "org-1", "user", "u1", "r1", "", "file", "f1", int64(1), nil, nil, nil},
+				{"docs", "ra:1", "role_action", "", "", "", "r1", "docs.read", "", "", int64(1), nil, nil, nil},
 			},
 		}, nil
 	}
-	srv := httptest.NewServer(partition.FeedHandler(func(r *http.Request) (partition.ResolvedSource, error) {
+	srv := newPartitionTestServer(partition.FeedHandler(func(r *http.Request) (partition.ResolvedSource, error) {
 		return partition.ResolvedSource{Scope: scope, Source: src, Key: token}, nil
 	}, fs))
 	defer srv.Close()
@@ -470,31 +472,36 @@ func TestPDPRecordScopeTiersAndResponseAuthorization(t *testing.T) {
 	// mode: 1 = Tier 1 (2 IDs), 2 = Tier 2 (3 IDs > MaxIDs=2 -> overflow), 3 = Tier 0 (container grant)
 	var mode atomic.Int32
 	mode.Store(1)
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		m := mode.Load()
 		rows := [][]any{
-			{"patch-data", "provider:patch-data", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
-			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":5}`},
-			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, string(catPayload)},
-			{"patch-data", "grant:p1", "role_grant", "org-1", "user", "u1", actionID, "plant", "p1", int64(1), nil, nil, nil},
-			{"patch-data", "grant:p2", "role_grant", "org-1", "user", "u1", actionID, "plant", "p2", int64(1), nil, nil, nil},
-			{"patch-data", "grant:o1", "role_grant", "org-1", "user", "u1", "patch-data.owner.read", "owner", "o1", int64(1), nil, nil, nil},
+			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
+			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", nil, "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":5}`},
+			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, string(catPayload)},
+			{"patch-data", "grant:p1", "role_binding", "org-1", "user", "u1", "r2", "", "plant", "p1", int64(1), nil, nil, nil},
+			{"patch-data", "ra:2", "role_action", "", "", "", "r2", actionID, "", "", int64(1), nil, nil, nil},
+			{"patch-data", "grant:p2", "role_binding", "org-1", "user", "u1", "r3", "", "plant", "p2", int64(1), nil, nil, nil},
+			{"patch-data", "ra:3", "role_action", "", "", "", "r3", actionID, "", "", int64(1), nil, nil, nil},
+			{"patch-data", "grant:o1", "role_binding", "org-1", "user", "u1", "r4", "", "owner", "o1", int64(1), nil, nil, nil},
+			{"patch-data", "ra:4", "role_action", "", "", "", "r4", "patch-data.owner.read", "", "", int64(1), nil, nil, nil},
 		}
 		if m >= 2 {
-			rows = append(rows, []any{"patch-data", "grant:p3", "role_grant", "org-1", "user", "u1", actionID, "plant", "p3", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"patch-data", "grant:p3", "role_binding", "org-1", "user", "u1", "role-2", "", "plant", "p3", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"patch-data", "edge-2", "role_action", "", "", "", "role-2", actionID, "", "", int64(1), nil, nil, nil})
 		}
 		if m == 3 {
-			rows = append(rows, []any{"patch-data", "grant:container", "role_grant", "org-1", "user", "u1", actionID, "collection", "plants", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"patch-data", "grant:container", "role_binding", "org-1", "user", "u1", "role-3", "", "collection", "plants", int64(1), nil, nil, nil})
+			rows = append(rows, []any{"patch-data", "edge-3", "role_action", "", "", "", "role-3", actionID, "", "", int64(1), nil, nil, nil})
 		}
 		return partition.Snapshot{
 			SourceID: "src-rs", Partition: "patch-data", Table: "provider_authz_projection", Slot: uint64(10 + m), Columns: cols, Rows: rows,
 		}, nil
 	}
-	feedSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	feedSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
 	defer feedSrv.Close()
 
 	learner, err := pdp.Open(pdp.Config{Endpoint: feedSrv.URL + "/partition", Token: token, ProviderID: "patch-data"})
@@ -673,32 +680,35 @@ func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
 	var scenario atomic.Int32
 	scenario.Store(1) // 1 = expiring container grant; 2 = future valid_from + group/org overflow without envelope; 3 = empty set
 
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		sc := scenario.Load()
 		rows := [][]any{
-			{"patch-data", "provider:patch-data", "provider_status", "", "", "", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "org:org-1", "org_status", "org-1", "", "", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
-			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "gmem:org-1:g1:u1", "group_membership", "org-1", "g1", "u1", "", "", "", int64(1), nil, nil, nil},
-			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
-			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", "", "", "", int64(1), nil, nil, string(catPayload)},
+			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
+			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "gmem:org-1:g1:u1", "group_membership", "org-1", "g1", "u1", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "pep:pep-1", "pep_client", "", "service", "pep-1", nil, "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":1}`},
+			{"patch-data", "http_cap_active:patch-data", "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, string(catPayload)},
 		}
 		switch sc {
 		case 1:
-			rows = append(rows, []any{"patch-data", "grant:c1", "role_grant", "org-1", "user", "u1", actionID, "collection", "plants", int64(1), nil, shortExpiry.Load().(string), nil})
+			rows = append(rows, []any{"patch-data", "grant:c1", "role_binding", "org-1", "user", "u1", "role-4", "", "collection", "plants", int64(1), nil, shortExpiry.Load().(string), nil})
+			rows = append(rows, []any{"patch-data", "edge-4", "role_action", "", "", "", "role-4", actionID, "", "", int64(1), nil, nil, nil})
 		case 2:
 			rows = append(rows,
-				[]any{"patch-data", "grant:g1", "role_grant", "org-1", "group", "g1", actionID, "plant", "p-group", int64(1), nil, nil, nil},
-				[]any{"patch-data", "grant:org1", "role_grant", "org-1", "organization", "org-1", actionID, "plant", "p-org", int64(1), futureStart.Load().(string), nil, nil},
+				[]any{"patch-data", "grant:g1", "role_binding", "org-1", "group", "g1", "r5", "", "plant", "p-group", int64(1), nil, nil, nil},
+				[]any{"patch-data", "ra:5", "role_action", "", "", "", "r5", actionID, "", "", int64(1), nil, nil, nil},
+				[]any{"patch-data", "grant:org1", "role_binding", "org-1", "organization", "org-1", "r6", "", "plant", "p-org", int64(1), futureStart.Load().(string), nil, nil},
+				[]any{"patch-data", "ra:6", "role_action", "", "", "", "r6", actionID, "", "", int64(1), nil, nil, nil},
 			)
 		}
 		return partition.Snapshot{
 			SourceID: "src-win", Partition: "patch-data", Table: "provider_authz_projection", Slot: uint64(20 + sc), Columns: cols, Rows: rows,
 		}, nil
 	}
-	feedSrv := httptest.NewServer(partition.SnapshotHandler(token, source))
+	feedSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
 	defer feedSrv.Close()
 
 	learner, err := pdp.Open(pdp.Config{Endpoint: feedSrv.URL + "/partition", Token: token, ProviderID: "patch-data"})
@@ -759,7 +769,7 @@ func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
 		CanonicalQueryDigest: emptyHash, ForwardedHeaderDigest: emptyHash, BodyDigest: emptyHash,
 		ProviderCredentialDigest: pdp.CredentialDigest(bearer),
 		ResourceEvidence:         pdp.HTTPResourceEvidence{Kind: "constant", CanonicalValue: "plants"},
-		ResourceType: "plant", ResourceID: "plants", RequestBinding: "0123456789abcdef01234567",
+		ResourceType:             "plant", ResourceID: "plants", RequestBinding: "0123456789abcdef01234567",
 	}
 	if _, err := engine.DecideHttpCapability(ctx, bearer, "org-1", decOverflowErr); pdp.ErrorStatus(err) != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when exceeding MaxIDs without ResponseEnvelope, got status=%d err=%v", pdp.ErrorStatus(err), err)
@@ -801,4 +811,12 @@ func TestAuthorizationResourceUnmarshalBothKeyFormats(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"provider":"a","type":"file","resourceType":"doc","id":"f1"}`), &bad); err == nil {
 		t.Fatal("expected error for conflicting type/resourceType")
 	}
+}
+
+// Match the voter HTTP limits so the fixture and learner negotiate the same paging format.
+func newPartitionTestServer(handler http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := partition.WithLimits(r.Context(), partition.Limits{MaxRows: 70000, MaxBytes: 64 << 20, PageRows: 4096, PageBytes: 16 << 20})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }
