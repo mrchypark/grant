@@ -90,7 +90,13 @@ func TestPartitionNormalizationRoleIsolation(t *testing.T) {
 	check("docs.edit", "c")
 
 	// Simulate a disabled projected action edge, not a missing binding.
-	exec("UPDATE provider_authz_projection SET allow=0 WHERE partition_id='docs' AND entry_kind='role_action' AND action_id='docs.list'")
+	// Like other projection writers, rotate the marker in the same commit.
+	if err := s.store.Transaction(ctx, []Statement{
+		{SQL: "UPDATE provider_authz_projection SET allow=0 WHERE partition_id='docs' AND entry_kind='role_action' AND action_id='docs.list'"},
+		{SQL: "UPDATE provider_authz_projection SET payload_json=json_set(payload_json, '$.revision', ?) WHERE partition_id='docs' AND entry_key='provider:docs'", Args: []any{requestID()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := learner.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}

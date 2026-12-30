@@ -10,7 +10,7 @@ import (
 
 func commandLine(ctx context.Context) (bool, error) {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Println("v0.29.0")
+		fmt.Println("v0.29.2")
 		return true, nil
 	}
 	if len(os.Args) == 1 {

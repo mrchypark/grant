@@ -20,6 +20,7 @@ import (
 
 type Statement = rhiza.SQLStatement
 type Store struct {
+	directSnapshots directSnapshotCache
 	identityEnsures sync.Map // identityScope -> completion channel; no cached user or decision
 	db              *rhiza.DB
 	managed         *managedruntime.Runtime
