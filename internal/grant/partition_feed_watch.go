@@ -3,6 +3,7 @@ package grant
 import (
 	"context"
 	"maps"
+	"os"
 	"time"
 
 	"github.com/mrchypark/rhiza/pkg/partition"
@@ -55,6 +56,22 @@ func (s *Store) readFeedRevisions(ctx context.Context) feedRevisionTracker {
 func (last *feedRevisionTracker) wake(ctx context.Context, event uint64,
 	read func(context.Context) feedRevisionTracker, scopes func() []partition.Scope,
 	notify func(partition.Scope, uint64)) {
+	var start time.Time
+	if os.Getenv("GRANT_PARTITION_TIMING") == "1" {
+		start = time.Now()
+	}
+	// Measure from the original watch event through each actual hint.
+	// A read-ahead may change the hint slot, not the triggering event.
+	hint := func(sc partition.Scope, slot uint64) {
+		notify(sc, slot)
+		if !start.IsZero() {
+			end := time.Now()
+			partitionTimingAt("watch", sc.Partition, event, start, end, 0)
+			if slot != event {
+				partitionTimingAt("watch_hint", sc.Partition, slot, start, end, 0)
+			}
+		}
+	}
 	// Bound the optimization, not the SDK's periodic resync. A timed-out
 	// lookup falls back to the original event, with no baseline advancement.
 	query, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -68,7 +85,7 @@ func (last *feedRevisionTracker) wake(ctx context.Context, event uint64,
 	if failed || next.revisions == nil || next.slot < event || next.slot < last.slot || event == 0 {
 		*last = feedRevisionTracker{}
 		for _, sc := range all {
-			notify(sc, event)
+			hint(sc, event)
 		}
 		return
 	}
@@ -92,7 +109,7 @@ func (last *feedRevisionTracker) wake(ctx context.Context, event uint64,
 	}
 	for _, sc := range all {
 		if broadcast || last.revisions[sc.Partition] != next.revisions[sc.Partition] {
-			notify(sc, next.slot)
+			hint(sc, next.slot)
 		}
 	}
 	*last = next

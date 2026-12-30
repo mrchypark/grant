@@ -195,15 +195,41 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 
 var partitionLearnerIndexes = []partitionclient.IndexSpec{
 	{Name: "idx_pap_role_action", Columns: []string{"entry_kind", "partition_id", "action_id", "application_id", "allow"}},
-	{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "application_id"}},
-	{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
-	{Name: "idx_pap_scope_scan", Columns: []string{"entry_kind", "partition_id", "organization_id", "application_id", "resource_type", "subject_type", "subject_id", "resource_id"}},
+	{Name: "idx_pap_member", Columns: []string{"entry_kind", "partition_id", "subject_id", "organization_id", "subject_type"}},
 	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "resource_type", "resource_id", "application_id"}},
+}
+
+// The SDK calls Source synchronously. Keep timestamps scoped to this Sync
+// attempt so a failed feed or lineage switch cannot contaminate a cold retry.
+type partitionSyncTimingKey struct{}
+
+type partitionSyncTiming struct {
+	start     time.Time
+	received  time.Time
+	installed time.Time
+	source    string
+	slot      uint64
+	rows      int
+	calls     int
+}
+
+func (t *partitionSyncTiming) matches(source string, slot uint64) bool {
+	return t != nil && t.calls == 1 && !t.received.IsZero() &&
+		t.source != "" && t.source == source && t.slot != 0 && t.slot == slot
 }
 
 func newRawPartitionLearner(providerID string, source partition.Source) (*partitionclient.Learner, error) {
 	learner, err := partitionclient.NewLearner(providerID, AuthzProjectionTable, func(ctx context.Context) (partitionclient.Snapshot, error) {
+		timing, _ := ctx.Value(partitionSyncTimingKey{}).(*partitionSyncTiming)
+		if timing != nil {
+			timing.calls++
+			timing.start = time.Now()
+		}
 		snap, err := source(partitionContext(ctx))
+		if timing != nil && err == nil {
+			timing.received = time.Now()
+			timing.source, timing.slot, timing.rows = snap.SourceID, snap.Slot, len(snap.Rows)
+		}
 		return partitionclient.Snapshot(snap), err
 	})
 	if err != nil {
@@ -214,6 +240,44 @@ func newRawPartitionLearner(providerID string, source partition.Source) (*partit
 		return nil, fmt.Errorf("configure partition learner indexes: %w", err)
 	}
 	return learner, nil
+}
+
+func (p *PartitionLearner) syncPartitionSnapshot(ctx context.Context, l *partitionclient.Learner) (*partitionSyncTiming, error) {
+	// Guarded learners own their Source internally; do not attribute remote
+	// time to local installation when the boundary isn't observable.
+	if p.reopen == nil || os.Getenv("GRANT_PARTITION_TIMING") != "1" {
+		return nil, l.Sync(ctx)
+	}
+	timing := &partitionSyncTiming{}
+	if err := l.Sync(context.WithValue(ctx, partitionSyncTimingKey{}, timing)); err != nil {
+		return nil, err
+	}
+	timing.installed = time.Now()
+	// A cold retry is not yet p.currentLearner(). Inspect the exact SDK
+	// instance that returned, never the old generation at the same slot.
+	status := l.Status()
+	if !status.Ready || !timing.matches(status.SourceID, status.AppliedSlot) {
+		return nil, nil
+	}
+	return timing, nil
+}
+
+func (p *PartitionLearner) publishTimedPartitionView(ctx context.Context, timing *partitionSyncTiming) error {
+	if err := p.publishPartitionView(ctx); err != nil {
+		return err
+	}
+	if timing != nil {
+		// Emit only after all three boundaries agree. Preserve the actual
+		// timestamps rather than including validation in the SDK intervals.
+		end := time.Now()
+		view := p.installed.Load()
+		if view != nil && timing.matches(view.source, view.slot) {
+			partitionTimingAt("learner_receive", p.providerID, view.slot, timing.start, timing.received, timing.rows)
+			partitionTimingAt("learner_install", p.providerID, view.slot, timing.received, timing.installed, timing.rows)
+			partitionTimingAt("learner_publish", p.providerID, view.slot, timing.installed, end, timing.rows)
+		}
+	}
+	return nil
 }
 
 func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
@@ -272,7 +336,8 @@ func (p *PartitionLearner) Sync(ctx context.Context) error {
 		p.publishing.Store(nil)
 		close(pub.done)
 	}()
-	if err := cur.Sync(ctx); err != nil {
+	timing, err := p.syncPartitionSnapshot(ctx, cur)
+	if err != nil {
 		if isPartitionLineageMismatch(err) {
 			// Immediately fail closed on confirmed lineage mismatch even if
 			// auto-rebaseline is disabled or guarded.
@@ -283,7 +348,7 @@ func (p *PartitionLearner) Sync(ctx context.Context) error {
 		}
 		return err
 	}
-	return p.publishPartitionView(ctx)
+	return p.publishTimedPartitionView(ctx, timing)
 }
 
 // Rebaseline discards the local partition view (and any cached feed cursor/ETag)
@@ -323,7 +388,8 @@ func (p *PartitionLearner) rebaselineLocked(ctx context.Context, reason string) 
 	if err != nil {
 		return fmt.Errorf("reopen partition learner for rebaseline: %w", err)
 	}
-	if err := nextLearner.Sync(ctx); err != nil {
+	timing, err := p.syncPartitionSnapshot(ctx, nextLearner)
+	if err != nil {
 		_ = nextLearner.Close()
 		return fmt.Errorf("cold resync after %s: %w", reason, err)
 	}
@@ -339,7 +405,7 @@ func (p *PartitionLearner) rebaselineLocked(ctx context.Context, reason string) 
 	if oldLearner != nil {
 		_ = oldLearner.Close()
 	}
-	if err := p.publishPartitionView(ctx); err != nil {
+	if err := p.publishTimedPartitionView(ctx, timing); err != nil {
 		return err
 	}
 	p.publicationStats.rebaselines.Add(1)
@@ -916,9 +982,7 @@ func (s *Store) buildPartitionSource(providerID string) (partition.Scope, partit
 		default:
 			sourceID = "grant-embedded-voter"
 		}
-		source = func(ctx context.Context) (partition.Snapshot, error) {
-			return s.directPartitionSnapshot(ctx, sourceID, providerID)
-		}
+		source = s.reusablePartitionSource(sourceID, providerID)
 	} else {
 		return partition.Scope{}, nil, fmt.Errorf("local Rhiza voter runtime required for partition handler")
 	}

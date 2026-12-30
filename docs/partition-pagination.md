@@ -27,12 +27,41 @@ authorization views. Never assemble a projection from independent reads.
 
 ## Consistency
 
-The direct voter performs one strong read in rowid order, taking the slot
-and rows from the same result. The managed voter uses
+On a full read, the direct voter takes ordered rows and their slot from
+one strong SQL statement. It can also [reuse a snapshot](#direct-snapshot-reuse)
+after an independent strong revision check. The managed voter uses
 `ManagedSourceWithLimits`. The feed key columns are `partition_id` and
 `entry_key`, not just the shared provider ID. The server does not trust
 hints in place of a source read. A failed transfer cannot advance the
 learner's successful sync time.
+
+### Direct snapshot reuse
+
+The [direct voter](../internal/grant/partition_snapshot_reuse.go) retains
+decoded snapshots per Store, keyed by source ID and provider. This is
+separate from the optional feed disk cache and never caches decisions.
+The shared limit is 128 entries and an estimated 64 MiB per Store, with
+least-recently-used eviction. This is not a process memory limit: copies
+and in-flight reads need additional space. Oversized entries bypass reuse.
+
+A full read must supply its **own** valid revision in exactly one
+`normalized_v2` provider status row keyed by `provider:<providerID>`.
+Rows must match the partition and 14-column shape, with no legacy
+`role_grant`. Without a retained entry the source reads the full snapshot.
+Otherwise it independently reads the canonical status row with strong
+consistency. A matching revision returns a copy of the retained rows
+at the probe's applied slot. A changed, missing or invalid marker at a
+later slot triggers a full read, not a merge with the probe result.
+Probe errors, a zero or regressing slot, or conflicting revisions at
+the same observed slot fail the call. No stale fallback is used.
+
+**Raw projection writes are unsupported.** Every change to a provider's
+projection must rotate its revision in the same transaction. The probe
+does not compare row contents. Bypassing revision rotation or reusing an
+old marker can keep outdated rows in circulation even after a fresh
+probe. A wakeup or periodic sync does not repair that invariant. Use
+Grant's projection refresh path. This optimization does not apply to
+managed sources or add a voter read to local authorization.
 
 ## Local decisions and freshness
 
@@ -183,12 +212,14 @@ At 14 columns, 70,000 rows use 980,000 of the SDK's 1,000,000 cells.
 These are ceilings, **not guaranteed capacity**. Source SQL result,
 working-memory, row size and receiver limits can reject smaller snapshots.
 
-The [direct source](../internal/grant/partition_direct.go) materializes
-ordered JSON rows and chooses the result shape **inside one strong SQL
-statement**. For at most 10,000 rows totaling at most 12 MiB of encoded
-row data, the fast path returns one row per cell. Above either threshold,
-the same statement returns groups of up to 16 rows per cell. There is no
-second snapshot read or cross-slot assembly.
+The [direct full-read query](../internal/grant/partition_direct.go)
+checks for a 10,001st matching row **inside the same strong statement**.
+For up to 10,000 rows it materializes JSON in rowid order, returning one
+row per cell up to 12 MiB of encoded row data and groups of up to 16
+above that size. For larger row counts it orders rowids and sequence
+numbers instead of materializing the entire JSON payload for sorting.
+It fetches each row by rowid during aggregation into groups of up to 16.
+All branches use one snapshot; the row-count test is not a separate RPC.
 
 Both paths enforce the 1 MiB limit per 16-row group, including JSON
 framing, and the snapshot byte budget. The extra row in the source limit
@@ -224,6 +255,56 @@ report the observation window as incomplete. A first deny is a sample,
 not the exact installation time. The direct HTTP probe is not a batch
 RPC and does not increment B. If probing over gRPC, account for its calls
 in B. Do not insert a sync, write barrier or proof request into this test.
+
+### Opt-in refresh timings
+
+Set `GRANT_PARTITION_TIMING=1` on the source and learner processes you
+want to observe. Other values, including `true`, leave it off. Capture
+stderr separately per process. Each [timing line](../internal/grant/partition_timing.go)
+starts with `grant_partition_timing ` followed by JSON: `stage`, `provider`,
+`slot`, `at_ns` (stage end, Unix nanoseconds), `elapsed_ns` (local duration)
+and `rows`. Preserve the integer precision of timestamps and slots.
+
+| Stage | What the interval covers |
+| --- | --- |
+| `watch` | Watch callback through each actual notification, including revision lookup and earlier notifications in that callback. Slot is the triggering event. Rows is zero. |
+| `watch_hint` | Only when the notified slot differs from the event slot. Same interval and end timestamp as `watch`, labeled with the actual hint slot. Do not count it as a second wakeup. |
+| `snapshot_reuse` | Successful strong marker probe and snapshot copy. Rows counts reused projection rows; slot is the probe slot. |
+| `snapshot_probe`, `snapshot_probe_failed` | Probe requiring a full read (SQL result row count), or a probe query error (zero rows). A hit emits `snapshot_reuse` instead; a cold read needs no probe. |
+| `snapshot_sql`, `snapshot_sql_failed` | Direct full query success or error. Rows counts SQL results, not projection rows when grouped. |
+| `snapshot_decode`, `snapshot_decode_failed` | Source conversion and bounds checks after the query. Rows counts decoded projection rows and may be partial on failure. |
+| `learner_receive` | Successful source callback, including any remote wait and transfer. This can overlap the source stages; it is not network time alone. |
+| `learner_install` | From callback return to successful SDK `Sync` completion. Not a measurement of index construction alone. |
+| `learner_publish` | From SDK completion through successful Grant validation and local publication. A cold rebaseline can also include swapping and closing learners. |
+
+Grant submits the three learner records only after successful publication,
+preserving each stage's actual end time. A single successful callback,
+the ready SDK instance and the published view must agree on a nonempty
+source ID and nonzero slot. Rows counts returned snapshot rows. Guarded
+learners own their source internally and omit this breakdown.
+Local SQLite can populate lazily on first query, so validation
+can pay for work **after** `Sync` returns. Inspect install and publish
+together. The [three local indexes](database-schema.md) are
+`idx_pap_role_action`, `idx_pap_member` and `idx_pap_resource_check`.
+Compare like-sized snapshots, separating cold and warm runs and memory
+and file-backed views. For CPU and allocation profiles, run the scale
+fixture below separately with Go test's `-cpuprofile` and `-memprofile`
+flags and inspect with `go tool pprof`. Profiles cover the test process,
+not just SQLite or a single refresh.
+
+These are diagnostic samples, not an audit trail. Source timings can
+appear on errors; failed attempts may lack later stages. No attempt ID,
+lineage or outcome is logged. Provider and slot alone cannot uniquely
+join retries or prove that a revoke was enforced. Do not sum overlapping
+intervals or subtract wall clocks across hosts. Protect logs containing
+provider IDs. Producers enqueue without waiting for stderr. A background
+worker serializes records and writes them to stderr. The process-wide
+queue holds 1,024 items and drops incoming records when full. Slow output,
+write errors or process exit can leave gaps, including incomplete stage
+sets. Written, dropped and write-error counts are internal, not published
+metrics; flushing is test-only. Never infer success, failure or a cache
+hit rate from missing lines. Repeat with logging off and use probe C for
+observed denial.
 
 ### Interpreting publication counters
 

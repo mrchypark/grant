@@ -187,7 +187,7 @@ func TestPartitionLearnerAutoRebaselineOnLineageSwitch(t *testing.T) {
 	if err := manualLearner.Rebaseline(ctx); err != nil {
 		t.Fatalf("manual Rebaseline failed after upstream recovery: %v", err)
 	}
-	if !manualLearner.IsFresh(30 * time.Second) || manualLearner.Status().SourceID != gen2Source {
+	if !manualLearner.IsFresh(30*time.Second) || manualLearner.Status().SourceID != gen2Source {
 		t.Fatalf("expected fresh gen2 after manual Rebaseline, status=%+v", manualLearner.Status())
 	}
 
