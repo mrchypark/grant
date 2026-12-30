@@ -1,6 +1,6 @@
 # Database Schema
 
-이 문서는 immutable V1/V2 DDL과 V4~V15 forward migration을 합친 현재 실제 스키마를 설명한다.
+이 문서는 immutable V1/V2 DDL과 V4~V16 forward migration을 합친 현재 실제 스키마를 설명한다.
 
 ## 프로젝트 경계
 
@@ -34,7 +34,7 @@ fresh schema seed는 `grant` provider와 Grant 자체 action만 만든다. `expo
 
 초기 DDL에 남아 있는 `patch_data_authority_imports`와 `patch_data_authority_import_entities`는 폐기된 테이블이다. 후속 마이그레이션이 두 테이블을 삭제하므로 현재 스키마에는 포함되지 않는다.
 
-[마이그레이션 순서](../internal/grant/store_schema.go)에 따르면 V1의 32개 테이블 중 V8에서 2개, V13에서 4개를 제거한다. V3의 `grant_restore_activation`도 V13에서 제거한다. V9의 gRPC 카탈로그 2개, V10의 `delegation_clients`와 `task_delegations`, V11의 `provider_authz_projection`을 더하면 V15 기준 활성 테이블은 31개다.
+[마이그레이션 순서](../internal/grant/store_schema.go)에 따르면 V1의 32개 테이블 중 V8에서 2개, V13에서 4개를 제거한다. V3의 `grant_restore_activation`도 V13에서 제거한다. V9의 gRPC 카탈로그 2개, V10의 `delegation_clients`와 `task_delegations`, V11의 `provider_authz_projection`을 더하면 V16 기준 활성 테이블은 31개다.
 
 ### `users`
 
@@ -290,20 +290,40 @@ PocketBase service token은 자체 사용자 규칙을 우회할 수 있으므�
 
 ## Go/Rhiza storage port
 
-현재 스키마(Migration v15 기준)는 활성 Grant 테이블 31개(내부 staging `grant_import_payloads` 1개, 트랜잭션 검증용 `application_consent_assertions` 1개, CQRS 투영 `provider_authz_projection` 1개 포함)를 유지한다. 사용하지 않던 import/capability
+현재 스키마(Migration v16 기준)는 활성 Grant 테이블 31개(내부 staging `grant_import_payloads` 1개, 트랜잭션 검증용 `application_consent_assertions` 1개, CQRS 투영 `provider_authz_projection` 1개 포함)를 유지한다. 사용하지 않던 import/capability
 assertion 테이블 2개, 중복 capability projection, V2 authority snapshot 저장 기능, 그리고 Migration v13에서 폐기된 레거시 테이블 5개를 제거했다.
 실제 transaction 검증은 공통 `application_consent_assertions`를 계속 사용한다.
 membership, party 사업자번호, group membership, activation sequence/receipt의 중복 인덱스
 5개는 제거했지만 같은 키를 강제하는 PK/UNIQUE 제약은 유지한다. Migration v14에서는 `provider_pep_client_receipts` 조회용 `idx_provider_pep_client_receipts_lookup`과 `idx_applications_oauth_client_id_unique`를 유지한다.
 
-이번 정리는 호환성을 깨는 canonical schema 교체다. migration과 snapshot 버전 번호를
+### v0.29.0 V15 데이터베이스를 V16으로 올리기
+
+v0.29.0(`ec2f697`)과 같은 V1~V15 마이그레이션 이력과 호환되는 Rhiza 저장 형식을 쓰는 기존 Grant DB라면 **별도 SQL 실행이나 DB 재생성이 필요 없다.** V16은 인덱스만 추가한다. `v15`라는 표기만으로 다른 이력의 DB나 논리 백업의 호환성을 판단하지 않는다.
+
+1. 기존 DB를 보존하고 [배포 순서](partition-pagination.md#rollout-and-incident-checks)에 따라 인가 트래픽을 중지한다. V16이 포함된 Grant **voter**를 기존 설정과 데이터 경로로 시작한다. [직접 실행 경로](../internal/grant/runtime.go)는 준비 단계에서 `Store.Migrate`를 호출한다. [관리형 경로](../internal/grant/managed_runtime.go)는 `VerifySchema`가 V16 인덱스 누락을 감지하면 마이그레이션을 실행한다. learner만 재시작해서는 원본 DB가 바뀌지 않는다.
+2. 시작이 완료되면 아래 쿼리로 [세 인덱스](#provider-단위-cqrs-권한-투영-테이블-rhiza-pkgpartition)의 대상 테이블과 정의를 확인한다. 인덱스를 직접 만들거나 마이그레이션 원장을 수정하지 않는다.
+
+```sql
+SELECT tbl_name, name, sql FROM sqlite_schema
+WHERE type = 'index' AND name IN (
+  'idx_pap_kind_partition_role', 'idx_pap_agreement', 'idx_role_bindings_active_agreement'
+) ORDER BY name;
+```
+
+3. 인덱스 생성과 투영 갱신은 별개다. V15 fixture에 `provider_status.payload_json`의 `$.revision`이 없을 수 있다. 각 provider에 대해 voter에서 `POST /ops/partition/refresh?providerId=<id>`를 실행하고 같은 버전의 learner를 동기화한 다음 허용·거부 사례를 확인한다. 구버전 voter가 다시 투영을 쓰면 revision이 사라질 수 있다.
+
+[회귀 테스트](../internal/grant/store_agreement_projection_migration_test.go)는 V15 원장과 데이터가 있는 로컬 DB를 닫고 새 voter로 열어 인덱스 생성, 데이터 보존, 삭제된 원본의 잔여 권한 제거 및 재기동을 확인한다.
+
+### 과거 비호환 스키마와의 구분
+
+아래 호환성 제한은 V16 인덱스 추가가 아니라 과거의 canonical schema 교체에 관한 것이다. migration과 snapshot 버전 번호를
 올리거나 이전 DB/snapshot 변환기를 추가하지 않았다. 이전 Go DB는 migration checksum이
 달라 재사용할 수 없으며, 이전 logical snapshot은 schema digest/table inventory가 달라
 restore 검증에서 거부된다. 기존 데이터 경로에 덮어쓰거나 자동 삭제하지 않는다.
 새 스키마로 만든 별도 데이터 경로와 snapshot을 사용해야 한다.
 
 `grant`의 Go 런타임 정식 스키마는 [store_schema.sql](../internal/grant/store_schema.sql), 기본 인덱스는 [store_indexes.sql](../internal/grant/store_indexes.sql)(`role_bindings` 활성 역조회용 커버링 부분 인덱스 `idx_role_bindings_active_lookup` 포함), authz 조회 인덱스는 [store_schema.go](../internal/grant/store_schema.go)(`idx_role_bindings_resource_lookup` 및 migration 12에서 추가된 조직 단위 스코프 조회용 `idx_role_bindings_org_scope` 포함)에 정의되어 있다. Rhiza
-applies the 15 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist; migration 14 drops unused columns `organizations.business_no` and `actions.visibility_granting`, renames `applications.rauthy_client_id` to `applications.oauth_client_id` with `idx_applications_oauth_client_id_unique`, and adds `idx_provider_pep_client_receipts_lookup`; migration 15 drops legacy `application_id` columns from `provider_pep_clients` and `provider_pep_client_receipts` and adds `idx_task_delegations_user_org_expires`). Existing
+applies the 16 named migrations through its replicated migration ledger (migration 13 drops retired legacy tables `organization_hierarchy_edges`, `auth_identity_cache`, `grant_restore_activation`, `role_action_field_views`, and `field_view_policy_audit_outbox` after `coarsePreflight` verifies no active legacy field-view rows exist; migration 14 drops unused columns `organizations.business_no` and `actions.visibility_granting`, renames `applications.rauthy_client_id` to `applications.oauth_client_id` with `idx_applications_oauth_client_id_unique`, and adds `idx_provider_pep_client_receipts_lookup`; migration 15 drops legacy `application_id` columns from `provider_pep_clients` and `provider_pep_client_receipts` and adds `idx_task_delegations_user_org_expires`; migration 16 adds the three voter indexes described below). Existing
 Hiqlite directories are never opened as Rhiza stores; use the explicit, separate-path
 export/restore procedure in [backup-restore.md](backup-restore.md).
 
@@ -544,6 +564,10 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
 [추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.56.0`의 [페이지 전송](partition-pagination.md) 기반 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
 
 - **테이블**: `provider_authz_projection`
+- **V16 원본 인덱스**: [마이그레이션](../internal/grant/store_schema.go)은 v0.29.0의 V1~V15 원장과 테이블 구조를 그대로 두고 다음 세 인덱스를 추가한다. 최초 기동 시 기존 행을 읽고 인덱스를 구축할 시간과 디스크 여유가 필요하다. 이 작업은 구형 투영의 revision을 생성하지 않는다.
+  - `idx_pap_kind_partition_role (entry_kind, partition_id, application_id)`: 변경 감시기의 제공자 상태 조회와 계약 철회 시 같은 제공자·역할에 남은 바인딩 확인에 공용으로 사용한다.
+  - `idx_pap_agreement (json_extract(payload_json, '$.agreementId'), partition_id, entry_key) WHERE entry_kind='role_binding'`: 원본에서 삭제된 바인딩도 계약으로 직접 찾는다. 기존 바인딩의 JSON이 손상된 경우 인덱스 생성이 실패할 수 있다.
+  - `idx_role_bindings_active_agreement (agreement_id, provider_id, role_id, id) WHERE state='active'`: 원본 `role_bindings`의 활성 바인딩과 재활성화할 역할을 계약별로 찾는다.
 - **주요 컬럼**:
   - `partition_id` (`TEXT NOT NULL`): `provider_id` 값이며, `partition.ManagedSourceWithLimits`가 `WHERE partition_id COLLATE BINARY = ? ORDER BY rowid` 조건으로 파티션을 분리하는 기준 키다.
   - `entry_key` (`TEXT NOT NULL`): 파티션 내부의 결정론적 복합 키. `PRIMARY KEY (partition_id, entry_key)`로 중복을 방지한다.
@@ -551,13 +575,16 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
   - `organization_id`, `subject_type`, `subject_id`, `application_id`, `action_id`, `resource_type`, `resource_id`, `allow`, `valid_from`, `valid_until`, `payload_json`: 권한 평가에 필요한 정규화된 필드.
 - **릴레이션**:
   - 쓰기 원본(`service_providers`, `actions`, `user_identities`, `users`, `organizations`, `organization_memberships`, `groups`, `group_memberships`, `agreements`, `role_bindings`, `role_actions`, `provider_http_capability_active`, `provider_http_capability_sets`, `provider_grpc_capability_active`, `provider_grpc_capability_sets`, `provider_pep_clients`)에 대한 논리적 읽기 전용 투영이다.
-  - 외래 키 제약 대신 명시적 갱신 API(`POST /ops/partition/refresh`, `Store.RefreshProviderAuthzProjection`)와 주요 변경 커밋 후 자동 갱신 훅(`notifyPartitionRefresh`, `notifyAllPartitionsRefresh`)이 단일 SQL 트랜잭션 내부에서 `DELETE` + `INSERT INTO ... SELECT` 문으로 파티션을 원자적으로 재구축한다. 이 방식은 읽기-쓰기 경합(TOCTOU)을 제거하고 복제 명령 크기를 상수 크기로 유지한다.
+  - `provider_status` 행(`entry_key='provider:' || partition_id`)의 `payload_json`에 `$.revision` 문자열을 저장한다. 제공자별 투영 버전의 일치 여부만 비교한다. 증가 순번, `AppliedSlot`, PEP의 `policyRevision`이 아니다. `Store.RefreshProviderAuthzProjection`은 단일 트랜잭션에서 해당 파티션을 재구축할 때마다 새 값을 기록한다.
+  - [계약 변경](../internal/grant/partition_projection_agreement.go)은 계약 생성, 상태·시작·종료 값이 바뀐 PUT, 해당 필드를 지정한 PATCH에서 원본의 활성 바인딩 키와 투영에 남은 해당 계약의 바인딩 키를 합친다. 따라서 원본 삭제·비활성화 뒤 갱신에 실패한 행도 정리 대상이다. 부분 표현식 인덱스에서 `$.agreementId`를 추출해 비교하므로 JSON 이스케이프가 있는 값도 일치한다.
+  - 같은 트랜잭션에서 해당 제공자의 revision을 바꾸고, 삭제할 키 집합을 기준으로 남는 바인딩이 없는 역할의 동작만 제거한 뒤 대상 바인딩을 삭제한다. 임시 표시를 위해 각 행과 인덱스를 다시 쓰지 않는다. 활성 계약일 때만 유효한 바인딩과 동작을 다시 채운다. 빈 파티션을 초기화하거나 기존 투영 전체를 검증하는 절차는 아니므로 업그레이드 시 전체 재구축을 생략하면 안 된다.
   - `role_binding` 투영 행은 `role_bindings.state = 'active'`이며 조직이 활성(`organizations.inactivated_at IS NULL`)이고, `subject_type = 'user'`인 경우 사용자(`users.active = 1`)와 조직 소속(`organization_memberships.status = 'active'`)이 모두 활성인 행만 포함하며, `agreement_id`가 있는 경우 `agreements.status = 'active'`인 행만 포함하고 `starts_at`/`ends_at`을 `valid_from`/`valid_until`에 복사한다.
   - `role_binding`은 바인딩당 한 행, `role_action`은 투영된 역할과 해당 제공자의 동작 쌍당 한 행이다. 두 종류에서만 `application_id`를 역할 ID로 사용한다. 같은 `partition_id`와 역할 ID로 연결된 두 행 모두 `allow=1`이어야 하며 동작은 `role_action.action_id`로 확인한다.
-  - `provider_status.subject_type=normalized_v2`가 없는 비어 있지 않은 파티션이나 구형 `role_grant`가 섞인 파티션은 거부한다. 모든 쓰기 voter를 갱신한 뒤 관리용 `X-Grant-Master-Key`로 `POST /ops/partition/refresh?providerId=<id>`를 호출하고 learner 재동기화 성공을 확인한다. `providerId`를 생략하면 등록된 모든 제공자를 갱신한다. 원본 권한 데이터는 변경하지 않는다.
-  - Partition learner는 로컬 SQLite 뷰에 `idx_pap_lookup`, `idx_pap_kind`, `idx_pap_role_action`, 역방향 스코프 스캔용 `idx_pap_scope_scan (entry_kind, partition_id, organization_id, application_id, resource_type, subject_type, subject_id, resource_id)`, 응답 확장 배치 검증용 `idx_pap_resource_check (entry_kind, partition_id, organization_id, application_id, resource_type, resource_id)` 인덱스를 생성한다.
-  - Partition learner는 `user` 모드 전용 voter-free gRPC `PolicyDecisionPoint`(`GetHttpCatalog`, `GetGrpcCatalog`, `DecideHttp`—`RecordScope` 및 `ResponseAuthorization` 포함, `DecideGrpc`, `BatchCheckProviderUser`), 인프로세스 스코프/응답 검증 API(`ResolveRecordScope`, `VerifyResponseReferences`), 읽기 전용 HTTP 카탈로그(`GET /api/v2/http-capabilities/catalog/{providerId}`), coarse 투영 조회(`POST /partition/check`)를 로컬 스냅샷(`"local"`)과 `GRANT_PARTITION_MAX_STALENESS` fail-closed 가드로 제공한다. `application` 모드, 배치 mutation, 쓰기/관리 경로는 voter에서만 처리한다.
+  - 비어 있지 않은 파티션은 `provider_status.subject_type=normalized_v2`와 유효한 revision이 필요하며 구형 `role_grant`가 섞이면 거부한다. 기존 `normalized_v2` 표지만으로는 부족하다. [업그레이드 후 재구축 및 동기화](partition-pagination.md#rollout-and-incident-checks)가 필요하다.
+  - Partition learner는 로컬 SQLite 뷰에 `idx_pap_lookup`, `idx_pap_kind`, `idx_pap_role_action`, 역방향 스코프 스캔용 `idx_pap_scope_scan (entry_kind, partition_id, organization_id, application_id, resource_type, subject_type, subject_id, resource_id)`, 리소스 단건·배치 검증용 `idx_pap_resource_check (entry_kind, partition_id, organization_id, resource_type, resource_id, application_id)` 인덱스를 생성한다. 역할 키(`application_id`)를 모르는 조회에서도 리소스 유형과 ID까지 인덱스로 검색할 수 있다. 이 변경은 learner가 동기화로 새로 만드는 메모리·파일 기반 뷰에만 적용되며 원본 DB의 인덱스는 바뀌지 않는다.
+  - Partition learner의 `user` 모드 gRPC PDP, 인프로세스 스코프·응답 검증, HTTP 카탈로그와 `POST /partition/check`는 [설치된 로컬 뷰](partition-pagination.md#local-decisions-and-freshness)만 사용한다. 한 판정에서 출처·슬롯·revision이 바뀌면 부분 결과를 버린다. `application` 모드와 관리 쓰기는 voter에서 처리한다.
 - **구조의 이유**:
+  - 계약 변경과 원본 투영 갱신은 같은 트랜잭션이지만 learner 반영은 [비동기 알림](partition-pagination.md#targeted-voter-wakeups)과 동기화에 따른다. 쓰기 성공은 learner 적용을 뜻하지 않으며 그 뒤에도 이전 허용이 관측될 수 있다. revision은 로컬 뷰 구분과 변경 감지에 사용하며 철회 완료를 증명하는 워터마크가 아니다.
   - 기존 passive learner는 전체 DB 복제, 오브젝트 스토리지 자격 증명, voter `/read-fence` 호출 및 자체 `syncReplica` 루프가 필요했다.
   - `provider_authz_projection`과 Rhiza `pkg/partitionclient`을 사용하면 learner가 해당 provider 파티션만 인메모리 SQLite 투영으로 유지하므로, 무투표·무저장소·무WAL 구조로 읽기 경로를 단순화하고 provider 간 격리를 강화할 수 있다.
   - `provider_authz_projection`은 V8 논리 snapshot 대상(33개 테이블)의 digest 검증 범위에 포함되지 않는 별도 파생 투영 테이블이며, 복원 후 `POST /ops/partition/refresh`로 재구축한다.

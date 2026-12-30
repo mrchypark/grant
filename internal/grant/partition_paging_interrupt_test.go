@@ -18,7 +18,7 @@ func TestPartitionInterruptedPagedSync(t *testing.T) {
 	scope := partition.Scope{SourceID: "test-source", Partition: "docs", Table: AuthzProjectionTable}
 	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "valid_from", "valid_until", "payload_json"}
 	rows := [][]any{
-		{"docs", "a", "provider_status", "", "normalized_v2", "", nil, nil, nil, nil, int64(1), nil, nil, nil},
+		{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, nil, nil, nil, int64(1), nil, nil, `{"revision":"fixture"}`},
 		{"docs", "b", "org_status", "org", "", "", nil, nil, nil, nil, int64(1), nil, nil, nil},
 		{"docs", "c", "org_membership", "org", "user", "reader", nil, nil, nil, nil, int64(1), nil, nil, nil},
 		{"docs", "d", "role_action", "", "", "", "role", "docs.read", "", "", int64(1), nil, nil, nil},

@@ -68,13 +68,18 @@ func (s *Service) CreateServiceProviderAdmin(ctx context.Context, p ServiceProvi
 // patchColumns only writes supplied fields so independent metadata edits do not
 // overwrite one another through a read/merge/full-row write.
 func (s *Service) patchColumns(ctx context.Context, table, predicate string, keys []string, values, scope []any, guards ...Statement) error {
+	return s.patchColumnsWithProjection(ctx, table, predicate, keys, values, scope, guards, nil)
+}
+
+func (s *Service) patchColumnsWithProjection(ctx context.Context, table, predicate string, keys []string, values, scope []any, guards, projection []Statement) error {
 	if len(keys) == 0 {
 		return serviceError(400, "patch must contain at least one field")
 	}
 	keys = append(keys, "updated_at=?")
 	values = append(values, nowString())
 	values = append(values, scope...)
-	return lifecycleError(s.store.Transaction(ctx, append(guards, Statement{SQL: "UPDATE " + table + " SET " + strings.Join(keys, ",") + " WHERE " + predicate, Args: values, ExpectedRowsAffected: requireOne()})))
+	stmts := append(guards, Statement{SQL: "UPDATE " + table + " SET " + strings.Join(keys, ",") + " WHERE " + predicate, Args: values, ExpectedRowsAffected: requireOne()})
+	return lifecycleError(s.store.Transaction(ctx, append(stmts, projection...)))
 }
 func patchName(name *string, keys *[]string, values *[]any) error {
 	if name == nil {
@@ -246,7 +251,16 @@ func (s *Service) PatchAgreementAuthorized(ctx context.Context, user, org, id st
 		values = append(values, start, end)
 		guards = append(guards, agreementBoundsGuard(a))
 	}
-	if err = s.patchColumns(ctx, "agreements", "id=? AND (grantor_organization_id=? OR grantee_organization_id=?)", keys, values, []any{id, org, org}, guards...); err != nil {
+	var projection []Statement
+	if in.Status != nil || in.StartsAt.Present || in.EndsAt.Present {
+		// Bounds-only PATCH relies on the status checked by agreementBoundsGuard.
+		status := a.Status
+		if in.Status != nil {
+			status = *in.Status
+		}
+		projection = agreementProjectionStatements(id, status)
+	}
+	if err = s.patchColumnsWithProjection(ctx, "agreements", "id=? AND (grantor_organization_id=? OR grantee_organization_id=?)", keys, values, []any{id, org, org}, guards, projection); err != nil {
 		return Agreement{}, err
 	}
 	return serviceRow[Agreement](ctx, s, ReadStrong, "SELECT * FROM agreements WHERE id=?", id)

@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mrchypark/grant/internal/api"
 	"github.com/mrchypark/grant/internal/grant"
 	"github.com/mrchypark/grant/internal/pdpserver"
 	partition "github.com/mrchypark/rhiza/pkg/partitionclient"
@@ -44,7 +45,25 @@ func secureKeyEqual(got, want string) bool {
 }
 
 func validPartitionConsistency(c string) bool {
-	return c == "" || c == "local" || c == "linearizable"
+	return c == "" || c == "local"
+}
+
+func parseAutoRebaselineEnv(raw string, guarded bool) (disable bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false, nil
+	}
+	switch raw {
+	case "true":
+		if guarded {
+			return false, fmt.Errorf("GRANT_PARTITION_AUTO_REBASELINE=true is not supported when GRANT_PARTITION_GUARDED=true")
+		}
+		return false, nil
+	case "false":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid GRANT_PARTITION_AUTO_REBASELINE: must be true or false")
+	}
 }
 
 func parseDurationEnv(name string, fallback time.Duration, allowZero bool) (time.Duration, error) {
@@ -79,12 +98,22 @@ func newPartitionLearnerMux(providerID string, learner *grant.PartitionLearner, 
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		st := learner.Status()
-		if !st.Ready || st.AppliedSlot == 0 || !learner.IsFresh(maxStaleness) {
+		if !st.Ready || st.AppliedSlot == 0 || !learner.IsFreshContext(r.Context(), maxStaleness) {
 			http.Error(w, "partition projection not ready", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ready"}`))
+	})
+	mux.HandleFunc("GET /partition/metrics/batch-check-provider-user", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !requireAppAuth(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		metrics := api.BatchCheckProviderUserMetrics()
+		metrics["publication"] = learner.PublicationMetrics()
+		_ = json.NewEncoder(w).Encode(metrics)
 	})
 	mux.HandleFunc("GET /partition/status", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAppAuth(w, r) {
@@ -107,11 +136,42 @@ func newPartitionLearnerMux(providerID string, learner *grant.PartitionLearner, 
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{"providerId": providerID, "status": learner.Status()})
 	})
+	mux.HandleFunc("POST /partition/rebaseline", func(w http.ResponseWriter, r *http.Request) {
+		if !requireAppAuth(w, r) {
+			return
+		}
+		var probe [1]byte
+		if n, _ := io.ReadFull(io.LimitReader(r.Body, 1), probe[:]); n > 0 {
+			http.Error(w, "request body must be empty", http.StatusBadRequest)
+			return
+		}
+		if err := learner.Rebaseline(r.Context()); err != nil {
+			status := grant.ErrorStatus(err)
+			if status >= 400 && status < 500 {
+				http.Error(w, err.Error(), status)
+				return
+			}
+			slog.Warn("manual partition rebaseline failed", "provider", providerID, "error", err)
+			http.Error(w, "partition rebaseline unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"providerId":  providerID,
+			"status":      learner.Status(),
+			"rebaselines": learner.PublicationMetrics()["rebaselines"],
+		})
+	})
 	mux.HandleFunc("POST /partition/check", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAppAuth(w, r) {
 			return
 		}
-		if !learner.IsFresh(maxStaleness) {
+		if values := r.URL.Query()["consistency"]; len(values) > 1 || len(values) == 1 && !validPartitionConsistency(values[0]) {
+			http.Error(w, "invalid consistency", http.StatusBadRequest)
+			return
+		}
+		if !learner.IsFreshContext(r.Context(), maxStaleness) {
 			http.Error(w, "partition projection is stale", http.StatusServiceUnavailable)
 			return
 		}
@@ -155,8 +215,12 @@ func newPartitionLearnerMux(providerID string, learner *grant.PartitionLearner, 
 			http.Error(w, "forbidden: provider partition mismatch", http.StatusForbidden)
 			return
 		}
-		if !learner.IsFresh(maxStaleness) {
+		if !learner.IsFreshContext(r.Context(), maxStaleness) {
 			http.Error(w, "partition projection is stale", http.StatusServiceUnavailable)
+			return
+		}
+		if values := r.URL.Query()["consistency"]; len(values) > 1 || len(values) == 1 && !validPartitionConsistency(values[0]) {
+			http.Error(w, "invalid consistency", http.StatusBadRequest)
 			return
 		}
 		envelope, err := learner.BuildActiveHTTPCatalog(r.Context(), pepClientID)
@@ -304,6 +368,10 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("partition learner gRPC PDP: %w", err)
 		}
 	}
+	disableAutoRebaseline, err := parseAutoRebaselineEnv(os.Getenv("GRANT_PARTITION_AUTO_REBASELINE"), guarded)
+	if err != nil {
+		return err
+	}
 	// Pre-bind both HTTP and gRPC listeners before opening/syncing the learner
 	// so config or port failures never hammer the voter on CrashLoopBackOff.
 	httpListener, err := net.Listen("tcp", bindAddr)
@@ -326,17 +394,20 @@ func run(ctx context.Context) error {
 			Guard:             guardCfg,
 			DataDir:           dataDir,
 			RefreshInterval:   refresh,
+			MaxStaleness:      maxStaleness,
 			AllowInsecureHTTP: allowInsecureHTTP,
 		})
 	} else {
 		learner, err = grant.OpenPartitionLearner(grant.PartitionLearnerConfig{
-			Endpoint:          endpoint,
-			Token:             token,
-			ProviderID:        providerID,
-			RefreshInterval:   refresh,
-			LongPollWait:      longPollWait,
-			DataDir:           dataDir,
-			AllowInsecureHTTP: allowInsecureHTTP,
+			Endpoint:              endpoint,
+			Token:                 token,
+			ProviderID:            providerID,
+			RefreshInterval:       refresh,
+			MaxStaleness:          maxStaleness,
+			LongPollWait:          longPollWait,
+			DataDir:               dataDir,
+			AllowInsecureHTTP:     allowInsecureHTTP,
+			DisableAutoRebaseline: disableAutoRebaseline,
 		})
 	}
 	if err != nil {

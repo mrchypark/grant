@@ -28,7 +28,7 @@ func (s *Service) GetAgreementAuthorized(ctx context.Context, user, org, id stri
 	}
 	return a, nil
 }
-func (s *Service) agreement(ctx context.Context, user, org string, in UpsertAgreementInput, create bool, guards ...Statement) (Agreement, error) {
+func (s *Service) agreement(ctx context.Context, user, org string, in UpsertAgreementInput, previous *Agreement, guards ...Statement) (Agreement, error) {
 	if !enumValue(in.Status, "draft", "active", "expired", "terminated") {
 		return Agreement{}, serviceError(400, "invalid agreement status")
 	}
@@ -57,22 +57,27 @@ func (s *Service) agreement(ctx context.Context, user, org string, in UpsertAgre
 		return a, serviceError(403, "forbidden: agreement is outside organization scope")
 	}
 	query := "INSERT INTO agreements(id,agreement_type,grantor_organization_id,grantee_organization_id,status,title,reference_no,starts_at,ends_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-	if !create {
+	if previous != nil {
 		query += " ON CONFLICT(id) DO UPDATE SET agreement_type=excluded.agreement_type,status=excluded.status,title=excluded.title,reference_no=excluded.reference_no,starts_at=excluded.starts_at,ends_at=excluded.ends_at,updated_at=excluded.updated_at"
 	}
 	stmts := []Statement{assertion("SELECT 1 FROM organizations WHERE id=?", a.GrantorOrganizationID), assertion("SELECT 1 FROM organizations WHERE id=?", a.GranteeOrganizationID), {SQL: query, Args: []any{a.ID, a.AgreementType, a.GrantorOrganizationID, a.GranteeOrganizationID, a.Status, a.Title, a.ReferenceNo, a.StartsAt, a.EndsAt, nowString(), nowString()}}}
 	stmts = append([]Statement{lifecycleActorGuard(user, org, "organization.permission.manage")}, append(guards, stmts...)...)
+	// PUT guards the previous terms in this transaction, so metadata-only
+	// replacements need not invalidate any provider.
+	sameBound := func(x, y *string) bool { return x == y || (x != nil && y != nil && *x == *y) }
+	if previous == nil || previous.Status != a.Status || !sameBound(previous.StartsAt, a.StartsAt) || !sameBound(previous.EndsAt, a.EndsAt) {
+		stmts = append(stmts, agreementProjectionStatements(a.ID, a.Status)...)
+	}
 	if err = lifecycleError(s.store.Transaction(ctx, stmts)); err != nil {
 		return a, err
 	}
-	s.notifyAllPartitionsRefresh(ctx)
 	return a, nil
 }
 func (s *Service) CreateAgreementAuthorized(ctx context.Context, user, org string, in UpsertAgreementInput) (Agreement, error) {
 	if in.GrantorOrganizationID != org {
 		return Agreement{}, serviceError(403, fmt.Sprintf("forbidden: only grantor organization %s can create agreement %s", in.GrantorOrganizationID, in.ID))
 	}
-	return s.agreement(ctx, user, org, in, true)
+	return s.agreement(ctx, user, org, in, nil)
 }
 func (s *Service) UpdateAgreementAuthorized(ctx context.Context, user, org, id string, in UpsertAgreementInput) (Agreement, error) {
 	a, err := s.GetAgreementAuthorized(ctx, user, org, id, ReadStrong)
@@ -94,7 +99,7 @@ func (s *Service) UpdateAgreementAuthorized(ctx context.Context, user, org, id s
 			return a, serviceError(403, "forbidden: grantor must normalize legacy agreement bounds before full replacement; use PATCH for metadata")
 		}
 	}
-	return s.agreement(ctx, user, org, in, false, assertion("SELECT 1 FROM agreements WHERE id=? AND grantor_organization_id=? AND grantee_organization_id=? AND status=? AND starts_at IS ? AND ends_at IS ?", id, a.GrantorOrganizationID, a.GranteeOrganizationID, a.Status, a.StartsAt, a.EndsAt))
+	return s.agreement(ctx, user, org, in, &a, assertion("SELECT 1 FROM agreements WHERE id=? AND grantor_organization_id=? AND grantee_organization_id=? AND status=? AND starts_at IS ? AND ends_at IS ?", id, a.GrantorOrganizationID, a.GranteeOrganizationID, a.Status, a.StartsAt, a.EndsAt))
 }
 
 const agreementTimeLayout = "2006-01-02T15:04:05.000000000Z"
@@ -131,7 +136,7 @@ func normalizeAgreementInterval(start, end *string) (*string, *string, error) {
 }
 
 func agreementBoundsGuard(a Agreement) Statement {
-	return assertion("SELECT 1 FROM agreements WHERE id=? AND starts_at IS ? AND ends_at IS ? AND grantor_organization_id=? AND grantee_organization_id=?", a.ID, a.StartsAt, a.EndsAt, a.GrantorOrganizationID, a.GranteeOrganizationID)
+	return assertion("SELECT 1 FROM agreements WHERE id=? AND starts_at IS ? AND ends_at IS ? AND grantor_organization_id=? AND grantee_organization_id=? AND status=?", a.ID, a.StartsAt, a.EndsAt, a.GrantorOrganizationID, a.GranteeOrganizationID, a.Status)
 }
 
 // Agreement classification is display metadata; it never selects authorization rules.

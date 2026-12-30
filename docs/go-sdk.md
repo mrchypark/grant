@@ -9,11 +9,11 @@ Grant의 권한 엔진은 독립 서버나 사이드카 없이 Go 서비스에 �
 
 ## 1. `pkg/pdp`: 사이드카 없는 인프로세스 권한 판정
 
-서비스 프로세스 내부에 단일 프로바이더의 CQRS 프로젝션(`provider_authz_projection`)을 동기화해 두고, 요청 경로에서 voter 네트워크 호출 없이 로컬 SQLite(`:memory:` 또는 `DataDir` 파일 기반)로 권한을 판정합니다.
+일반·guarded learner 모두 단일 provider의 [로컬 투영](partition-pagination.md#local-decisions-and-freshness)에서 권한을 판정합니다. 판정 중 voter를 호출하거나 동기화를 기다리지 않습니다. `Sync`와 `RunRefresh`는 판정과 분리합니다. JWT 서명 키를 가져오는 JWKS 통신은 별개입니다.
 
 - 비루프백 `http://` 엔드포인트는 기본 차단되며, 클러스터 내부 평문 통신이 필요할 때만 `AllowInsecureHTTP: true`를 명시합니다.
 - `Token`은 최소 32바이트여야 하며, `ProviderID`로 `"grant-management"`는 허용되지 않습니다.
-- `PDP.CheckPermission`과 모든 capability/batch 판정은 `MaxStaleness`를 초과하거나 초기 동기화가 끝나지 않으면 fail-closed(`503`)로 거부합니다.
+- `Config.MaxStaleness`와 `GuardedConfig.MaxStaleness`의 기본값은 45초입니다. `PDPConfig.MaxStaleness`의 기본값은 30초이며 PDP에는 더 짧은 제한이 적용됩니다. 초기 동기화 전이나 유효 시간이 지나면 판정은 `503`으로 실패합니다. 이 시간은 마지막 동기화 이후의 경과 시간이지 철회 전파 기한이 아닙니다.
 - 종료 시 `learner.Close()` 전에 반드시 `RunRefresh` 컨텍스트를 취소하고 고루틴 종료를 대기합니다.
 
 ```go
@@ -38,6 +38,7 @@ func main() {
 		Token:             os.Getenv("GRANT_PARTITION_TOKEN"),
 		ProviderID:        "docs",
 		RefreshInterval:   2 * time.Second,
+		MaxStaleness:      45 * time.Second,
 		LongPollWait:      15 * time.Second,
 		DataDir:           "/var/cache/grant-pdp", // 비워두면 :memory: 사용
 		AllowInsecureHTTP: true,                   // 클러스터 내부 HTTP 허용 시 명시
@@ -107,9 +108,16 @@ func main() {
 }
 ```
 
-일반 `pdp.Open`의 페이지 한도와 증분 갱신 설정은 [파티션 동기화](partition-pagination.md)를 참고하세요. 별도 `OpenGuarded` 경로는 이 전송 설정을 사용하지 않습니다.
+### 직접 호출과 일관성
+
+- `learner.Query`, `CheckProjectionPermission`, `GetActiveHTTPCapabilityCatalog`, `GetActiveGRPCCapabilityCatalog` 및 `PDP.CheckPermission`은 일관성 값으로 빈 문자열 또는 `local`만 받습니다. `linearizable`은 `400` 오류이며 동기화를 유발하지 않습니다.
+- 직접 읽기도 learner의 최신성 제한을 받습니다. `Query`는 원시 SQL 조회이지 사용자 인가 API가 아닙니다. `IsFresh`는 특정 철회가 적용됐는지 알려주지 않습니다.
+- [배치 SQL](partition-pagination.md#user-batch-sql)을 포함한 한 판정은 같은 로컬 출처·슬롯·revision에 고정됩니다. 뷰가 교체되면 부분 결과를 버리고 설치된 뷰에서만 재시도합니다. 별도의 두 호출이 같은 스냅샷을 공유하지는 않습니다.
+
 
 ### Kubernetes Guarded Learner (`pdp.OpenGuarded`)
+
+guarded 전송은 백그라운드 동기화에 사용합니다. 판정마다 `Sync`를 호출하지 않습니다. 아래 코드는 생성 예시입니다. 실제 사용 시에는 일반 learner와 마찬가지로 초기 동기화와 `RunRefresh`가 필요합니다.
 
 Rhiza Operator가 주입하는 바인딩 환경 변수(`RHIZA_PARTITION_*`)를 사용해 Service/RhizaCluster 아이덴티티를 검증하려면 `pdp.OpenGuarded`를 사용합니다.
 
@@ -160,7 +168,7 @@ func main() {
 
 ## 2. `pkg/engine`: 전체 임베드 Grant 엔진
 
-RBAC 관리 쓰기, `LookupResources` 역방향 조회, 또는 하위 `pkg/pdp` 클라이언트들에 `/partition` 피드를 직접 제공해야 하는 경우 `pkg/engine`을 사용합니다. 모든 쓰기 메서드는 CQRS 프로젝션과 파티션 피드 무효화를 자동으로 유지합니다.
+RBAC 관리 쓰기, `LookupResources` 역방향 조회, 또는 하위 `pkg/pdp` 클라이언트들에 `/partition` 피드를 직접 제공해야 하는 경우 `pkg/engine`을 사용합니다. [계약 변경과 투영의 원자적 갱신](database-schema.md#provider-단위-cqrs-권한-투영-테이블-rhiza-pkgpartition)을 모든 쓰기에 일반화하지 마세요. 커밋 후 투영을 갱신하는 경로도 있습니다.
 
 ```go
 package main
@@ -224,7 +232,7 @@ func main() {
 
 ## 3. 고속 리스트 권한 스코프 & 응답 확장 검증 (`pkg/pdp`)
 
-Exposure처럼 외부 리스트 API를 프록시하면서 개별 레코드 권한을 고속 판정해야 하는 경우, `pkg/pdp`의 `PDP`는 `AppliedSlot`에 고정된 메모리 캐시(`ScopeSnapshot`)와 로컬 SQLite 커버링 인덱스(`idx_pap_scope_scan`, `idx_pap_resource_check`)를 사용해 네트워크 왕복 없이 스코프와 응답 확장을 판정합니다.
+`pkg/pdp`는 로컬 SQLite 인덱스와 출처·`AppliedSlot`·provider revision을 키에 포함한 스코프 캐시를 사용합니다. 반환받은 `ScopeSnapshot`은 해당 판정 시점의 결과입니다. 새 요청에서 이전 허용을 재사용하지 마세요.
 
 - `pdp.ResolveRecordScope(ctx, bearer, orgID, providerID, capabilityID, capabilityVersion)` → `*pdp.ScopeSnapshot` (불변 스냅샷: `Slot()`, `ContainerAllowed()`, `Len()`, `Contains(id)` O(1) 0-copy 조회, `SortedIDs()` 방어적 복사본)
 - `pdp.VerifyResponseReferences(ctx, bearer, orgID, input)` → `([]bool, bool, error)` (참조별 허용 마스크와 전체 허용 여부를 동일 `AppliedSlot`에서 반환)

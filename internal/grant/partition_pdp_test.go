@@ -6,8 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,7 +88,7 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 		return partition.Snapshot{
 			SourceID: "src-pdp-1", Partition: providerID, Table: AuthzProjectionTable, Slot: 42, Columns: cols,
 			Rows: [][]any{
-				{providerID, "provider:" + providerID, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Provider A"}`},
+				{providerID, "provider:" + providerID, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture","name":"Provider A"}`},
 				{providerID, "ident:" + extSub, "user_identity", "", "", extSub, nil, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
 				{providerID, "org:" + orgID, "org_status", orgID, "", "", nil, "", "", "", int64(1), nil, nil, nil},
 				{providerID, "member:" + orgID + ":" + userID, "org_membership", orgID, "", userID, nil, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
@@ -99,7 +102,12 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 			},
 		}, nil
 	}
-	partSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
+	var feeds atomic.Int32
+	feed := partition.SnapshotHandler(token, source)
+	partSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feeds.Add(1)
+		feed.ServeHTTP(w, r.WithContext(partitionContext(r.Context())))
+	}))
 	defer partSrv.Close()
 
 	learner, err := OpenPartitionLearner(PartitionLearnerConfig{Endpoint: partSrv.URL + "/partition", Token: token, ProviderID: providerID})
@@ -128,7 +136,7 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 		ProviderCredentialDigest: CredentialDigest(bearer), RequestBinding: "abcdefghijklmnopqrstuv",
 	})
 	if err != nil || !decision.Allowed || decision.ProviderCredential.Subject != extSub || decision.ProviderCredential.Audience != audience {
-		t.Fatalf("expected allowed group-based gRPC decision without voter call: %+v err=%v", decision, err)
+		t.Fatalf("expected allowed group-based gRPC decision: %+v err=%v", decision, err)
 	}
 
 	batch, err := pdp.UserBatchCheck(context.Background(), bearer, orgID, providerID, []ApplicationAuthorizationCheck{
@@ -163,6 +171,36 @@ func TestPartitionPDPUserModeEndToEnd(t *testing.T) {
 	if _, err := NewPartitionPDP(mgmtLearner, verifier, PartitionPDPConfig{PEPClientID: pepID}); err == nil {
 		t.Fatal("expected NewPartitionPDP to reject grant-management provider")
 	}
+	t.Run("15 parallel batches of 500 use zero voter calls", func(t *testing.T) {
+		checks := make([]ApplicationAuthorizationCheck, 500)
+		for i := range checks {
+			id := fmt.Sprintf("missing-%d", i)
+			if i == 0 {
+				id = resID
+			}
+			checks[i] = ApplicationAuthorizationCheck{Action: actionID, Resource: AuthorizationResource{ProviderID: providerID, ResourceType: resType, ID: id}}
+		}
+		var wg sync.WaitGroup
+		for range 15 {
+			wg.Go(func() {
+				got, err := pdp.UserBatchCheck(t.Context(), bearer, orgID, providerID, checks)
+				if err != nil || len(got.Results) != len(checks) {
+					t.Errorf("batch results=%d err=%v", len(got.Results), err)
+					return
+				}
+				for i, d := range got.Results {
+					if d.Allowed != (i == 0) {
+						t.Errorf("incorrect decision %d", i)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if feeds.Load() != 1 {
+			t.Fatalf("expected only the initial sync, got %d requests", feeds.Load())
+		}
+	})
 }
 
 // Match the voter HTTP limits so the fixture and learner negotiate the same paging format.

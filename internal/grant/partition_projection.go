@@ -11,142 +11,235 @@ import (
 	"github.com/mrchypark/rhiza"
 )
 
+// An empty provider denotes discovery (all active providers, or one org).
+// Discovery never supersedes explicit work, which may include deactivations.
+type projectionKey struct {
+	provider, org string
+}
+
+type projectionJob struct {
+	trace    *authTrace // Attribute coalesced work once; never retain the request context.
+	key      projectionKey
+	done     chan struct{}
+	children []*projectionJob // published by closing done
+	ready    time.Time
+	backoff  time.Duration
+}
+
 type partitionDirtyTracker struct {
-	mu          sync.Mutex
-	allDirty    bool
-	providers   map[string]bool
-	reconciling bool
-	closed      bool
-	stopCh      chan struct{}
-	stopOnce    sync.Once
-	wg          sync.WaitGroup
+	mu                  sync.Mutex
+	pending             map[projectionKey]*projectionJob
+	queue               []*projectionJob
+	reconciling, closed bool
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	wake                chan struct{}
+	wg                  sync.WaitGroup
+	run                 func(context.Context, projectionKey) ([]string, error)
+	// Manual refreshes must not overlap the worker for the same provider.
+	writers map[string]chan struct{}
+}
+
+func newPartitionTracker(run func(context.Context, projectionKey) ([]string, error)) *partitionDirtyTracker {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &partitionDirtyTracker{
+		ctx: ctx, cancel: cancel, run: run, wake: make(chan struct{}, 1),
+		pending: make(map[projectionKey]*projectionJob),
+		writers: make(map[string]chan struct{}),
+	}
 }
 
 func (s *Store) dirtyTrackerFor() *partitionDirtyTracker {
 	s.dirtyInitOnce.Do(func() {
-		s.dirtyTracker = &partitionDirtyTracker{
-			providers: make(map[string]bool),
-			stopCh:    make(chan struct{}),
-		}
+		s.dirtyTracker = newPartitionTracker(func(ctx context.Context, key projectionKey) ([]string, error) {
+			if key.provider == "" {
+				return s.projectionProviders(ctx, key.org)
+			}
+			_, err := s.RefreshProviderAuthzProjection(ctx, key.provider)
+			return nil, err
+		})
 	})
 	return s.dirtyTracker
 }
 
 func (s *Store) stopPartitionReconciler() {
-	if s == nil {
-		return
+	if s != nil {
+		s.dirtyTrackerFor().stop()
 	}
-	// Publish shutdown even when the first dirty notification arrives later.
-	t := s.dirtyTrackerFor()
+}
+
+func (t *partitionDirtyTracker) stop() {
 	t.mu.Lock()
 	t.closed = true
+	t.cancel()
 	t.mu.Unlock()
-	t.stopOnce.Do(func() { close(t.stopCh) })
 	t.wg.Wait()
 }
 
 func (s *Store) markPartitionDirty(providerID string, all bool) {
-	t := s.dirtyTrackerFor()
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
+	if all {
+		providerID = ""
+	} else if providerID == "" {
 		return
 	}
-	if all {
-		t.allDirty = true
-		clear(t.providers)
-	} else if !t.allDirty && providerID != "" {
-		t.providers[providerID] = true
+	s.dirtyTrackerFor().enqueue(projectionKey{provider: providerID}, nil)
+}
+
+func (t *partitionDirtyTracker) enqueue(key projectionKey, trace *authTrace) *projectionJob {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil
 	}
-	start := !t.reconciling
-	if start {
+	job := t.addLocked(key, trace)
+	// A new mutation need not wait for an old retry timer.
+	job.ready = time.Time{}
+	if !t.reconciling {
 		t.reconciling = true
 		t.wg.Add(1)
+		go t.reconcile()
+	} else {
+		select {
+		case t.wake <- struct{}{}:
+		default:
+		}
 	}
-	t.mu.Unlock()
-	if start {
-		go s.reconcileDirtyPartitions(t)
+	return job
+}
+
+func (t *partitionDirtyTracker) addLocked(key projectionKey, trace *authTrace) *projectionJob {
+	if j := t.pending[key]; j != nil {
+		if j.trace == nil {
+			j.trace = trace
+		}
+		return j
+	}
+	j := &projectionJob{key: key, trace: trace, done: make(chan struct{})}
+	t.pending[key] = j
+	t.queue = append(t.queue, j)
+	return j
+}
+
+// Remove before running: marks during a refresh share one follow-up at the
+// tail, never the in-flight attempt. Delayed failures don't block ready work.
+func (t *partitionDirtyTracker) nextLocked(now time.Time) (*projectionJob, time.Duration) {
+	var wait time.Duration
+	for i, j := range t.queue {
+		if d := j.ready.Sub(now); d > 0 {
+			if wait == 0 || d < wait {
+				wait = d
+			}
+			continue
+		}
+		delete(t.pending, j.key)
+		if i == 0 {
+			t.queue[0] = nil
+			t.queue = t.queue[1:]
+		} else {
+			copy(t.queue[i:], t.queue[i+1:])
+			t.queue[len(t.queue)-1] = nil
+			t.queue = t.queue[:len(t.queue)-1]
+		}
+		return j, 0
+	}
+	return nil, wait
+}
+
+func (t *partitionDirtyTracker) reconcile() {
+	defer t.wg.Done()
+	for {
+		t.mu.Lock()
+		if t.closed || len(t.queue) == 0 {
+			t.reconciling = false
+			t.mu.Unlock()
+			return
+		}
+		j, wait := t.nextLocked(time.Now())
+		t.mu.Unlock()
+		if j == nil {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-t.wake:
+			case <-t.ctx.Done():
+			}
+			timer.Stop()
+			continue
+		}
+		ctx, cancel := context.WithTimeout(t.ctx, 10*time.Second)
+		if j.trace != nil {
+			ctx = context.WithValue(ctx, authTraceKey{}, j.trace)
+		}
+		ids, err := t.run(ctx, j.key)
+		cancel()
+		t.mu.Lock()
+		if !t.closed {
+			if err != nil {
+				if t.pending[j.key] == nil {
+					retry := t.addLocked(j.key, nil)
+					retry.backoff = min(5*time.Second, max(200*time.Millisecond, 2*j.backoff))
+					retry.ready = time.Now().Add(retry.backoff)
+				}
+			} else {
+				for _, id := range ids {
+					child := t.addLocked(projectionKey{provider: id}, j.trace)
+					child.ready = time.Time{}
+					j.children = append(j.children, child)
+				}
+			}
+		}
+		close(j.done)
+		t.mu.Unlock()
+		if err != nil && t.ctx.Err() == nil {
+			slog.Warn("partition projection reconcile failed; retrying", "provider", j.key.provider, "org", j.key.org, "error", err)
+		}
 	}
 }
 
-func (s *Store) reconcileDirtyPartitions(t *partitionDirtyTracker) {
-	defer t.wg.Done()
-	backoff := 200 * time.Millisecond
+// Preserve synchronous first-attempt notification within the caller's wait
+// budget. Expiry does not cancel a committed mutation's queued work.
+func (t *partitionDirtyTracker) notify(caller context.Context, key projectionKey, budget time.Duration) {
+	trace, _ := caller.Value(authTraceKey{}).(*authTrace)
+	j := t.enqueue(key, trace)
+	if j == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, budget)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		return
+	case <-j.done:
+	}
+	for _, child := range j.children {
+		select {
+		case <-ctx.Done():
+			return
+		case <-child.done:
+		}
+	}
+}
+
+func (t *partitionDirtyTracker) lockWriter(ctx context.Context, id string) (func(), error) {
 	for {
 		t.mu.Lock()
-		if t.closed {
-			t.reconciling = false
+		active := t.writers[id]
+		if active == nil {
+			done := make(chan struct{})
+			t.writers[id] = done
 			t.mu.Unlock()
-			return
+			return func() {
+				t.mu.Lock()
+				delete(t.writers, id)
+				close(done)
+				t.mu.Unlock()
+			}, nil
 		}
-		all := t.allDirty
-		var pids []string
-		if !all {
-			for pid := range t.providers {
-				pids = append(pids, pid)
-			}
-		}
-		if !all && len(pids) == 0 {
-			t.reconciling = false
-			t.mu.Unlock()
-			return
-		}
-		t.allDirty = false
-		clear(t.providers)
 		t.mu.Unlock()
-
-		var failed bool
-		if all {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if _, err := s.RefreshAllActiveProviderAuthzProjections(ctx); err != nil {
-				slog.Warn("partition projection reconcile (all) failed; retrying", "error", err)
-				t.mu.Lock()
-				if !t.closed {
-					t.allDirty = true
-				}
-				t.mu.Unlock()
-				failed = true
-			}
-			cancel()
-		} else {
-			for _, pid := range pids {
-				select {
-				case <-t.stopCh:
-					t.mu.Lock()
-					t.reconciling = false
-					t.mu.Unlock()
-					return
-				default:
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				if _, err := s.RefreshProviderAuthzProjection(ctx, pid); err != nil {
-					slog.Warn("partition projection reconcile failed; retrying", "provider", pid, "error", err)
-					t.mu.Lock()
-					if !t.closed && !t.allDirty {
-						t.providers[pid] = true
-					}
-					t.mu.Unlock()
-					failed = true
-				}
-				cancel()
-			}
-		}
-		if failed {
-			timer := time.NewTimer(backoff)
-			select {
-			case <-t.stopCh:
-				timer.Stop()
-				t.mu.Lock()
-				t.reconciling = false
-				t.mu.Unlock()
-				return
-			case <-timer.C:
-			}
-			if backoff < 5*time.Second {
-				backoff *= 2
-			}
-		} else {
-			backoff = 200 * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-active:
 		}
 	}
 }
@@ -163,6 +256,11 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 	if providerID == "" {
 		return 0, fmt.Errorf("provider ID is required")
 	}
+	unlock, err := s.dirtyTrackerFor().lockWriter(ctx, providerID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	stmts := []Statement{
 		{
@@ -174,10 +272,10 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 				(partition_id, entry_key, entry_kind, subject_type, allow, payload_json)
 				SELECT id, 'provider:' || id, 'provider_status', 'normalized_v2',
 					CASE WHEN active != 0 THEN 1 ELSE 0 END,
-					json_object('name', name, 'refreshedAt', ?)
+					json_object('name', name, 'refreshedAt', ?, 'revision', ?)
 				FROM service_providers
 				WHERE id=?`,
-			Args: []any{now, providerID},
+			Args: []any{now, requestID(), providerID},
 		},
 		{
 			SQL: `INSERT INTO provider_authz_projection
@@ -374,61 +472,48 @@ func (s *Store) RefreshProviderAuthzProjection(ctx context.Context, providerID s
 	return int(count), nil
 }
 
-// RefreshAllActiveProviderAuthzProjections rebuilds provider_authz_projection
-// for every active service provider. Used after global mutations (users,
-// identities, organizations, memberships, agreements).
-func (s *Store) RefreshAllActiveProviderAuthzProjections(ctx context.Context) (int, error) {
+func (s *Store) projectionProviders(ctx context.Context, orgID string) ([]string, error) {
 	if s == nil || !s.hasLocalDB() {
-		return 0, fmt.Errorf("local Rhiza voter required to refresh partition projections")
+		return nil, fmt.Errorf("local Rhiza voter required to refresh partition projections")
 	}
-	rows, err := s.Query(ctx, ReadStrong, "SELECT id FROM service_providers WHERE active=1 ORDER BY id")
-	if err != nil {
-		return 0, fmt.Errorf("list active providers for projection refresh: %w", err)
-	}
-	total := 0
-	var errs []error
-	for _, r := range rows {
-		pid := rowString(r, "id")
-		if pid == "" {
-			continue
-		}
-		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		n, err := s.RefreshProviderAuthzProjection(pctx, pid)
-		cancel()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("refresh projection for provider %s: %w", pid, err))
-			continue
-		}
-		total += n
-	}
-	return total, errors.Join(errs...)
-}
-
-// RefreshProvidersForOrganization rebuilds provider_authz_projection only for
-// active providers that have at least one active role_binding for orgID.
-func (s *Store) RefreshProvidersForOrganization(ctx context.Context, orgID string) (int, error) {
-	if s == nil || !s.hasLocalDB() {
-		return 0, fmt.Errorf("local Rhiza voter required to refresh partition projections")
-	}
-	if orgID == "" {
-		return s.RefreshAllActiveProviderAuthzProjections(ctx)
-	}
-	rows, err := s.Query(ctx, ReadStrong, `
-		SELECT DISTINCT rb.provider_id AS id
+	query := "SELECT id FROM service_providers WHERE active=1 ORDER BY id"
+	var args []any
+	if orgID != "" {
+		query = `SELECT DISTINCT rb.provider_id AS id
 		FROM role_bindings rb
 		JOIN service_providers p ON p.id = rb.provider_id AND p.active = 1
 		WHERE rb.subject_organization_id = ? AND rb.state = 'active'
-		ORDER BY rb.provider_id`, orgID)
+		ORDER BY rb.provider_id`
+		args = []any{orgID}
+	}
+	rows, err := s.Query(ctx, ReadStrong, query, args...)
 	if err != nil {
-		return 0, fmt.Errorf("list providers for organization %s: %w", orgID, err)
+		return nil, fmt.Errorf("list active providers for projection refresh: %w", err)
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if id := rowString(row, "id"); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// RefreshAllActiveProviderAuthzProjections rebuilds every active provider.
+func (s *Store) RefreshAllActiveProviderAuthzProjections(ctx context.Context) (int, error) {
+	return s.RefreshProvidersForOrganization(ctx, "")
+}
+
+// RefreshProvidersForOrganization limits refresh to active role bindings
+// when orgID is set. Explicit administrative calls honor caller cancellation.
+func (s *Store) RefreshProvidersForOrganization(ctx context.Context, orgID string) (int, error) {
+	ids, err := s.projectionProviders(ctx, orgID)
+	if err != nil {
+		return 0, err
 	}
 	total := 0
 	var errs []error
-	for _, r := range rows {
-		pid := rowString(r, "id")
-		if pid == "" {
-			continue
-		}
+	for _, pid := range ids {
 		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		n, err := s.RefreshProviderAuthzProjection(pctx, pid)
 		cancel()
@@ -441,50 +526,18 @@ func (s *Store) RefreshProvidersForOrganization(ctx context.Context, orgID strin
 	return total, errors.Join(errs...)
 }
 
-// notifyOrgPartitionsRefresh refreshes only the active providers that have
-// active role bindings for orgID, falling back to dirty reconciliation on error.
 func (s *Service) notifyOrgPartitionsRefresh(ctx context.Context, orgID string) {
-	if s == nil || s.store == nil || !s.store.hasLocalDB() {
-		return
-	}
-	if orgID == "" {
-		s.notifyAllPartitionsRefresh(ctx)
-		return
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if _, err := s.store.RefreshProvidersForOrganization(rctx, orgID); err != nil {
-		slog.Warn("automatic org partition projection refresh failed; queued for retry", "org", orgID, "error", err)
-		s.store.markPartitionDirty("", true)
+	if s != nil && s.store != nil && s.store.hasLocalDB() {
+		s.store.dirtyTrackerFor().notify(ctx, projectionKey{org: orgID}, 10*time.Second)
 	}
 }
 
-// notifyPartitionRefresh refreshes one provider's projection using a detached
-// timeout context so caller cancellation cannot drop a committed change. Any
-// failure marks the provider dirty for automatic background reconciliation.
 func (s *Service) notifyPartitionRefresh(ctx context.Context, providerID string) {
-	if s == nil || s.store == nil || !s.store.hasLocalDB() || providerID == "" {
-		return
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if _, err := s.store.RefreshProviderAuthzProjection(rctx, providerID); err != nil {
-		slog.Warn("automatic partition projection refresh failed; queued for retry", "provider", providerID, "error", err)
-		s.store.markPartitionDirty(providerID, false)
+	if s != nil && s.store != nil && s.store.hasLocalDB() && providerID != "" {
+		s.store.dirtyTrackerFor().notify(ctx, projectionKey{provider: providerID}, 5*time.Second)
 	}
 }
 
-// notifyAllPartitionsRefresh refreshes all active provider projections using a
-// detached timeout context. Any failure marks all providers dirty for automatic
-// background reconciliation.
 func (s *Service) notifyAllPartitionsRefresh(ctx context.Context) {
-	if s == nil || s.store == nil || !s.store.hasLocalDB() {
-		return
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if _, err := s.store.RefreshAllActiveProviderAuthzProjections(rctx); err != nil {
-		slog.Warn("automatic global partition projection refresh failed; queued for retry", "error", err)
-		s.store.markPartitionDirty("", true)
-	}
+	s.notifyOrgPartitionsRefresh(ctx, "")
 }

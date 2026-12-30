@@ -70,7 +70,10 @@ func (s *pdpGRPC) DecideGrpc(ctx context.Context, r *pdppb.DecisionRequest) (*pd
 	return pdpDecision(ctx, s, r, true, s.service.DecideGRPCCapability)
 }
 
-func (s *pdpGRPC) BatchCheckProviderUser(ctx context.Context, r *pdppb.ProviderUserBatchRequest) (*pdppb.DecisionResponse, error) {
+func (s *pdpGRPC) BatchCheckProviderUser(ctx context.Context, r *pdppb.ProviderUserBatchRequest) (reply *pdppb.DecisionResponse, rpcErr error) {
+	batchMetrics.enter(ctx)
+	var serviceErr error
+	defer func() { batchMetrics.finish(reply != nil, rpcErr, serviceErr) }()
 	ctx, cancel := context.WithTimeout(ctx, pdpRPCTimeout)
 	defer cancel()
 	if err := s.authenticatePEP(ctx); err != nil {
@@ -94,8 +97,9 @@ func (s *pdpGRPC) BatchCheckProviderUser(ctx context.Context, r *pdppb.ProviderU
 	if err := ctx.Err(); err != nil {
 		return nil, pdpStatus(err)
 	}
-	out, err := providerUserChecks(ctx, s.service, bearer, org, provider, in.Checks)
-	raw, err := pdpEncode(ctx, out, err, pdpMaxDecisionJSON)
+	batchMetrics.evaluating.Add(1)
+	out, serviceErr := providerUserChecks(ctx, s.service, bearer, org, provider, in.Checks)
+	raw, err := pdpEncode(ctx, out, serviceErr, pdpMaxDecisionJSON)
 	if err != nil {
 		return nil, err
 	}

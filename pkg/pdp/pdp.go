@@ -4,7 +4,9 @@
 // Go services can embed this package directly without running a separate
 // grant-partition-learner sidecar, cluster consensus, WAL, or object storage.
 // Authorization decisions evaluate locally against the synced SQLite
-// projection with zero voter hops on the request path. Unused consensus and
+// projection without contacting the voter. Only local reads are supported.
+// Revocations take effect when installed; freshness limits bound how long
+// the PDP can use a disconnected view. Unused consensus and
 // object-store packages in the Grant module are dead-code-eliminated by the Go
 // linker when importing only pkg/pdp.
 package pdp
@@ -90,7 +92,7 @@ func OpenGuarded(cfg GuardedConfig) (*Learner, error) {
 	return internalgrant.OpenGuardedPartitionLearner(cfg)
 }
 
-// New constructs a voter-free in-process Policy Decision Point backed by
+// New constructs an in-process Policy Decision Point backed by
 // learner and verifier.
 func New(learner *Learner, verifier *JWKSVerifier, cfg PDPConfig) (*PDP, error) {
 	return internalgrant.NewPartitionPDP(learner, verifier, cfg)

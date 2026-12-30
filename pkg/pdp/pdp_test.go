@@ -61,7 +61,7 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		slot := uint64(42)
 		rows := [][]any{
-			{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Docs"}`},
+			{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture","name":"Docs"}`},
 			{"docs", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
 			{"docs", "user:u1", "user_status", "", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
 			{"docs", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
@@ -83,7 +83,17 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 			Rows:      rows,
 		}, nil
 	}
-	feedSrv := newPartitionTestServer(partition.SnapshotHandler(token, source))
+	var disconnected atomic.Bool
+	var voterCalls atomic.Int32
+	feed := partition.SnapshotHandler(token, source)
+	feedSrv := newPartitionTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if disconnected.Load() {
+			voterCalls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		feed.ServeHTTP(w, r)
+	}))
 	defer feedSrv.Close()
 
 	// Test both file-backed (DataDir) and :memory: modes.
@@ -130,6 +140,13 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 		t.Fatalf("learner.Sync: %v", err)
 	}
 
+	disconnected.Store(true)
+	if _, err := learner.Query(ctx, "linearizable", "SELECT 1"); err == nil || pdp.ErrorStatus(err) != 400 {
+		t.Fatalf("linearizable query: %v", err)
+	}
+	if _, _, err := learner.GetActiveHTTPCapabilityCatalog(ctx, "linearizable"); err == nil || pdp.ErrorStatus(err) != 400 {
+		t.Fatalf("linearizable catalog: %v", err)
+	}
 	// CheckPermission defaults empty SubjectType to "user".
 	allowed, slot, err := engine.CheckPermission(ctx, pdp.CheckRequest{
 		OrganizationID: "org-1",
@@ -146,12 +163,14 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 	if _, _, err := engine.CheckPermission(ctx, pdp.CheckRequest{OrganizationID: "org-1"}); pdp.ErrorStatus(err) != http.StatusBadRequest {
 		t.Fatalf("expected 400 for missing fields, got status=%d err=%v", pdp.ErrorStatus(err), err)
 	}
-	if _, _, err := engine.CheckPermission(ctx, pdp.CheckRequest{
-		OrganizationID: "org-1", SubjectID: "u1", ActionID: "docs.file.read", ResourceType: "file", ResourceID: "f1", Consistency: "bogus",
-	}); pdp.ErrorStatus(err) != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid consistency, got status=%d err=%v", pdp.ErrorStatus(err), err)
-	}
+	for _, consistency := range []string{"bogus", "linearizable"} {
+		if _, _, err := engine.CheckPermission(ctx, pdp.CheckRequest{
+			OrganizationID: "org-1", SubjectID: "u1", ActionID: "docs.file.read", ResourceType: "file", ResourceID: "f1", Consistency: consistency,
+		}); pdp.ErrorStatus(err) != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid consistency, got status=%d err=%v", pdp.ErrorStatus(err), err)
+		}
 
+	}
 	// Expired / malformed JWT returns 401.
 	if _, err := engine.UserBatchCheck(ctx, signJWT("ext-u1", time.Now().Add(-time.Minute)), "org-1", "docs", []pdp.ApplicationCheck{
 		{Action: "docs.file.read", Resource: pdp.AuthorizationResource{ProviderID: "docs", ResourceType: "file", ID: "f1"}},
@@ -171,8 +190,16 @@ func TestInProcessPDPEndToEndAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected batch result: %+v", res)
 	}
 
-	// Revocation propagation: flip source, sync, verify denied.
+	// A source mutation alone does not update a disconnected local view.
 	revoked.Store(true)
+	allowed, slot, err = engine.CheckPermission(ctx, pdp.CheckRequest{OrganizationID: "org-1", SubjectID: "u1", ActionID: "docs.file.read", ResourceType: "file", ResourceID: "f1", Consistency: "local"})
+	if err != nil || !allowed || slot != 42 {
+		t.Fatalf("fresh local view before installation: allowed=%v slot=%d err=%v", allowed, slot, err)
+	}
+	if n := voterCalls.Load(); n != 0 {
+		t.Fatalf("disconnected operations attempted %d voter calls", n)
+	}
+	disconnected.Store(false)
 	if err := learner.Sync(ctx); err != nil {
 		t.Fatalf("revocation Sync: %v", err)
 	}
@@ -215,7 +242,7 @@ func TestPDPInMemoryLongPollRefreshAndShutdown(t *testing.T) {
 		return partition.Snapshot{
 			SourceID: "src-lp", Partition: "docs", Table: "provider_authz_projection", Slot: 1, Columns: cols,
 			Rows: [][]any{
-				{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+				{"docs", "provider:docs", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture"}`},
 				{"docs", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
 				{"docs", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
 				{"docs", "grant:1", "role_binding", "org-1", "user", "u1", "r1", "", "file", "f1", int64(1), nil, nil, nil},
@@ -476,7 +503,7 @@ func TestPDPRecordScopeTiersAndResponseAuthorization(t *testing.T) {
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		m := mode.Load()
 		rows := [][]any{
-			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture"}`},
 			{"patch-data", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
 			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
 			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},
@@ -630,6 +657,10 @@ func TestPDPRecordScopeTiersAndResponseAuthorization(t *testing.T) {
 	if err != nil || !snap0.ContainerAllowed() || !snap0.Contains("any-plant") {
 		t.Fatalf("Tier 0 ResolveRecordScope: snap=%+v err=%v", snap0, err)
 	}
+	feedSrv.Close()
+	if cached, err := engine.ResolveRecordScope(ctx, bearer, "org-1", "patch-data", "plants.list", 1); err != nil || cached == nil || !cached.ContainerAllowed() || !cached.Contains("any-plant") {
+		t.Fatalf("fresh disconnected scope: %v", err)
+	}
 }
 
 func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
@@ -684,7 +715,7 @@ func TestPDPWindowBoundaryAndGroupEmptyOverflow(t *testing.T) {
 	source := func(ctx context.Context) (partition.Snapshot, error) {
 		sc := scenario.Load()
 		rows := [][]any{
-			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, nil},
+			{"patch-data", "provider:patch-data", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture"}`},
 			{"patch-data", "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
 			{"patch-data", "id:jwks:ext-u1", "user_identity", "", "jwks", "ext-u1", nil, "", "", "u1", int64(1), nil, nil, `{"userId":"u1","active":true}`},
 			{"patch-data", "mem:org-1:u1", "org_membership", "org-1", "user", "u1", nil, "", "", "", int64(1), nil, nil, nil},

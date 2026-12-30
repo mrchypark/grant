@@ -33,6 +33,8 @@ type PartitionLearnerConfig struct {
 	Token           string
 	ProviderID      string
 	RefreshInterval time.Duration
+	// MaxStaleness bounds local reads since the last successful Sync (default 45s).
+	MaxStaleness time.Duration
 	// LongPollWait enables Rhiza RemoteFeedSource (since=<slot>&wait=<ms>,
 	// ETag/304, singleflight, delta, and instant wakeup on voter mutations).
 	LongPollWait time.Duration
@@ -42,6 +44,10 @@ type PartitionLearnerConfig struct {
 	// AllowInsecureHTTP permits plain http:// endpoints on non-loopback hosts
 	// (e.g. inside an isolated Kubernetes cluster network). Defaults to false.
 	AllowInsecureHTTP bool
+	// DisableAutoRebaseline disables automatic cold-resync when the upstream
+	// voter switches Rhiza lineage (e.g. Blue-Green/DR generation cutover).
+	// Defaults to false (auto-rebaseline enabled for unguarded learners).
+	DisableAutoRebaseline bool
 }
 
 // GuardedPartitionLearnerConfig configures a Kubernetes-guarded single-provider
@@ -51,17 +57,26 @@ type GuardedPartitionLearnerConfig struct {
 	Guard             partitionclient.GuardConfig
 	DataDir           string
 	RefreshInterval   time.Duration
+	MaxStaleness      time.Duration // Defaults to 45s.
 	AllowInsecureHTTP bool
 }
 
 // PartitionLearner wraps Rhiza's partitionclient.Learner for one provider's CQRS
 // authorization projection.
 type PartitionLearner struct {
-	providerID      string
-	learner         *partitionclient.Learner
-	lastSync        atomic.Pointer[time.Time]
-	longPollWait    time.Duration
-	refreshInterval time.Duration
+	maxStaleness          time.Duration
+	providerID            string
+	learnerMu             sync.RWMutex
+	learner               *partitionclient.Learner
+	closed                bool
+	reopen                func() (*partitionclient.Learner, error)
+	disableAutoRebaseline bool
+	installed             atomic.Pointer[installedPartitionRevision]
+	publishing            atomic.Pointer[partitionPublication]
+	publicationStats      partitionPublicationStats
+	syncMu                sync.Mutex // serializes publishers only, never local decisions
+	longPollWait          time.Duration
+	refreshInterval       time.Duration
 }
 
 func validatePartitionEndpoint(raw string, allowInsecureHTTP bool) (string, error) {
@@ -127,6 +142,9 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 	if cfg.LongPollWait < 0 {
 		return nil, fmt.Errorf("longPollWait must not be negative")
 	}
+	if cfg.MaxStaleness < 0 {
+		return nil, fmt.Errorf("maxStaleness must not be negative")
+	}
 	if cfg.RefreshInterval < 0 {
 		return nil, fmt.Errorf("refreshInterval must not be negative")
 	}
@@ -134,27 +152,44 @@ func OpenPartitionLearner(cfg PartitionLearnerConfig) (*PartitionLearner, error)
 	if err := PreparePartitionDataDir(dataDir); err != nil {
 		return nil, err
 	}
-	var source partition.Source
-	if cfg.LongPollWait > 0 {
-		source, err = partition.RemoteFeedSource(endpoint, cfg.Token, cfg.LongPollWait)
-	} else {
-		source, err = partition.RemoteSource(endpoint, cfg.Token)
+	reopen := func() (*partitionclient.Learner, error) {
+		var (
+			source partition.Source
+			err    error
+		)
+		if cfg.LongPollWait > 0 {
+			source, err = partition.RemoteFeedSource(endpoint, cfg.Token, cfg.LongPollWait)
+		} else {
+			source, err = partition.RemoteSource(endpoint, cfg.Token)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("open remote partition source: %w", err)
+		}
+		learner, err := newRawPartitionLearner(providerID, source)
+		if err != nil {
+			return nil, err
+		}
+		if dataDir != "" {
+			if err := learner.SetDataDir(dataDir); err != nil {
+				_ = learner.Close()
+				return nil, fmt.Errorf("configure partition learner data dir: %w", err)
+			}
+		}
+		return learner, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("open remote partition source: %w", err)
-	}
-	p, err := newPartitionLearner(providerID, source)
+	learner, err := reopen()
 	if err != nil {
 		return nil, err
 	}
-	if dataDir != "" {
-		if err := p.learner.SetDataDir(dataDir); err != nil {
-			_ = p.Close()
-			return nil, fmt.Errorf("configure partition learner data dir: %w", err)
-		}
+	p := &PartitionLearner{
+		providerID:            providerID,
+		learner:               learner,
+		reopen:                reopen,
+		disableAutoRebaseline: cfg.DisableAutoRebaseline,
+		longPollWait:          cfg.LongPollWait,
+		maxStaleness:          cfg.MaxStaleness,
+		refreshInterval:       cfg.RefreshInterval,
 	}
-	p.longPollWait = cfg.LongPollWait
-	p.refreshInterval = cfg.RefreshInterval
 	return p, nil
 }
 
@@ -163,10 +198,10 @@ var partitionLearnerIndexes = []partitionclient.IndexSpec{
 	{Name: "idx_pap_lookup", Columns: []string{"organization_id", "subject_type", "subject_id", "application_id"}},
 	{Name: "idx_pap_kind", Columns: []string{"entry_kind"}},
 	{Name: "idx_pap_scope_scan", Columns: []string{"entry_kind", "partition_id", "organization_id", "application_id", "resource_type", "subject_type", "subject_id", "resource_id"}},
-	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "application_id", "resource_type", "resource_id"}},
+	{Name: "idx_pap_resource_check", Columns: []string{"entry_kind", "partition_id", "organization_id", "resource_type", "resource_id", "application_id"}},
 }
 
-func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
+func newRawPartitionLearner(providerID string, source partition.Source) (*partitionclient.Learner, error) {
 	learner, err := partitionclient.NewLearner(providerID, AuthzProjectionTable, func(ctx context.Context) (partitionclient.Snapshot, error) {
 		snap, err := source(partitionContext(ctx))
 		return partitionclient.Snapshot(snap), err
@@ -178,7 +213,32 @@ func newPartitionLearner(providerID string, source partition.Source) (*Partition
 		_ = learner.Close()
 		return nil, fmt.Errorf("configure partition learner indexes: %w", err)
 	}
-	return &PartitionLearner{providerID: providerID, learner: learner}, nil
+	return learner, nil
+}
+
+func newPartitionLearner(providerID string, source partition.Source) (*PartitionLearner, error) {
+	reopen := func() (*partitionclient.Learner, error) {
+		return newRawPartitionLearner(providerID, source)
+	}
+	learner, err := reopen()
+	if err != nil {
+		return nil, err
+	}
+	return &PartitionLearner{providerID: providerID, learner: learner, reopen: reopen}, nil
+}
+
+func (p *PartitionLearner) currentLearner() *partitionclient.Learner {
+	if p == nil {
+		return nil
+	}
+	p.learnerMu.RLock()
+	l := p.learner
+	p.learnerMu.RUnlock()
+	return l
+}
+
+func isPartitionLineageMismatch(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "partition lineage mismatch")
 }
 
 // ProviderID returns the single provider partition owned by this learner.
@@ -190,22 +250,129 @@ func (p *PartitionLearner) ProviderID() string {
 }
 
 // Sync fetches and atomically replaces this provider's in-memory projection.
+// When an unguarded learner encounters a partition lineage mismatch (e.g. after
+// a Rhiza Blue-Green/DR generation cutover on the voter) and auto-rebaseline is
+// enabled, Sync automatically clears the stale local view and cold-resyncs from
+// the new lineage.
 func (p *PartitionLearner) Sync(ctx context.Context) error {
-	if p == nil || p.learner == nil {
+	if p == nil || p.currentLearner() == nil {
 		return serviceError(503, "unavailable: partition learner is not initialized")
 	}
-	if err := p.learner.Sync(ctx); err != nil {
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+	cur := p.currentLearner()
+	if cur == nil {
+		return serviceError(503, "unavailable: partition learner is not initialized")
+	}
+	// Arm before Sync so the SDK swap cannot race notification registration.
+	// Readers may subscribe only once SDK status has actually moved.
+	pub := &partitionPublication{prior: p.currentView(0), done: make(chan struct{})}
+	p.publishing.Store(pub)
+	defer func() {
+		p.publishing.Store(nil)
+		close(pub.done)
+	}()
+	if err := cur.Sync(ctx); err != nil {
+		if isPartitionLineageMismatch(err) {
+			// Immediately fail closed on confirmed lineage mismatch even if
+			// auto-rebaseline is disabled or guarded.
+			p.installed.Store(nil)
+			if p.reopen != nil && !p.disableAutoRebaseline {
+				return p.rebaselineLocked(ctx, "lineage_mismatch")
+			}
+		}
 		return err
 	}
-	// An empty partition is valid before provisioning but cannot authorize.
-	res, err := p.Query(ctx, "local", `SELECT 1 FROM provider_authz_projection
-	 WHERE NOT EXISTS (SELECT 1 FROM provider_authz_projection ps WHERE `+partitionProviderSQL+` AND ps.partition_id=?) LIMIT 1`, p.providerID)
-	if err != nil || len(res.Rows) != 0 {
-		p.lastSync.Store(nil)
-		return serviceError(503, "unavailable: invalid partition projection; run POST /ops/partition/refresh on the upgraded voter and resync")
+	return p.publishPartitionView(ctx)
+}
+
+// Rebaseline discards the local partition view (and any cached feed cursor/ETag)
+// and performs a cold full-snapshot resync from slot 0 of the upstream voter.
+// Unsupported for Kubernetes-guarded learners whose lineage transitions are
+// governed by the Rhiza Service guard.
+func (p *PartitionLearner) Rebaseline(ctx context.Context) error {
+	if p == nil || p.currentLearner() == nil {
+		return serviceError(503, "unavailable: partition learner is not initialized")
 	}
-	now := time.Now()
-	p.lastSync.Store(&now)
+	if p.reopen == nil {
+		return serviceError(403, "forbidden: manual rebaseline is not supported for guarded partition learners")
+	}
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+	if p.currentLearner() == nil {
+		return serviceError(503, "unavailable: partition learner is not initialized")
+	}
+	pub := &partitionPublication{prior: p.currentView(0), done: make(chan struct{})}
+	p.publishing.Store(pub)
+	defer func() {
+		p.publishing.Store(nil)
+		close(pub.done)
+	}()
+	return p.rebaselineLocked(ctx, "manual")
+}
+
+func (p *PartitionLearner) rebaselineLocked(ctx context.Context, reason string) error {
+	prevStatus := p.Status()
+	// On a confirmed lineage mismatch, fail closed immediately before cold sync.
+	// On manual rebaseline, keep the current view intact until the cold snapshot
+	// succeeds so a canceled manual request cannot knock a healthy learner offline.
+	if reason == "lineage_mismatch" {
+		p.installed.Store(nil)
+	}
+	nextLearner, err := p.reopen()
+	if err != nil {
+		return fmt.Errorf("reopen partition learner for rebaseline: %w", err)
+	}
+	if err := nextLearner.Sync(ctx); err != nil {
+		_ = nextLearner.Close()
+		return fmt.Errorf("cold resync after %s: %w", reason, err)
+	}
+	p.learnerMu.Lock()
+	if p.closed {
+		p.learnerMu.Unlock()
+		_ = nextLearner.Close()
+		return network.ErrNotReady
+	}
+	oldLearner := p.learner
+	p.learner = nextLearner
+	p.learnerMu.Unlock()
+	if oldLearner != nil {
+		_ = oldLearner.Close()
+	}
+	if err := p.publishPartitionView(ctx); err != nil {
+		return err
+	}
+	p.publicationStats.rebaselines.Add(1)
+	nextStatus := p.Status()
+	slog.Warn("partition learner rebaselined",
+		"provider", p.providerID,
+		"reason", reason,
+		"previousSourceId", prevStatus.SourceID,
+		"previousSlot", prevStatus.AppliedSlot,
+		"newSourceId", nextStatus.SourceID,
+		"newSlot", nextStatus.AppliedSlot,
+	)
+	return nil
+}
+
+func (p *PartitionLearner) publishPartitionView(ctx context.Context) error {
+	view, err := p.validatePartitionView(ctx)
+	if err != nil {
+		p.publicationStats.validationFailed.Add(1)
+		p.installed.Store(nil)
+		return err
+	}
+	view.syncedAt = time.Now()
+	p.learnerMu.RLock()
+	closed := p.closed
+	if !closed {
+		p.installed.Store(view)
+	}
+	p.learnerMu.RUnlock()
+	if closed {
+		p.installed.Store(nil)
+		return network.ErrNotReady
+	}
 	return nil
 }
 
@@ -215,24 +382,25 @@ func (p *PartitionLearner) LastSyncAge() (time.Duration, bool) {
 	if p == nil {
 		return 0, false
 	}
-	t := p.lastSync.Load()
+	t := p.installed.Load()
 	if t == nil {
 		return 0, false
 	}
-	return time.Since(*t), true
+	return time.Since(t.syncedAt), true
 }
 
 // IsFresh reports whether the learner has synced within maxStaleness.
 // Fails closed when maxStaleness <= 0 or no sync has succeeded.
 func (p *PartitionLearner) IsFresh(maxStaleness time.Duration) bool {
-	if p == nil || p.learner == nil || maxStaleness <= 0 {
+	return p.IsFreshContext(context.Background(), maxStaleness)
+}
+
+// IsFreshContext also observes cancellation during local publication.
+func (p *PartitionLearner) IsFreshContext(ctx context.Context, maxStaleness time.Duration) bool {
+	if p == nil || p.currentLearner() == nil || maxStaleness <= 0 {
 		return false
 	}
-	age, ok := p.LastSyncAge()
-	if !ok {
-		return false
-	}
-	return age <= maxStaleness
+	return p.readView(ctx, maxStaleness, nil) != nil
 }
 
 func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
@@ -272,7 +440,7 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 // and wakes up immediately when the voter calls NotifyHint.
 // Failures use bounded exponential backoff with jitter to avoid thundering herds.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
-	if p == nil || p.learner == nil {
+	if p == nil || p.currentLearner() == nil {
 		return serviceError(503, "unavailable: partition learner is not initialized")
 	}
 	if interval <= 0 {
@@ -338,33 +506,70 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 
 // Status returns Rhiza's learner synchronization status.
 func (p *PartitionLearner) Status() partitionclient.LearnerStatus {
-	if p == nil || p.learner == nil {
+	if p == nil {
 		return partitionclient.LearnerStatus{}
 	}
-	return p.learner.Status()
+	p.learnerMu.RLock()
+	l := p.learner
+	if l == nil {
+		p.learnerMu.RUnlock()
+		return partitionclient.LearnerStatus{}
+	}
+	st := l.Status()
+	p.learnerMu.RUnlock()
+	return st
 }
 
-// Close releases the learner's in-memory SQLite projection.
+// Close releases the learner's local SQLite projection.
 func (p *PartitionLearner) Close() error {
-	if p == nil || p.learner == nil {
+	if p == nil {
 		return nil
 	}
-	return p.learner.Close()
+	p.learnerMu.Lock()
+	p.closed = true
+	p.installed.Store(nil)
+	l := p.learner
+	p.learner = nil
+	p.learnerMu.Unlock()
+	if l != nil {
+		return l.Close()
+	}
+	return nil
 }
 
-// Query executes a read-only SQL query against the local in-memory projection.
-// consistency must be "local" or "linearizable" (defaults to "local").
+// Query executes local SQL against the last successful Sync. It never
+// refreshes the projection. Only empty or "local" consistency is supported.
 func (p *PartitionLearner) Query(ctx context.Context, consistency, query string, args ...any) (network.QueryResponse, error) {
-	if p == nil || p.learner == nil {
+	if p == nil || p.currentLearner() == nil {
 		return network.QueryResponse{}, serviceError(503, "unavailable: partition learner is not initialized")
 	}
-	if consistency == "" {
-		consistency = "local"
+	if err := p.checkConsistency(consistency); err != nil {
+		return network.QueryResponse{}, err
+	}
+	view := p.currentView(0)
+	if view == nil {
+		return network.QueryResponse{}, serviceError(503, "unavailable: partition projection is stale")
+	}
+	res, err := p.queryLocal(ctx, query, args...)
+	if err != nil {
+		return network.QueryResponse{}, err
+	}
+	if res.AppliedSlot != view.slot || !view.matches(p.currentView(0)) {
+		return network.QueryResponse{}, serviceError(503, "unavailable: partition projection changed during evaluation")
+	}
+	return res, nil
+}
+
+func (p *PartitionLearner) queryLocal(ctx context.Context, query string, args ...any) (network.QueryResponse, error) {
+	p.learnerMu.RLock()
+	defer p.learnerMu.RUnlock()
+	if p.learner == nil {
+		return network.QueryResponse{}, serviceError(503, "unavailable: partition learner is not initialized")
 	}
 	return p.learner.Query(ctx, network.QueryRequest{
 		SQL:         query,
 		Args:        args,
-		Consistency: consistency,
+		Consistency: "local",
 	})
 }
 
@@ -385,22 +590,27 @@ type ProjectionCheckRequest struct {
 // enforcing provider_status, org_status, and (for user subjects) org_membership
 // and group_membership grants consistently with PartitionPDP.
 func (p *PartitionLearner) CheckProjectionPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
-	if p == nil || p.learner == nil {
+	return p.checkProjectionPermission(ctx, req, 0)
+}
+
+func (p *PartitionLearner) checkProjectionPermission(ctx context.Context, req ProjectionCheckRequest, maxAge time.Duration) (bool, uint64, error) {
+	if p == nil || p.currentLearner() == nil {
 		return false, 0, serviceError(503, "unavailable: partition learner is not initialized")
 	}
 	if req.OrganizationID == "" || req.SubjectID == "" || req.ActionID == "" || req.ResourceType == "" || req.ResourceID == "" {
 		return false, 0, serviceError(400, "missing required projection check fields")
 	}
-	consistency := req.Consistency
-	if consistency == "" {
-		consistency = "local"
-	} else if consistency != "local" && consistency != "linearizable" {
-		return false, 0, serviceError(400, "invalid consistency")
+	if err := p.checkConsistency(req.Consistency); err != nil {
+		return false, 0, err
 	}
 	if req.SubjectType == "" {
 		req.SubjectType = "user"
 	}
-	res, err := p.Query(ctx, consistency,
+	return pinnedLocalRead(ctx, p, maxAge, func() (bool, uint64, error) { return p.checkLocalPermission(ctx, req) })
+}
+
+func (p *PartitionLearner) checkLocalPermission(ctx context.Context, req ProjectionCheckRequest) (bool, uint64, error) {
+	res, err := p.Query(ctx, "local",
 		`SELECT rb.valid_from, rb.valid_until FROM provider_authz_projection rb
 		 WHERE rb.entry_kind='role_binding'
 		   AND rb.partition_id=?
@@ -477,7 +687,7 @@ type ProjectedHTTPCatalog struct {
 }
 
 func (p *PartitionLearner) getActiveCatalog(ctx context.Context, entryKind, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
-	if p == nil || p.learner == nil {
+	if p == nil || p.currentLearner() == nil {
 		return nil, 0, serviceError(503, "unavailable: partition learner is not initialized")
 	}
 	if consistency == "" {
@@ -511,12 +721,12 @@ func (p *PartitionLearner) getActiveCatalog(ctx context.Context, entryKind, cons
 
 // GetActiveHTTPCapabilityCatalog returns the active HTTP capability catalog.
 func (p *PartitionLearner) GetActiveHTTPCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
-	return p.getActiveCatalog(ctx, "http_capability_active", consistency)
+	return p.pinnedCatalog(ctx, "http_capability_active", consistency)
 }
 
 // GetActiveGRPCCapabilityCatalog returns the active gRPC capability catalog.
 func (p *PartitionLearner) GetActiveGRPCCapabilityCatalog(ctx context.Context, consistency string) (*ProjectedHTTPCatalog, uint64, error) {
-	return p.getActiveCatalog(ctx, "grpc_capability_active", consistency)
+	return p.pinnedCatalog(ctx, "grpc_capability_active", consistency)
 }
 
 // ProjectedPEPClient represents a provider PEP enforcer client row stored in
@@ -533,7 +743,11 @@ type ProjectedPEPClient struct {
 // GetPEPClient returns a PEP client's projected status for this provider,
 // marking expired valid_until entries inactive.
 func (p *PartitionLearner) GetPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
-	if p == nil || p.learner == nil {
+	return pinnedLocalRead(ctx, p, 0, func() (*ProjectedPEPClient, uint64, error) { return p.getPEPClient(ctx, pepClientID) })
+}
+
+func (p *PartitionLearner) getPEPClient(ctx context.Context, pepClientID string) (*ProjectedPEPClient, uint64, error) {
+	if p == nil || p.currentLearner() == nil {
 		return nil, 0, serviceError(503, "unavailable: partition learner is not initialized")
 	}
 	res, err := p.Query(ctx, "local",
@@ -593,7 +807,7 @@ func (s *Store) notifyFeedHint(providerID string, slot uint64) {
 
 // startPartitionFeedWatcherLocked subscribes to Rhiza WatchTables on
 // provider_authz_projection so follower voters and checkpoint restores wake up
-// attached partition-learner long-polls immediately with zero consensus cost.
+// attached partition-learner long-polls. Each event uses one strong status read.
 func (s *Store) startPartitionFeedWatcherLocked(fs *partition.FeedStore) {
 	if s.feedWatchDone != nil || fs == nil {
 		return
@@ -617,11 +831,17 @@ func (s *Store) startPartitionFeedWatcherLocked(fs *partition.FeedStore) {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	ctx, interrupt := context.WithCancel(context.Background())
 	s.feedWatchStop = stop
-	s.feedWatchCancel = cancel
+	s.feedWatchCancel = func() {
+		interrupt()
+		cancel()
+	}
 	s.feedWatchDone = done
 	go func() {
 		defer close(done)
+		defer interrupt()
+		var tracker feedRevisionTracker
 		for {
 			select {
 			case <-stop:
@@ -630,15 +850,7 @@ func (s *Store) startPartitionFeedWatcherLocked(fs *partition.FeedStore) {
 				if !ok {
 					return
 				}
-				s.feedMu.Lock()
-				scopes := make([]partition.Scope, 0, len(s.feedScopes))
-				for _, sc := range s.feedScopes {
-					scopes = append(scopes, sc)
-				}
-				s.feedMu.Unlock()
-				for _, sc := range scopes {
-					fs.NotifyHint(sc, slot)
-				}
+				tracker.wake(ctx, slot, s.readFeedRevisions, s.partitionWatchScopes, fs.NotifyHint)
 			}
 		}
 	}()
@@ -769,6 +981,9 @@ func OpenGuardedPartitionLearner(cfg GuardedPartitionLearnerConfig) (*PartitionL
 	if len(cfg.Guard.Token) < 32 {
 		return nil, fmt.Errorf("guarded partition token must be at least 32 bytes")
 	}
+	if cfg.MaxStaleness < 0 {
+		return nil, fmt.Errorf("maxStaleness must not be negative")
+	}
 	if cfg.RefreshInterval < 0 {
 		return nil, fmt.Errorf("refreshInterval must not be negative")
 	}
@@ -785,6 +1000,7 @@ func OpenGuardedPartitionLearner(cfg GuardedPartitionLearnerConfig) (*PartitionL
 		return nil, fmt.Errorf("configure guarded partition learner indexes: %w", err)
 	}
 	p := &PartitionLearner{
+		maxStaleness:    cfg.MaxStaleness,
 		providerID:      providerID,
 		learner:         learner,
 		refreshInterval: cfg.RefreshInterval,
@@ -1026,8 +1242,7 @@ const partitionRoleActionSQL = `EXISTS (
  AND ra.action_id=? AND ra.application_id=rb.application_id AND ra.allow=1
 )`
 
-// Check the format within each authorization statement too: a linearizable
-// read can replace the local view without going through Sync.
+// Check the normalized format within each authorization statement too.
 const partitionProviderSQL = `ps.entry_kind='provider_status' AND ps.subject_type='normalized_v2'
  AND NOT EXISTS (SELECT 1 FROM provider_authz_projection WHERE entry_kind='role_grant')`
 

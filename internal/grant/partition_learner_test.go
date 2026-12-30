@@ -20,13 +20,13 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 	var version atomic.Int64
 	version.Store(1)
 
-	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow"}
+	cols := []string{"partition_id", "entry_key", "entry_kind", "organization_id", "subject_type", "subject_id", "application_id", "action_id", "resource_type", "resource_id", "allow", "payload_json"}
 	providerASource := func(ctx context.Context) (partition.Snapshot, error) {
 		v := version.Load()
 		rows := [][]any{
-			{"provider-a", "k1", "role_binding", "org-1", "user", "user-1", "r1", "", "doc", "d1", int64(1)},
-			{"provider-a", "ra:1", "role_action", "", "", "", "r1", "doc.read", "", "", int64(1)},
-			{"provider-a", "provider:a", "provider_status", "", "normalized_v2", "", nil, nil, nil, nil, int64(1)},
+			{"provider-a", "k1", "role_binding", "org-1", "user", "user-1", "r1", "", "doc", "d1", int64(1), nil},
+			{"provider-a", "ra:1", "role_action", "", "", "", "r1", "doc.read", "", "", int64(1), nil},
+			{"provider-a", "provider:provider-a", "provider_status", "", "normalized_v2", "", nil, nil, nil, nil, int64(1), `{"revision":"fixture"}`},
 		}
 		if v == 3 {
 			rows[2][4] = ""
@@ -73,17 +73,18 @@ func TestPartitionLearnerIsolationAndRefresh(t *testing.T) {
 		t.Fatalf("unexpected initial rows: %#v", res.Rows)
 	}
 
-	// Mutate source and verify local stays stale until linearizable read refreshes it.
+	// Mutate source and verify local stays stale until the next explicit Sync.
 	version.Store(2)
 	localStale, err := learner.Query(context.Background(), "local", "SELECT allow FROM provider_authz_projection WHERE entry_key='k1'")
 	if err != nil || len(localStale.Rows) != 1 || localStale.Rows[0][0] != int64(1) {
 		t.Fatalf("expected stale local allow=1 before refresh, got %#v (err=%v)", localStale.Rows, err)
 	}
-	fresh, err := learner.Query(context.Background(), "linearizable", "SELECT allow FROM provider_authz_projection WHERE entry_key='k1'")
-	if err != nil || len(fresh.Rows) != 1 || fresh.Rows[0][0] != int64(0) {
-		t.Fatalf("expected linearizable allow=0 after update, got %#v (err=%v)", fresh.Rows, err)
+	if _, err := learner.Query(context.Background(), "linearizable", "SELECT 1"); err == nil || ErrorStatus(err) != 400 {
+		t.Fatalf("linearizable query not rejected: %v", err)
 	}
-	// After linearizable refresh, local read also sees the updated state.
+	if err := learner.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	localAfter, err := learner.Query(context.Background(), "local", "SELECT allow FROM provider_authz_projection WHERE entry_key='k1'")
 	if err != nil || len(localAfter.Rows) != 1 || localAfter.Rows[0][0] != int64(0) {
 		t.Fatalf("expected local allow=0 after refresh, got %#v (err=%v)", localAfter.Rows, err)
@@ -120,7 +121,7 @@ func TestPartitionLearnerCatalogAndPEPClient(t *testing.T) {
 			Slot:      10,
 			Columns:   cols,
 			Rows: [][]any{
-				{"provider-a", "provider:provider-a", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, `{"name":"Provider A"}`},
+				{"provider-a", "provider:provider-a", "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, `{"revision":"fixture","name":"Provider A"}`},
 				{"provider-a", "http_cap_active:provider-a", "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, `{"generation":3,"catalogDigest":"sha256:abc","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":"{\"capabilities\":[]}"}`},
 				{"provider-a", "pep:pep-1", "pep_client", "", "service", "pep-1", nil, "", "", "", int64(1), nil, `{"pepClientId":"pep-1","authorizationMode":"user","lifecycle":"active","policyRevision":2}`},
 			},

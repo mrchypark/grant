@@ -1,5 +1,12 @@
 # Design Specification: High-Speed Per-Record List Authorization (Exposure + Grant)
 
+> Historical design, not a latency guarantee. The current [local decision
+> contract](../partition-pagination.md#local-decisions-and-freshness) pins
+> one evaluation, not separate list and response calls. No voter read or
+> refresh is on the authorization path. Revocation propagates asynchronously;
+> use [observations](../partition-pagination.md#measuring-revocation), not
+> the timing estimates below, to assess a deployment.
+
 ## 1. Problem & Goal
 
 When `exposure` proxies list endpoints of untouched external or off-the-shelf backends (such as PocketBase `GET /api/collections/{col}/records`) with per-record authorization enforced by `grant`, the public list URL path must remain unchanged while returning only records authorized for the calling user.

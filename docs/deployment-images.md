@@ -113,7 +113,7 @@ GRANT_PDP_GRPC_TLS_KEY_FILE=/etc/grant/tls.key
 
 ## 4. Partition Learner (`grant-learner:<ver>-partition`)
 
-단일 provider의 권한 투영만 HTTP 롱폴링으로 동기화해 voter 호출 없이 로컬 판정합니다.
+일반·guarded 파티션 learner 모두 [동기화된 로컬 뷰](partition-pagination.md#local-decisions-and-freshness)에서 인가합니다. 판정 중 voter 조회나 피드 대기는 없습니다. 쓰기가 성공해도 learner가 새 뷰를 설치하기 전까지 이전 허용이 관측될 수 있습니다. 피드와 인증 키 갱신에 필요한 네트워크는 별도로 운영합니다.
 
 ```sh
 GRANT_BIND_ADDR=127.0.0.1:8080
@@ -130,6 +130,8 @@ GRANT_PARTITION_TOKEN=<32-byte-or-longer-partition-token>
 GRANT_PARTITION_REFRESH_INTERVAL=2s
 GRANT_PARTITION_LONG_POLL_WAIT=15s
 GRANT_PARTITION_MAX_STALENESS=45s
+# 선택: 상위 voter의 Rhiza 세대(lineage) 교체 시 자동 cold-resync 여부 (기본 true; guarded 모드에서는 true 지정 불가)
+# GRANT_PARTITION_AUTO_REBASELINE=true
 
 # 선택: 파일 기반 SQLite 뷰 DB 경로 (비우면 :memory:)
 GRANT_PARTITION_DATA_DIR=/var/lib/grant/partition-view
@@ -144,11 +146,25 @@ GRANT_JWT_AUDIENCE=grant
 
 ### 엔드포인트
 - `GET /healthz`: 프로세스 상태
-- `GET /readyz`: `AppliedSlot > 0`이고 `maxStaleness` 이내일 때 `200`
-- `GET /partition/status`, `POST /partition/sync`: `X-Grant-App-Auth-Key` 인증
+- `GET /readyz`: SDK가 준비 상태이고 `AppliedSlot > 0`이며 설치된 뷰가 최신성 조건을 충족하면 `200`입니다. 특정 철회가 반영됐다는 의미는 아닙니다. 기본 45초는 마지막 동기화 이후의 허용 시간입니다. 통신 실패로 이 시간이 갱신되지는 않습니다.
+- `GET /partition/status`, `POST /partition/sync`, `POST /partition/rebaseline`: `X-Grant-App-Auth-Key` 인증 (`POST /partition/rebaseline`은 빈 본문으로 로컬 뷰·피드 커서를 폐기하고 슬롯 0부터 cold-resync 수행; guarded 모드에서는 `403`)
+- `GET /partition/metrics/batch-check-provider-user`: 같은 앱 키로 인증하는 JSON 누적 카운터. 키가 없거나 틀리면 `401`, 서버에 키가 설정되지 않았으면 `503`입니다. 응답은 `Cache-Control: no-store`입니다.
 - `GET /api/v2/http-capabilities/catalog/{providerId}`: `X-Grant-App-Auth-Key` 인증, 담당 provider 불일치 시 `403`
-- `POST /partition/check`: `X-Grant-App-Auth-Key` 인증, coarse 투영 조회 (`local`/`linearizable`)
+- `POST /partition/check`: `X-Grant-App-Auth-Key` 인증. 본문의 `consistency`는 생략·빈 문자열·`local`만 허용합니다. 명시한 `linearizable`은 `400`이며 로컬로 낮춰 처리하지 않습니다. HTTP 카탈로그의 `consistency` 쿼리도 동일하며 중복 지정은 거부합니다.
 - gRPC `PolicyDecisionPoint` (`GRANT_PDP_GRPC_LISTEN_ADDR` 지정 시): `user` 모드 전용 (`application` 모드는 voter에서 처리)
+
+### 배치 판정 가용성 확인
+
+같은 learner 프로세스에서 부하 전후에 메트릭을 읽고 `epoch`가 같을 때만 차이를 계산하세요. 읽어도 초기화되지 않습니다. 동시 요청 중에는 항목별 집계 시점이 다르므로 정확한 비교는 진행 중인 요청이 끝난 뒤에 합니다.
+
+| 필드 | 해석 |
+|---|---|
+| `entered`, `evaluationStarted`, `completed` | gRPC `BatchCheckProviderUser` 핸들러 진입, 입력 검증 후 서비스 평가 시작, 정상 또는 오류 반환 횟수입니다. 개별 권한 항목 수가 아닙니다. |
+| `canceledAtEntry`, `deadlineAtEntry` | 진입 시 이미 취소됐거나 기한이 지난 호출입니다. 실행 중 취소까지 합친 수치가 아닙니다. |
+| `outcomes` | 핸들러가 반환한 gRPC 코드별 횟수입니다. `OK`에는 정책상 거부도 포함되며 클라이언트 수신을 증명하지 않습니다. |
+| `unavailableCauses` | `Unavailable`의 원인별 내역입니다. `projection_stale`은 마지막 동기화와 사용 가능한 뷰, `projection_changed`는 판정 중 뷰 교체, `batch_query`는 로컬 SQL을 확인하세요. 미분류 오류는 `other`입니다. |
+
+[철회 관측 A/B/C](partition-pagination.md#measuring-revocation): A는 클라이언트에서 받은 결과와 지연, B는 같은 시간대의 서버 RPC 카운터 차이입니다. 고빈도 C는 철회 대상과 대조군을 별도로 반복 조회합니다. HTTP `/partition/check`는 B에 집계되지 않습니다. gRPC로 C를 측정하면 그 호출도 B에 포함됩니다. 서버 카운터만으로 전파 지연이나 클라이언트에서 900ms 이내에 받은 응답 비율을 계산할 수 없습니다.
 
 ### `GRANT_PARTITION_DATA_DIR` 운영 전제
 - **러너당 단일 호스트(전용 디렉터리)**를 전제합니다. 기동 시 디렉터리 내 잔여 `partition-view-*.db*` 파일을 삭제하므로, 같은 디렉터리를 여러 learner가 공유하면 안 됩니다.
@@ -174,5 +190,5 @@ EXPOSURE_AUTHN_LIMITER_KEY=<limiter-key>
 ## 6. 검증 체크리스트
 
 1. `grant-learner` 패키지를 GHCR에 처음 발행하면 기본 공개 범위가 `private`이므로, 최초 1회 GitHub UI에서 `public`으로 전환합니다.
-2. voter 기동 후 `/ops/partition/refresh` 또는 초기 변경 커밋으로 `provider_authz_projection`을 채운 뒤 learner `/readyz`가 `200`인지 확인합니다.
-3. 바인딩 회수 시 `NotifyHint` 롱폴링으로 `GRANT_PARTITION_REFRESH_INTERVAL`보다 훨씬 짧은 수 ms~수십 ms 안에 Exposure가 `403`으로 전환되는지 확인합니다.
+2. 기존 판정 트래픽을 분리하고 모든 쓰기 voter를 먼저 교체합니다. `POST /ops/partition/refresh?providerId=<id>`로 투영을 재구축한 뒤 새 learner를 동기화합니다. `/readyz` 성공만으로는 부족합니다. 실제 허용·거부 요청을 모두 확인하세요.
+3. 격리된 시험에서 유일한 권한 근거인 계약을 종료하고 각 learner를 병렬 관측합니다. 쓰기 성공 후 마지막 허용과 최초 명시적 거부(`200`, `allowed:false`), 이후 재허용을 기록합니다. `503`·시간 초과는 거부가 아닙니다. 자동 전파 측정 중에는 수동 동기화나 투영 재구축을 하지 않습니다. 쓰기는 learner 적용 확인을 기다리지 않으며 전파 시간은 보장값이 아닙니다.

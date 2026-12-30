@@ -101,10 +101,7 @@ ALTER TABLE provider_pep_clients DROP COLUMN application_id;
 ALTER TABLE provider_pep_client_receipts DROP COLUMN application_id;
 CREATE INDEX IF NOT EXISTS idx_task_delegations_user_org_expires ON task_delegations (user_id, organization_id, expires_at DESC, id DESC);`
 
-func (s *Store) Migrate(ctx context.Context) error {
-	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
-		return e
-	}
+func grantSchemaMigrations() []rhiza.Migration {
 	var migrations []rhiza.Migration
 	for _, group := range []struct{ name, sql string }{{"grant canonical tables", schemaSQL}, {"grant canonical indexes", indexesSQL}, {"grant restore activation", "CREATE TABLE IF NOT EXISTS grant_restore_activation (id TEXT PRIMARY KEY, snapshot_digest TEXT NOT NULL, cluster_id TEXT NOT NULL, activated_at TEXT NOT NULL)"}, {"grant qualified Goauthy identities", goauthySchemaV4SQL}, {"grant independent PEP identities", pepIdentityMigrationSQL}, {"grant PEP authorization policy", pepPolicySchemaV6SQL}, {"grant authz lookup indexes", authzLookupIndexesSQL}, {"drop retired patch_data_authority tables", dropRetiredPatchDataTablesSQL}} {
 		var stmts []Statement
@@ -149,6 +146,19 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	migrations = append(migrations, rhiza.Migration{Version: int64(len(migrations) + 1), Name: "drop legacy PEP application_id columns", Statements: dropPEPAppIDV15})
+	// V1-V15 are immutable: deployed databases compare their ledger on open.
+	return append(migrations, rhiza.Migration{Version: 16, Name: "grant agreement projection lookup indexes", Statements: []Statement{
+		{SQL: `CREATE INDEX idx_pap_kind_partition_role ON provider_authz_projection(entry_kind, partition_id, application_id)`},
+		{SQL: `CREATE INDEX idx_pap_agreement ON provider_authz_projection(json_extract(payload_json,'$.agreementId'), partition_id, entry_key) WHERE entry_kind='role_binding'`},
+		{SQL: `CREATE INDEX idx_role_bindings_active_agreement ON role_bindings(agreement_id, provider_id, role_id, id) WHERE state='active'`},
+	}})
+}
+
+func (s *Store) Migrate(ctx context.Context) error {
+	if e := s.coarsePreflight(ctx, ReadStrong); e != nil {
+		return e
+	}
+	migrations := grantSchemaMigrations()
 	// Retry precommit transient failures only. An unknown outcome must not be
 	// resubmitted: a time budget does not guarantee retained request receipts.
 	if err := retryNativeOutcome(ctx, func(ctx context.Context) error { return s.dbMigrate(ctx, migrations) }); err != nil {
@@ -181,17 +191,19 @@ func (s *Store) VerifySchema(ctx context.Context) error {
 	return s.verifySchemaAt(ctx, ReadStrong)
 }
 
-var errSchemaIncomplete = errors.New("required schema objects (gRPC capability / provider_authz_projection) are incomplete")
+var errSchemaIncomplete = errors.New("required schema objects (gRPC capability / provider_authz_projection / V16 indexes) are incomplete")
 
 func (s *Store) verifySchemaAt(ctx context.Context, consistency string) error {
 	rows, err := s.Query(ctx, consistency, `SELECT
  (SELECT COUNT(*) FROM sqlite_schema WHERE
  (type='table' AND name IN ('provider_grpc_capability_sets','provider_grpc_capability_active','provider_authz_projection')) OR
- (type='trigger' AND tbl_name='actions' AND name IN ('provider_grpc_active_action_delete','provider_grpc_active_action_rekey'))) AS grpc_objects`)
+ (type='trigger' AND tbl_name='actions' AND name IN ('provider_grpc_active_action_delete','provider_grpc_active_action_rekey')) OR
+ (type='index' AND tbl_name='provider_authz_projection' AND name IN ('idx_pap_kind_partition_role','idx_pap_agreement')) OR
+ (type='index' AND tbl_name='role_bindings' AND name='idx_role_bindings_active_agreement')) AS required_objects`)
 	if err != nil {
 		return err
 	}
-	if rowInt(rows[0], "grpc_objects") != 5 {
+	if rowInt(rows[0], "required_objects") != 8 {
 		return errSchemaIncomplete
 	}
 	return s.coarsePreflight(ctx, consistency)

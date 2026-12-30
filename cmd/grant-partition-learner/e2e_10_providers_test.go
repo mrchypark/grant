@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,7 +239,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 		defer mu.Unlock()
 		st := states[p.id]
 		rows := [][]any{
-			{p.id, "provider:" + p.id, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"` + p.id + `"}`},
+			{p.id, "provider:" + p.id, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, fmt.Sprintf(`{"revision":"%d","name":%q}`, st.slot, p.id)},
 			{p.id, "ident:" + extSub, "user_identity", "", "", extSub, nil, "", "", "", int64(1), nil, nil, `{"userId":"` + userID + `","active":true}`},
 			{p.id, "member:" + p.orgID + ":" + userID, "org_membership", p.orgID, "", userID, nil, "", "", "", int64(1), nil, nil, `{"membershipRole":"member"}`},
 			{p.id, "http_cap_active:" + p.id, "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, st.httpPayload},
@@ -299,7 +300,18 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 			},
 		}, nil
 	}
-	voterFeedSrv := newPartitionTestServer(partition.FeedHandler(resolver, feedStore))
+	var disconnected atomic.Bool
+	var voterCalls atomic.Int32
+	feed := partition.FeedHandler(resolver, feedStore)
+	voterFeedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if disconnected.Load() {
+			voterCalls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		ctx := partition.WithLimits(r.Context(), partition.Limits{MaxRows: 70000, MaxBytes: 64 << 20, PageRows: 4096, PageBytes: 16 << 20})
+		feed.ServeHTTP(w, r.WithContext(ctx))
+	}))
 	defer voterFeedSrv.Close()
 
 	// Verify voter feed auth & cross-provider ?partition= isolation.
@@ -326,6 +338,8 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 	}
 
 	// 4. Start 10 real PartitionLearner + PartitionPDP + HTTP mux instances.
+	refreshCtx, stopRefresh := context.WithCancel(ctx)
+	defer stopRefresh()
 	// Register cancel+wg.Wait BEFORE defer l.Close() so goroutines always exit before close.
 	type learnerNode struct {
 		spec    fakeProviderSpec
@@ -345,6 +359,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 	)
 	defer func() {
 		cancel()
+		stopRefresh()
 		wg.Wait()
 		for _, l := range learners {
 			if err := l.Close(); err != nil {
@@ -377,7 +392,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 		wg.Add(1)
 		go func(ln *grant.PartitionLearner) {
 			defer wg.Done()
-			if err := ln.RunRefresh(ctx, 5*time.Second); err != nil && ctx.Err() == nil {
+			if err := ln.RunRefresh(refreshCtx, 5*time.Second); err != nil && refreshCtx.Err() == nil {
 				t.Errorf("%s unexpected RunRefresh exit: %v", ln.ProviderID(), err)
 			}
 		}(l)
@@ -649,8 +664,14 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 
 	deadline := time.Now().Add(1 * time.Second)
 	var ordersRevokedAt time.Duration
+	ordersAllows := 0
 	for {
+		installed := nodes["orders"].learner.Status().AppliedSlot >= ordersSlot
 		dec, err := decideHTTPWithToken(nodes["orders"], authHeader, credDigest, "GET", "/v1/orders/ord-42", "order", "ord-42", "bind-orders-revoked-0001")
+		if err != nil && grant.ErrorStatus(err) == 503 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
 		if err != nil {
 			t.Fatalf("orders revoke expected allowed=false (no_matching_binding), got err=%v", err)
 		}
@@ -661,9 +682,10 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 			ordersRevokedAt = time.Since(revokeStart)
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("orders revocation did not wake up via NotifyHint within 1s (RefreshInterval=5s)")
+		if installed || time.Now().After(deadline) {
+			t.Fatal("orders allowed after installation or convergence bound")
 		}
+		ordersAllows++
 		time.Sleep(5 * time.Millisecond)
 	}
 
@@ -679,8 +701,14 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 
 	deadline = time.Now().Add(1 * time.Second)
 	var billingDeactivatedAt time.Duration
+	billingAllows := 0
 	for {
+		installed := nodes["billing"].learner.Status().AppliedSlot >= billingSlot
 		_, err := decideHTTPWithToken(nodes["billing"], authHeader, credDigest, "POST", "/v1/invoices", "invoice", "inv-1", "bind-billing-deact-0001")
+		if err != nil && grant.ErrorStatus(err) == 503 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
 		if err != nil {
 			if grant.ErrorStatus(err) != http.StatusForbidden {
 				t.Fatalf("billing org deactivation expected 403, got err=%v (status=%d)", err, grant.ErrorStatus(err))
@@ -688,15 +716,40 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 			billingDeactivatedAt = time.Since(deactivateStart)
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("billing org deactivation did not wake up via NotifyHint within 1s (RefreshInterval=5s)")
+		if installed || time.Now().After(deadline) {
+			t.Fatal("billing allowed after installation or convergence bound")
 		}
+		billingAllows++
 		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := decideGRPC(nodes["billing"], "bind-billing-grpc-deny-1ab"); err == nil || grant.ErrorStatus(err) != http.StatusForbidden {
 		t.Fatalf("expected gRPC 403 after billing org deactivation, got err=%v (status=%d)", err, grant.ErrorStatus(err))
 	}
 
+	t.Logf("pre-install post-change allows: orders=%d billing=%d", ordersAllows, billingAllows)
+	// Drain all refresh loops before making the authority unreachable.
+	stopRefresh()
+	wg.Wait()
+	disconnected.Store(true)
+	for _, path := range []string{"/api/v2/http-capabilities/catalog/files", "/partition/check"} {
+		method := http.MethodGet
+		if path == "/partition/check" {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"organizationId":"org-1","subjectType":"user","subjectId":"user-alice","actionId":"files.object.write","resourceType":"object","resourceId":"obj-a","consistency":"local"}`))
+		req.Header.Set("X-Grant-App-Auth-Key", appKey)
+		rec := httptest.NewRecorder()
+		nodes["files"].mux.ServeHTTP(rec, req)
+		if rec.Code != 200 || method == http.MethodPost && !strings.Contains(rec.Body.String(), `"allowed":true`) {
+			t.Fatalf("disconnected %s: %d", path, rec.Code)
+		}
+	}
+	if dec, err := decideHTTPWithToken(nodes["orders"], authHeader, credDigest, "GET", "/v1/orders/ord-42", "order", "ord-42", "bind-orders-recheck-0001"); err != nil || dec.Allowed {
+		t.Fatal("orders denial regressed after disconnect")
+	}
+	if _, err := decideGRPC(nodes["billing"], "bind-billing-grpc-deny-2ab"); err == nil || grant.ErrorStatus(err) != http.StatusForbidden {
+		t.Fatal("billing denial regressed after disconnect")
+	}
 	// Verify all unaffected 8 providers remain allowed.
 	for i, p := range providers {
 		if p.id == "orders" || p.id == "billing" {
@@ -720,6 +773,7 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 		t.Fatalf("unexpected files batch results: %+v", batch.Results)
 	}
 
+	t.Run("BatchCheckProviderUser15x500", func(t *testing.T) { checkDisconnectedBatch(t, nodes["files"].pdp, appKey, authHeader) })
 	// UserBatchCheck negative checks: expired JWT (401) and cross-provider item rejected.
 	if _, err := nodes["files"].pdp.UserBatchCheck(ctx, expiredHdr, "org-1", "files", []grant.ApplicationAuthorizationCheck{
 		{Action: "files.object.write", Resource: grant.AuthorizationResource{ProviderID: "files", ResourceType: "object", ID: "obj-a"}},
@@ -738,5 +792,8 @@ func TestE2E10FakeProvidersPartitionLearner(t *testing.T) {
 		t.Fatalf("expected file-backed view DB for files provider, got %v (err=%v)", dbFiles, err)
 	}
 
+	if n := voterCalls.Load(); n != 0 {
+		t.Fatalf("disconnected decisions made %d voter calls", n)
+	}
 	t.Logf("10-provider E2E passed (RefreshInterval=5s): orders revoke wakeup=%v, billing org deactivate wakeup=%v", ordersRevokedAt, billingDeactivatedAt)
 }

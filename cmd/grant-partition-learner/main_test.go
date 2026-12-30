@@ -69,7 +69,7 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 			Slot:      curSlot,
 			Columns:   cols,
 			Rows: [][]any{
-				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Items"}`},
+				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture","name":"Items"}`},
 				{provider, "pep:" + pepID, "pep_client", "", "service", pepID, nil, "", "", "", int64(1), nil, nil, `{"pepClientId":"pep-items","authorizationMode":"user","lifecycle":"active","policyRevision":7}`},
 				{provider, "http_cap_active:" + provider, "http_capability_active", "", "", "", nil, "", "", "", int64(1), nil, nil, `{"generation":3,"catalogDigest":"sha256:deadbeef","activatedAt":"2026-12-21T00:00:00Z","canonicalJson":` + mustQuote(canon) + `}`},
 				{provider, "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
@@ -237,6 +237,7 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 		"unknown_field":       `{"unknown":true}`,
 		"trailing_data":       `{"organizationId":"org-1"}{}`,
 		"invalid_consistency": `{"organizationId":"org-1","subjectType":"user","subjectId":"u1","actionId":"items.read","resourceType":"item","resourceId":"doc-1","consistency":"invalid"}`,
+		"linearizable":        `{"organizationId":"org-1","subjectType":"user","subjectId":"u1","actionId":"items.read","resourceType":"item","resourceId":"doc-1","consistency":"linearizable"}`,
 	} {
 		rec = httptest.NewRecorder()
 		req = httptest.NewRequest(http.MethodPost, "/partition/check", strings.NewReader(body))
@@ -247,6 +248,15 @@ func TestPartitionLearnerFeedHandlerAndCatalogHelper(t *testing.T) {
 		}
 	}
 
+	for _, consistency := range []string{"linearizable", "local&consistency=linearizable"} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v2/http-capabilities/catalog/"+provider+"?consistency="+consistency, nil)
+		req.Header.Set("X-Grant-App-Auth-Key", appKey)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("catalog accepted %s: %d", consistency, rec.Code)
+		}
+	}
 	unconfigured := newPartitionLearnerMux(provider, learner, 30*time.Second, "", pepID)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/partition/check", strings.NewReader(`{}`))
@@ -292,7 +302,7 @@ func TestPartitionLearnerFileBackedDataDir(t *testing.T) {
 			Slot:      1,
 			Columns:   cols,
 			Rows: [][]any{
-				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"name":"Files"}`},
+				{provider, "provider:" + provider, "provider_status", "", "normalized_v2", "", nil, "", "", "", int64(1), nil, nil, `{"revision":"fixture","name":"Files"}`},
 				{provider, "org:org-1", "org_status", "org-1", "", "", nil, "", "", "", int64(1), nil, nil, nil},
 				{provider, "member:org-1:u1", "org_membership", "org-1", "", "u1", nil, "", "", "", int64(1), nil, nil, nil},
 				{provider, "grant:direct", "role_binding", "org-1", "user", "u1", "r2", "", "file", "f1", int64(1), nil, nil, nil},

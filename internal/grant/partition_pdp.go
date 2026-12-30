@@ -14,8 +14,10 @@ import (
 var errProjectionSlotChanged = errors.New("partition projection slot changed during evaluation")
 
 type slotPin struct {
-	set  bool
-	slot uint64
+	source   string
+	revision string
+	set      bool
+	slot     uint64
 }
 
 func (s *slotPin) check(got uint64) error {
@@ -33,20 +35,39 @@ func (s *slotPin) check(got uint64) error {
 	return nil
 }
 
-func runWithSlotPin[T any](fn func(*slotPin) (T, error)) (T, error) {
+// Never wait for the feed. If a background install races evaluation,
+// discard the whole result and retry only against an already local view.
+func runWithSlotPin[T any](ctx context.Context, learner *PartitionLearner, maxAge time.Duration, fn func(*slotPin) (T, error)) (T, error) {
 	var zero T
+	var waited bool
 	for range 3 {
-		var pin slotPin
-		v, err := fn(&pin)
-		if errors.Is(err, errProjectionSlotChanged) {
+		if ctx.Err() != nil {
+			return zero, serviceError(503, "unavailable: partition evaluation interrupted")
+		}
+		view := learner.readView(ctx, maxAge, &waited)
+		if view != nil && view.revision == "" {
+			learner.publicationStats.noRevision.Add(1)
+		}
+		if view == nil || view.revision == "" {
+			return zero, serviceError(503, "unavailable: partition projection is stale")
+		}
+		pin := slotPin{set: true, slot: view.slot, source: view.source, revision: view.revision}
+		value, err := fn(&pin)
+		if ctx.Err() != nil {
+			return zero, serviceError(503, "unavailable: partition evaluation interrupted")
+		}
+		if errors.Is(err, errProjectionSlotChanged) || !view.matches(learner.currentView(maxAge)) {
 			continue
 		}
-		return v, err
+		if err != nil {
+			return zero, err
+		}
+		return value, nil
 	}
 	return zero, serviceError(503, "unavailable: partition projection changed during evaluation")
 }
 
-// PartitionPDPConfig configures a voter-free, user-mode PolicyDecisionPoint
+// PartitionPDPConfig configures a user-mode PolicyDecisionPoint
 // backed by a PartitionLearner and a standalone JWKSVerifier.
 type PartitionPDPConfig struct {
 	PEPClientID  string
@@ -118,6 +139,8 @@ func (s *ScopeSnapshot) SortedIDs() []string {
 }
 
 type scopeCacheKey struct {
+	source       string
+	revision     string
 	slot         uint64
 	orgID        string
 	userID       string
@@ -129,20 +152,21 @@ type scopeCacheKey struct {
 const maxScopeCacheEntries = 1024
 
 // PartitionPDP evaluates HTTP/gRPC capability catalogs, decisions, and
-// user-mode batch checks purely against the PartitionLearner's in-memory SQLite
-// projection without calling a voter on the request path.
+// user-mode batch checks only against the last validated local SQLite view.
+// Changes become visible at Sync; expiration fails closed even on cache hits.
 type PartitionPDP struct {
-	learner    *PartitionLearner
-	verifier   *JWKSVerifier
-	cfg        PartitionPDPConfig
-	scopeMu    sync.RWMutex
-	scopeSlot  uint64
-	scopeCache map[scopeCacheKey]*ScopeSnapshot
+	learner     *PartitionLearner
+	verifier    *JWKSVerifier
+	cfg         PartitionPDPConfig
+	scopeMu     sync.RWMutex
+	scopeSource string
+	scopeSlot   uint64
+	scopeCache  map[scopeCacheKey]*ScopeSnapshot
 }
 
 // NewPartitionPDP constructs a PartitionPDP.
 func NewPartitionPDP(learner *PartitionLearner, verifier *JWKSVerifier, cfg PartitionPDPConfig) (*PartitionPDP, error) {
-	if learner == nil || learner.learner == nil {
+	if learner == nil || learner.currentLearner() == nil {
 		return nil, fmt.Errorf("partition learner is required")
 	}
 	if learner.ProviderID() == "grant-management" {
@@ -179,28 +203,26 @@ func (p *PartitionPDP) CheckPermission(ctx context.Context, req ProjectionCheckR
 	if p == nil || p.learner == nil {
 		return false, 0, serviceError(503, "unavailable: partition PDP is not initialized")
 	}
-	if !p.learner.IsFresh(p.cfg.MaxStaleness) {
-		return false, 0, serviceError(503, "unavailable: partition projection is stale")
-	}
-	return p.learner.CheckProjectionPermission(ctx, req)
+	return p.learner.checkProjectionPermission(ctx, req, p.cfg.MaxStaleness)
 }
 
-func (p *PartitionPDP) checkFreshAndProvider(provider string) error {
+func (p *PartitionPDP) checkFreshAndProvider(ctx context.Context, provider string) error {
 	if p == nil || p.learner == nil || p.verifier == nil {
 		return serviceError(503, "unavailable: partition PDP is not initialized")
 	}
 	if provider != p.learner.ProviderID() {
 		return serviceError(403, "forbidden: provider partition mismatch")
 	}
-	if !p.learner.IsFresh(p.cfg.MaxStaleness) {
+	if !p.learner.IsFreshContext(ctx, p.cfg.MaxStaleness) {
 		return serviceError(503, "unavailable: partition projection is stale")
 	}
 	return nil
 }
 
 func activeUserPEP(ctx context.Context, learner *PartitionLearner, pepClientID string) (ProjectedPEPClient, error) {
-	pep, err := activeUserPEPPinned(ctx, learner, pepClientID, nil)
-	return pep, err
+	return runWithSlotPin(ctx, learner, 0, func(pin *slotPin) (ProjectedPEPClient, error) {
+		return activeUserPEPPinned(ctx, learner, pepClientID, pin)
+	})
 }
 
 func activeUserPEPPinned(ctx context.Context, learner *PartitionLearner, pepClientID string, pin *slotPin) (ProjectedPEPClient, error) {
@@ -208,7 +230,7 @@ func activeUserPEPPinned(ctx context.Context, learner *PartitionLearner, pepClie
 	if pepID == "" {
 		return ProjectedPEPClient{}, serviceError(503, "unavailable: PEP client ID is not configured")
 	}
-	pep, slot, err := learner.GetPEPClient(ctx, pepID)
+	pep, slot, err := learner.getPEPClient(ctx, pepID)
 	if err != nil {
 		return ProjectedPEPClient{}, serviceError(503, "unavailable: PEP client lookup failed")
 	}
@@ -400,10 +422,10 @@ func buildActiveHTTPCatalogWithPEP(ctx context.Context, learner *PartitionLearne
 // BuildActiveHTTPCatalog returns the active user-mode HTTP capability catalog
 // envelope (with PEP metadata and lease bounds) for this learner's provider.
 func (p *PartitionLearner) BuildActiveHTTPCatalog(ctx context.Context, pepClientID string) (ActiveHttpCapabilityCatalog, error) {
-	if p == nil || p.learner == nil {
+	if p == nil || p.currentLearner() == nil {
 		return ActiveHttpCapabilityCatalog{}, serviceError(503, "unavailable: partition learner is not initialized")
 	}
-	return runWithSlotPin(func(pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
+	return runWithSlotPin(ctx, p, 0, func(pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
 		pep, err := activeUserPEPPinned(ctx, p, pepClientID, pin)
 		if err != nil {
 			return ActiveHttpCapabilityCatalog{}, err
@@ -413,10 +435,10 @@ func (p *PartitionLearner) BuildActiveHTTPCatalog(ctx context.Context, pepClient
 }
 
 func (p *PartitionPDP) ActiveHttpCapabilityCatalog(ctx context.Context, provider string) (ActiveHttpCapabilityCatalog, error) {
-	if err := p.checkFreshAndProvider(provider); err != nil {
+	if err := p.checkFreshAndProvider(ctx, provider); err != nil {
 		return ActiveHttpCapabilityCatalog{}, err
 	}
-	return runWithSlotPin(func(pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (ActiveHttpCapabilityCatalog, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return ActiveHttpCapabilityCatalog{}, err
@@ -469,10 +491,10 @@ func decisionReason(allowed bool) string {
 }
 
 func (p *PartitionPDP) ActiveGRPCCapabilityCatalog(ctx context.Context, provider string) (ActiveGRPCCatalog, error) {
-	if err := p.checkFreshAndProvider(provider); err != nil {
+	if err := p.checkFreshAndProvider(ctx, provider); err != nil {
 		return ActiveGRPCCatalog{}, err
 	}
-	return runWithSlotPin(func(pin *slotPin) (ActiveGRPCCatalog, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (ActiveGRPCCatalog, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return ActiveGRPCCatalog{}, err
@@ -583,6 +605,8 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 	now := time.Now().UTC()
 	if pin != nil && pin.set {
 		key := scopeCacheKey{
+			source:       pin.source,
+			revision:     pin.revision,
 			slot:         pin.slot,
 			orgID:        org,
 			userID:       userID,
@@ -591,7 +615,7 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 			containerKey: containerKey,
 		}
 		p.scopeMu.RLock()
-		if p.scopeSlot == pin.slot {
+		if p.scopeSource == pin.source && p.scopeSlot == pin.slot {
 			if cached, ok := p.scopeCache[key]; ok && (cached.nextWindowBoundary.IsZero() || now.Before(cached.nextWindowBoundary)) {
 				p.scopeMu.RUnlock()
 				return cached, nil
@@ -680,8 +704,10 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 		sortedIDs:          sortedIDs,
 		idSet:              idSet,
 	}
-	if slot > 0 {
+	if slot > 0 && pin != nil {
 		key := scopeCacheKey{
+			source:       pin.source,
+			revision:     pin.revision,
 			slot:         slot,
 			orgID:        org,
 			userID:       userID,
@@ -690,13 +716,13 @@ func (p *PartitionPDP) resolveRecordScopePinned(ctx context.Context, userID, org
 			containerKey: containerKey,
 		}
 		p.scopeMu.Lock()
-		if slot < p.scopeSlot {
-			p.scopeMu.Unlock()
-			return snap, nil
-		}
-		if slot > p.scopeSlot {
+		if pin.source != p.scopeSource || slot > p.scopeSlot {
+			p.scopeSource = pin.source
 			p.scopeSlot = slot
 			p.scopeCache = make(map[scopeCacheKey]*ScopeSnapshot)
+		} else if slot < p.scopeSlot {
+			p.scopeMu.Unlock()
+			return snap, nil
 		} else if p.scopeCache == nil {
 			p.scopeCache = make(map[scopeCacheKey]*ScopeSnapshot)
 		} else if len(p.scopeCache) >= maxScopeCacheEntries {
@@ -817,10 +843,10 @@ func (p *PartitionPDP) ResolveRecordScope(ctx context.Context, token, org, provi
 	if token == "" {
 		return nil, serviceError(401, "unauthorized: missing bearer token")
 	}
-	if err := p.checkFreshAndProvider(provider); err != nil {
+	if err := p.checkFreshAndProvider(ctx, provider); err != nil {
 		return nil, err
 	}
-	return runWithSlotPin(func(pin *slotPin) (*ScopeSnapshot, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (*ScopeSnapshot, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return nil, err
@@ -860,7 +886,7 @@ func (p *PartitionPDP) VerifyResponseReferences(ctx context.Context, token, org 
 	if in.WireVersion != 2 {
 		return nil, false, serviceError(400, "unsupported HTTP capability wire version")
 	}
-	if err := p.checkFreshAndProvider(in.ProviderID); err != nil {
+	if err := p.checkFreshAndProvider(ctx, in.ProviderID); err != nil {
 		return nil, false, err
 	}
 	if CredentialDigest(token) != in.ProviderCredentialDigest {
@@ -870,7 +896,7 @@ func (p *PartitionPDP) VerifyResponseReferences(ctx context.Context, token, org 
 		mask []bool
 		all  bool
 	}
-	res, err := runWithSlotPin(func(pin *slotPin) (result, error) {
+	res, err := runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (result, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return result{}, err
@@ -983,13 +1009,13 @@ func (p *PartitionPDP) DecideHttpCapability(ctx context.Context, token, org stri
 	if in.WireVersion != 2 {
 		return HttpCapabilityDecision{}, serviceError(400, "unsupported HTTP capability wire version")
 	}
-	if err := p.checkFreshAndProvider(in.ProviderID); err != nil {
+	if err := p.checkFreshAndProvider(ctx, in.ProviderID); err != nil {
 		return HttpCapabilityDecision{}, err
 	}
 	if CredentialDigest(token) != in.ProviderCredentialDigest {
 		return HttpCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
-	return runWithSlotPin(func(pin *slotPin) (HttpCapabilityDecision, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (HttpCapabilityDecision, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return HttpCapabilityDecision{}, err
@@ -1134,13 +1160,13 @@ func (p *PartitionPDP) DecideGRPCCapability(ctx context.Context, token, org stri
 	if err := validateGRPCRequestEvidence(in); err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
-	if err := p.checkFreshAndProvider(in.ProviderID); err != nil {
+	if err := p.checkFreshAndProvider(ctx, in.ProviderID); err != nil {
 		return GRPCCapabilityDecision{}, err
 	}
 	if CredentialDigest(token) != in.ProviderCredentialDigest {
 		return GRPCCapabilityDecision{}, serviceError(403, "forbidden: provider credential digest mismatch")
 	}
-	return runWithSlotPin(func(pin *slotPin) (GRPCCapabilityDecision, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (GRPCCapabilityDecision, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return GRPCCapabilityDecision{}, err
@@ -1204,7 +1230,7 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 	if provider == "" || org == "" {
 		return UserBatchCheckResult{}, serviceError(400, "provider and organization are required")
 	}
-	if err := p.checkFreshAndProvider(provider); err != nil {
+	if err := p.checkFreshAndProvider(ctx, provider); err != nil {
 		return UserBatchCheckResult{}, err
 	}
 	identity, err := p.verifier.Verify(ctx, bearer)
@@ -1219,7 +1245,7 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 			return UserBatchCheckResult{}, serviceError(400, "action and resource type and id are required")
 		}
 	}
-	return runWithSlotPin(func(pin *slotPin) (UserBatchCheckResult, error) {
+	return runWithSlotPin(ctx, p.learner, p.cfg.MaxStaleness, func(pin *slotPin) (UserBatchCheckResult, error) {
 		pep, err := activeUserPEPPinned(ctx, p.learner, p.cfg.PEPClientID, pin)
 		if err != nil {
 			return UserBatchCheckResult{}, err
@@ -1239,7 +1265,7 @@ func (p *PartitionPDP) UserBatchCheck(ctx context.Context, bearer, org, provider
 				},
 			}
 		}
-		allowedMask, err := p.checkResourcesBatchPinned(ctx, userID, org, authChecks, pin)
+		allowedMask, err := p.checkUserBatchPinned(ctx, userID, org, authChecks, pin)
 		if err != nil {
 			return UserBatchCheckResult{}, err
 		}
