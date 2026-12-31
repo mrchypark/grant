@@ -27,7 +27,7 @@ type JWTConfig struct {
 	JWKSURL             string
 	UserInfoURL         string
 	Issuer              string
-	Audience            string
+	Audience            string // Comma-separated exact audiences, in preference order.
 	ClientID            string
 	JWKSCacheTTLSeconds uint64
 }
@@ -500,8 +500,20 @@ func ValidateJWTConfig(cfg JWTConfig) error {
 	if cfg.Issuer == "" {
 		return fmt.Errorf("GRANT_JWT_ISSUER is required")
 	}
-	if cfg.Audience == "" {
-		return fmt.Errorf("GRANT_JWT_AUDIENCE is required")
+	_, err := configuredJWTAudiences(cfg.Audience)
+	return err
+}
+
+func configuredJWTAudiences(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, fmt.Errorf("GRANT_JWT_AUDIENCE is required")
 	}
-	return nil
+	values := strings.Split(raw, ",")
+	for i, value := range values {
+		values[i] = strings.TrimSpace(value)
+		if values[i] == "" {
+			return nil, fmt.Errorf("GRANT_JWT_AUDIENCE contains an empty entry")
+		}
+	}
+	return values, nil
 }

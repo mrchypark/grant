@@ -19,6 +19,10 @@ Grant는 `Rhiza v0.56.0`의 긍정형 빌드 태그(`s3`, `gcs`, `azure`), `Open
 - 기본 빌드(태그 없음)에는 클라우드 오브젝트 스토리지 SDK가 포함되지 않습니다.
 - `managedPartitionSource`(Rhiza Operator 관리 voter의 `/partition` 피드)는 클라우드 태그(`s3`, `gcs`, `azure`)가 포함된 `grant` 이미지에서만 활성화됩니다. `GRANT_PARTITION_PROVIDER`/`GRANT_PARTITION_TOKEN`이 설정된 상태에서 핸들러 생성이 실패하면 기동 시 즉시 오류로 종료합니다.
 
+**JWT 대상 설정:** `GRANT_JWT_AUDIENCE`에 허용할 값을 쉼표로 구분해 지정합니다(예: `grant,grant-api`). 각 설정값의 앞뒤 공백은 제거하며 빈 항목은 허용하지 않습니다. JWT의 `aud`와 정확히 일치하는 값이 없으면 거부하고, 여러 개면 설정 순서상 첫 일치값을 `TokenAudience`에 기록합니다. JWT 검증 캐시 키에는 목록 전체와 순서가 반영됩니다.
+
+관리 API에도 같은 목록이 적용되므로 하나의 신뢰 경계에 속한 대상만 등록하세요. MCP 토큰을 하위 서비스에 그대로 전달하지 마세요. 위임 토큰은 별도로 등록한 단일 대상과 일치해야 합니다.
+
 ## 2. Voter (`grant`) + `/partition` 피드 노출
 
 단일 provider의 `provider_authz_projection`을 파티션 learner에게 제공하려면 voter에 아래 환경 변수를 설정합니다.

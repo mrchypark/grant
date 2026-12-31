@@ -15,6 +15,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -246,6 +247,7 @@ func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client,
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(cfg.Issuer))
 	_, _ = h.Write([]byte{0})
+	// The entire ordered allowlist determines the matched TokenAudience.
 	_, _ = h.Write([]byte(cfg.Audience))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(cfg.ClientID))
@@ -339,7 +341,18 @@ func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client,
 	if err != nil {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: invalid jwt audience")
 	}
-	if cfg.Audience == "" || !containsString(audList, cfg.Audience) {
+	allowed, err := configuredJWTAudiences(cfg.Audience)
+	if err != nil {
+		return ExternalIdentity{}, serviceError(401, "unauthorized: invalid jwt audience configuration")
+	}
+	var matched string
+	for _, audience := range allowed {
+		if slices.Contains(audList, audience) {
+			matched = audience
+			break
+		}
+	}
+	if matched == "" {
 		return ExternalIdentity{}, serviceError(401, "unauthorized: jwt audience mismatch")
 	}
 	sub := strings.TrimSpace(claims.Sub)
@@ -371,7 +384,7 @@ func verifyJWTWithCache(ctx context.Context, cfg JWTConfig, client *http.Client,
 		HasProfileName: hasProfileName,
 		Active:         true,
 		TokenClientID:  clientID,
-		TokenAudience:  cfg.Audience,
+		TokenAudience:  matched,
 		ActorID:        actorID,
 	}
 	if cache != nil && !keysetExpiresAt.IsZero() {
@@ -702,25 +715,18 @@ func verifyJWSSignature(alg string, pub crypto.PublicKey, signingInput, sig []by
 }
 
 func parseJWTAudience(raw json.RawMessage) ([]string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
-	}
 	var single string
-	if err := json.Unmarshal(raw, &single); err == nil {
+	if err := json.Unmarshal(raw, &single); err == nil && strings.TrimSpace(single) != "" {
 		return []string{single}, nil
 	}
 	var many []string
-	if err := json.Unmarshal(raw, &many); err == nil {
-		return many, nil
+	if err := json.Unmarshal(raw, &many); err != nil || len(many) == 0 {
+		return nil, fmt.Errorf("invalid aud")
 	}
-	return nil, fmt.Errorf("invalid aud")
-}
-
-func containsString(list []string, target string) bool {
-	for _, item := range list {
-		if item == target {
-			return true
+	for _, audience := range many {
+		if strings.TrimSpace(audience) == "" {
+			return nil, fmt.Errorf("invalid aud")
 		}
 	}
-	return false
+	return many, nil
 }
