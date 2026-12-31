@@ -47,6 +47,8 @@
    - `GRANT_REMOTE_API_SECRET` / `GRANT_READ_FENCE_KEY`: ≥32 bytes, protecting voter runtime transport and learner read-fence checks.
 2. **JWT/JWKS Verification** ([internal/grant/config.go](../internal/grant/config.go), [internal/grant/auth_external.go](../internal/grant/auth_external.go), [internal/grant/auth_jwks.go](../internal/grant/auth_jwks.go)):
    - `grant` verifies `Authorization: Bearer <jwt>` tokens locally against `GRANT_JWT_JWKS_URL` (`RS256`, `ES256`, `EdDSA`), validating `exp`, `nbf`, `iss` (`GRANT_JWT_ISSUER`), `aud` (`GRANT_JWT_AUDIENCE`), `sub`, and `client_id`/`azp` (using `GRANT_JWT_CLIENT_ID` as an optional fallback when both `client_id` and `azp` are empty).
+   - `GRANT_JWT_AUDIENCE` is a comma-separated list of exact matches. Grant trims surrounding whitespace from each configured entry and rejects empty entries. If no JWT `aud` matches, verification fails. If several match, `TokenAudience` records the first match in configuration order. The JWT verification cache key includes the entire ordered list.
+   - Use one trust boundary only: the same list applies to management APIs. Do not pass MCP tokens through to downstream services. Delegation still requires a single audience matching its separate registration.
    - `GRANT_JWT_JWKS_URL` requires HTTPS for non-loopback hosts. `GRANT_JWT_JWKS_CACHE_TTL_SECONDS` controls the JWKS cache TTL (default `300`).
    - `GRANT_TRUSTED_GATEWAY_KEY` and `GRANT_AUTH_PROVIDER` modes (`goauthy`, `oidc`/`rauthy` introspection, `pocketbase`, `external-check`) are not supported.
 
