@@ -191,15 +191,19 @@ func (s *Store) reusablePartitionSource(sourceID, providerID string) partition.S
 		if pinnedReadScope(ctx) != nil {
 			return empty, errors.New("partition source requires independent strong read")
 		}
+		gateStart := time.Now()
 		select {
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
 		case <-ctx.Done():
+			snapshotTiming(ctx, "snapshot_gate_failed", providerID, 0, gateStart, time.Time{}, 0, snapshotFailureReason(ctx.Err(), "context_failed"))
 			return empty, ctx.Err()
 		}
 		if err := ctx.Err(); err != nil {
+			snapshotTiming(ctx, "snapshot_gate_failed", providerID, 0, gateStart, time.Time{}, 0, snapshotFailureReason(err, "context_failed"))
 			return empty, err
 		}
+		snapshotTiming(ctx, "snapshot_gate", providerID, 0, gateStart, time.Time{}, 0, "")
 		entry := cache.get(key)
 		if entry.snapshot.Slot > last.slot {
 			last = directSnapshotStamp{entry.snapshot.Slot, entry.revision}
@@ -208,8 +212,9 @@ func (s *Store) reusablePartitionSource(sourceID, providerID string) partition.S
 			start := time.Now()
 			probe, err := s.QueryRaw(ctx, ReadStrong, `SELECT payload_json FROM provider_authz_projection
  WHERE partition_id=? AND entry_key=? AND entry_kind='provider_status' AND subject_type='normalized_v2'`, providerID, "provider:"+providerID)
+			queryEnd := time.Now()
 			if err != nil {
-				partitionTiming("snapshot_probe_failed", providerID, probe.AppliedSlot, start, 0)
+				snapshotTiming(ctx, "snapshot_probe_failed", providerID, probe.AppliedSlot, start, queryEnd, 0, snapshotFailureReason(err, "query_failed"))
 				return empty, err
 			}
 			var rev string
@@ -228,10 +233,10 @@ func (s *Store) reusablePartitionSource(sourceID, providerID string) partition.S
 				if err := ctx.Err(); err != nil {
 					return empty, err
 				}
-				partitionTiming("snapshot_reuse", providerID, out.Slot, start, len(out.Rows))
+				snapshotTiming(ctx, "snapshot_reuse", providerID, out.Slot, start, queryEnd, len(out.Rows), "")
 				return out, nil
 			}
-			partitionTiming("snapshot_probe", providerID, probe.AppliedSlot, start, len(probe.Rows))
+			snapshotTiming(ctx, "snapshot_probe", providerID, probe.AppliedSlot, start, queryEnd, len(probe.Rows), "")
 		}
 		snap, err := s.directPartitionSnapshot(ctx, sourceID, providerID)
 		if err != nil {

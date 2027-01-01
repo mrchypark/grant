@@ -1,6 +1,6 @@
 # Embedded Rhiza Operator (historical reference only)
 
-The legacy `deploy/overlays/rhiza-operator` overlay (targeting Rhiza `v0.19.0`) has been removed because current Grant targets Rhiza `v0.49.2`. For new NoPVC Operator deployments with VersityGW S3 and scheduled logical backups, use [deploy/overlays/rhiza-operator-nopvc](../deploy/overlays/rhiza-operator-nopvc/README.md).
+The legacy `deploy/overlays/rhiza-operator` overlay (targeting Rhiza `v0.19.0`) has been removed and is not used by the current Grant build. For new NoPVC Operator deployments with VersityGW S3 and scheduled logical backups, use [deploy/overlays/rhiza-operator-nopvc](../deploy/overlays/rhiza-operator-nopvc/README.md).
 
 Default checks exclude this overlay. Keep existing installations pinned to their tested Grant and controller versions. Do not apply these CRDs or manifests to a current cluster. Preserve the old installation and use [logical backup and restore](backup-restore.md) into fresh storage, not a rolling upgrade. The instructions below describe the historical setup only.
 

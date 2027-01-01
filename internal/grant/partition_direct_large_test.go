@@ -33,6 +33,37 @@ func TestDirectPartitionSnapshotSparseRowIDs(t *testing.T) {
 	}
 }
 
+// Group limits are relative to the first matching row, not absolute rowid.
+// Removing a leading row shifts the boundary even though the span stays dense.
+func TestDirectPartitionSnapshotDenseGroupBoundary(t *testing.T) {
+	const n = 10019
+	st := directSnapshotFixture(t, n)
+	ctx := t.Context()
+	// Expand in SQLite to stay below the write request's argument limit.
+	pad := strings.Repeat("x", 1<<16)
+	payload := `{"pad":"` + strings.Repeat(pad, 8) + `"}`
+	if _, err := st.Exec(ctx, `UPDATE provider_authz_projection
+ SET payload_json=json_object('pad',replace('xxxxxxxx','x',?))
+ WHERE partition_id='sample' AND entry_key IN ('binding:15','binding:16')`, pad); err != nil {
+		t.Fatal(err)
+	}
+	tr := StartAuthTrace(ctx, "")
+	snap, err := st.directPartitionSnapshot(tr, "source", "sample")
+	if err != nil || len(snap.Rows) != n || AuthTraceStats(tr)["db_read"] != 1 {
+		t.Fatalf("dense: rows=%d reads=%v err=%v", len(snap.Rows), AuthTraceStats(tr)["db_read"], err)
+	}
+	if snap.Rows[15][13] != payload || snap.Rows[16][13] != payload || snap.Rows[n-1][1] != "binding:10018" {
+		t.Fatal("dense group boundary or partial final group changed")
+	}
+	if _, err := st.Exec(ctx, "DELETE FROM provider_authz_projection WHERE partition_id='sample' AND entry_key='binding:0'"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = st.directPartitionSnapshot(ctx, "source", "sample")
+	if err == nil || !strings.Contains(err.Error(), "result cell exceeds 1048576 bytes") || len(snap.Rows) != 0 {
+		t.Fatalf("shifted group: rows=%d err=%v", len(snap.Rows), err)
+	}
+}
+
 // Use GRANT_PARTITION_TIMING=1 to separate SQL from decode time. Each
 // iteration waits for every provider reading concurrently on the same Store.
 func BenchmarkDirectPartitionFanout(b *testing.B) {

@@ -3,6 +3,7 @@ package grant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -11,12 +12,16 @@ import (
 )
 
 type partitionTimingRecord struct {
-	Stage     string `json:"stage"`
-	Provider  string `json:"provider"`
-	Slot      uint64 `json:"slot"`
-	AtNS      int64  `json:"at_ns"`
-	ElapsedNS int64  `json:"elapsed_ns"`
-	Rows      int    `json:"rows"`
+	Stage         string `json:"stage"`
+	Provider      string `json:"provider"`
+	Slot          uint64 `json:"slot"`
+	AtNS          int64  `json:"at_ns"`
+	ElapsedNS     int64  `json:"elapsed_ns"`
+	Rows          int    `json:"rows"`
+	DeadlineNS    int64  `json:"deadline_ns,omitempty"`
+	RetryDelayNS  int64  `json:"retry_delay_ns,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	StrongQueryNS int64  `json:"strong_query_ns,omitempty"`
 }
 
 type timingItem struct {
@@ -49,7 +54,7 @@ func partitionTimingAt(stage, provider string, slot uint64, start, end time.Time
 	if end.IsZero() {
 		end = time.Now()
 	}
-	partitionTimings().offer(partitionTimingRecord{stage, provider, slot, end.UnixNano(), end.Sub(start).Nanoseconds(), rows})
+	partitionTimings().offer(partitionTimingRecord{Stage: stage, Provider: provider, Slot: slot, AtNS: end.UnixNano(), ElapsedNS: end.Sub(start).Nanoseconds(), Rows: rows})
 }
 
 func (s *partitionTimingSink) offer(record partitionTimingRecord) {
@@ -113,5 +118,35 @@ func (s *partitionTimingSink) flush(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// Rhiza exposes one linearizable Query call, not independent fence and SQL
+// timers. On reuse, elapsed also includes marker validation and copying.
+// DeadlineNS is the absolute request deadline, comparable to AtNS.
+func snapshotTiming(ctx context.Context, stage, provider string, slot uint64, start, queryEnd time.Time, rows int, reason string) {
+	if os.Getenv("GRANT_PARTITION_TIMING") != "1" {
+		return
+	}
+	end := time.Now()
+	r := partitionTimingRecord{Stage: stage, Provider: provider, Slot: slot, AtNS: end.UnixNano(), ElapsedNS: end.Sub(start).Nanoseconds(), Rows: rows, Reason: reason}
+	if deadline, ok := ctx.Deadline(); ok {
+		r.DeadlineNS = deadline.UnixNano()
+	}
+	if !queryEnd.IsZero() {
+		r.StrongQueryNS = queryEnd.Sub(start).Nanoseconds()
+	}
+	partitionTimings().offer(r)
+}
+
+// Never serialize errors or context causes: they can contain request data.
+func snapshotFailureReason(err error, fallback string) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return fallback
 	}
 }

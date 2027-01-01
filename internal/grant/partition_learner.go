@@ -504,7 +504,8 @@ func rowWindowValid(vfRaw, vuRaw any, now time.Time) bool {
 // RunRefresh periodically refreshes the projection until ctx is canceled.
 // When using RemoteFeedSource (long-poll), each Sync blocks up to LongPollWait
 // and wakes up immediately when the voter calls NotifyHint.
-// Failures use bounded exponential backoff with jitter to avoid thundering herds.
+// Each failure streak gets one fast jittered retry, then resumes the usual
+// exponential backoff as if the first delay had been a full interval.
 func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duration) error {
 	if p == nil || p.currentLearner() == nil {
 		return serviceError(503, "unavailable: partition learner is not initialized")
@@ -524,10 +525,25 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 		perSyncTimeout = p.longPollWait + 10*time.Second
 	}
 	consecutiveFailures := 0
+	var retryFrom time.Time
 	for {
 		start := time.Now()
 		sctx, cancel := context.WithTimeout(ctx, perSyncTimeout)
+		timed := os.Getenv("GRANT_PARTITION_TIMING") == "1"
+		if timed {
+			if !retryFrom.IsZero() {
+				partitionTimingAt("learner_retry", p.providerID, 0, retryFrom, start, 0)
+			}
+			recordLearnerSyncStart(sctx, p.providerID, start)
+		}
+		retryFrom = time.Time{}
 		err := p.Sync(sctx)
+		var failedAt time.Time
+		var reason string
+		if timed && err != nil {
+			failedAt = time.Now()
+			reason = learnerSyncFailureReason(sctx.Err(), err)
+		}
 		cancel()
 		delay := interval
 		if err != nil {
@@ -535,7 +551,12 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 				slog.Warn("partition learner refresh sync failed", "provider", p.providerID, "error", err)
 			}
 			consecutiveFailures++
-			backoff := interval
+			// Bound the first retry at 125ms including jitter. Keep a positive
+			// floor even for tiny polling intervals during sustained outages.
+			backoff := max(interval, 20*time.Millisecond)
+			if consecutiveFailures == 1 {
+				backoff = min(backoff, 100*time.Millisecond)
+			}
 			for i := 1; i < consecutiveFailures && backoff < maxBackoff; i++ {
 				backoff *= 2
 			}
@@ -545,6 +566,14 @@ func (p *PartitionLearner) RunRefresh(ctx context.Context, interval time.Duratio
 			// Apply ±25% jitter.
 			jitter := time.Duration(float64(backoff) * (0.75 + 0.5*rand.Float64()))
 			delay = jitter
+			if timed {
+				retryDelay := delay
+				if ctx.Err() != nil {
+					retryDelay = 0
+				}
+				recordLearnerSyncFailure(sctx, p.providerID, start, failedAt, retryDelay, reason)
+				retryFrom = failedAt
+			}
 		} else {
 			consecutiveFailures = 0
 			// When using RemoteFeedSource long-poll, avoid sleeping a full interval

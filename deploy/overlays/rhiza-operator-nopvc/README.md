@@ -1,5 +1,7 @@
 # Grant + Rhiza v0.49.2 Operator NoPVC (VersityGW + Automatic Recovery)
 
+Grant v0.31.0 embeds Rhiza Core v0.57.0. Operator and chart versions are independent: the upstream pairing is Operator v0.1.8 and chart 0.1.8. The v0.49.2 example below is historical; this overlay has not been validated with the new pair. Do not reuse its image pins for the new versions.
+
 This directory documents the NoPVC deployment shape for Grant running in Rhiza
 `v0.49.2` managed runtime mode (`RHIZA_APP_MODE=managed`, `automaticRecovery: "A"`).
 

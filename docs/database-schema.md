@@ -561,7 +561,7 @@ V8에서 추가한 두 위임 테이블은 V7 백업 복원 직후 비어 있어
 
 ## Provider 단위 CQRS 권한 투영 테이블 (Rhiza `pkg/partition`)
 
-[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.56.0`의 [페이지 전송](partition-pagination.md) 기반 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
+[추가 DDL](../internal/grant/store_schema_projection.sql)은 Rhiza `v0.57.0`의 [페이지 전송](partition-pagination.md) 기반 파셜 러너가 provider 단위로 권한 읽기 모델만 복제할 수 있도록 추가한다.
 
 - **테이블**: `provider_authz_projection`
 - **V16 원본 인덱스**: [마이그레이션](../internal/grant/store_schema.go)은 v0.29.0의 V1~V15 원장과 테이블 구조를 그대로 두고 다음 세 인덱스를 추가한다. 최초 기동 시 기존 행을 읽고 인덱스를 구축할 시간과 디스크 여유가 필요하다. 이 작업은 구형 투영의 revision을 생성하지 않는다.

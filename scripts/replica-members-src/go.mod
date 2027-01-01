@@ -2,7 +2,7 @@ module grant.local/replica-members
 
 go 1.27.5
 
-require github.com/mrchypark/rhiza v0.56.0
+require github.com/mrchypark/rhiza v0.57.0
 
 require (
 	cel.dev/expr v0.27.0 // indirect
