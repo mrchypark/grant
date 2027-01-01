@@ -1,6 +1,6 @@
 # Provider snapshot pagination and refresh
 
-Grant uses Rhiza v0.56.0 **framed snapshots**, not a management list
+Grant uses Rhiza v0.57.0 **framed snapshots**, not a management list
 cursor. The authorization unit is still the complete
 `provider_authz_projection` for one authenticated provider. Pages are
 transport frames within a response, not SQL offsets or separately usable
@@ -216,12 +216,18 @@ The [direct full-read query](../internal/grant/partition_direct.go)
 checks for a 10,001st matching row **inside the same strong statement**.
 For up to 10,000 rows it materializes JSON in rowid order, returning one
 row per cell up to 12 MiB of encoded row data and groups of up to 16
-above that size. For larger row counts it orders rowids and sequence
-numbers instead of materializing the entire JSON payload for sorting.
-It fetches each row by rowid during aggregation into groups of up to 16.
-All branches use one snapshot; the row-count test is not a separate RPC.
+above that size. For larger partitions it probes up to 70,001 matching
+rowids and chooses one of two paths in the same snapshot:
 
-Both paths enforce the 1 MiB limit per 16-row group, including JSON
+- **Dense:** If the count is at most 70,000 and `max(rowid) - min(rowid)
+  = count(*) - 1`, the matching rowids are contiguous. Starting at the
+  minimum rowid, the query aggregates consecutive ranges of up to 16 rows
+  in rowid order without sorting or numbering the full set of keys.
+- **Sparse fallback:** If there is a gap or the probe finds a 70,001st
+  row, the query orders and numbers matching rowids, then fetches each
+  row by rowid while aggregating groups of up to 16.
+
+All paths enforce the 1 MiB limit per 16-row group, including JSON
 framing, and the snapshot byte budget. The extra row in the source limit
 detects overflow rather than allowing truncation. The adapter restores
 the integer allow flag and preserves nulls before passing typed rows to
@@ -262,22 +268,62 @@ Set `GRANT_PARTITION_TIMING=1` on the source and learner processes you
 want to observe. Other values, including `true`, leave it off. Capture
 stderr separately per process. Each [timing line](../internal/grant/partition_timing.go)
 starts with `grant_partition_timing ` followed by JSON: `stage`, `provider`,
-`slot`, `at_ns` (stage end, Unix nanoseconds), `elapsed_ns` (local duration)
-and `rows`. Preserve the integer precision of timestamps and slots.
+`slot`, `at_ns` (event time, normally stage end, in Unix nanoseconds),
+`elapsed_ns` (local duration in nanoseconds) and `rows`. Preserve integer
+precision. Optional fields omit zero or empty values:
+
+- `deadline_ns` is the absolute Unix deadline in nanoseconds for a snapshot
+  stage (if set) or a learner sync start or failure. Source and learner
+  contexts need not have the same deadline.
+- `strong_query_ns` measures the full strong query call on probe, reuse
+  and SQL stages, including query failures. It is part of `elapsed_ns`,
+  not extra time. **It cannot distinguish SQL execution from the strong
+  read fence.** Probe and reuse elapsed time also includes marker checks
+  and, on a hit, copying the snapshot.
+- `retry_delay_ns` is the scheduled backoff on `learner_sync_failed`,
+  omitted if the parent was already canceled. It does not prove a retry ran.
+- `reason` is a failure category, not the raw error. Context failures use
+  `deadline_exceeded`, `canceled` or `context_failed`. Other query and sync
+  failures use `query_failed` and `sync_failed`, respectively. Decode checks
+  can report `row_limit`, `aggregate_shape`, `aggregate_invalid_or_oversized`,
+  `byte_limit`, `projection_validation` or `batch_size`.
 
 | Stage | What the interval covers |
 | --- | --- |
 | `watch` | Watch callback through each actual notification, including revision lookup and earlier notifications in that callback. Slot is the triggering event. Rows is zero. |
 | `watch_hint` | Only when the notified slot differs from the event slot. Same interval and end timestamp as `watch`, labeled with the actual hint slot. Do not count it as a second wakeup. |
+| `snapshot_gate`, `snapshot_gate_failed` | Wait to enter the reusable source's per-instance gate, or context failure while waiting or immediately after admission. Both have zero slot and rows. This is not a quorum fence. |
 | `snapshot_reuse` | Successful strong marker probe and snapshot copy. Rows counts reused projection rows; slot is the probe slot. |
 | `snapshot_probe`, `snapshot_probe_failed` | Probe requiring a full read (SQL result row count), or a probe query error (zero rows). A hit emits `snapshot_reuse` instead; a cold read needs no probe. |
 | `snapshot_sql`, `snapshot_sql_failed` | Direct full query success or error. Rows counts SQL results, not projection rows when grouped. |
 | `snapshot_decode`, `snapshot_decode_failed` | Source conversion and bounds checks after the query. Rows counts decoded projection rows and may be partial on failure. |
+| `learner_sync_start` | Start of a refresh attempt. `at_ns` is the start time and `elapsed_ns` is zero. |
+| `learner_sync_failed` | Attempt start through failed `Sync` return, excluding backoff. |
+| `learner_retry` | Previous failure to next attempt start, including logging and scheduling overhead. Only emitted if the loop starts another attempt after failure. |
 | `learner_receive` | Successful source callback, including any remote wait and transfer. This can overlap the source stages; it is not network time alone. |
 | `learner_install` | From callback return to successful SDK `Sync` completion. Not a measurement of index construction alone. |
 | `learner_publish` | From SDK completion through successful Grant validation and local publication. A cold rebaseline can also include swapping and closing learners. |
 
-Grant submits the three learner records only after successful publication,
+Only [RunRefresh](../internal/grant/partition_learner.go) emits
+`learner_sync_start`, `learner_sync_failed` and `learner_retry`. All three
+use zero for `slot` and `rows`; an attempt can fail before receiving a
+snapshot. The attempt timeout is 10 seconds plus any configured long-poll
+wait, subject to an earlier parent deadline.
+
+Each failure streak gets one fast retry. A successful `Sync` resets the
+streak. For refresh interval `I`, the first failure uses a base delay of
+`I` clamped to 20–100 ms. The second uses twice `max(I, 20 ms)`, not twice
+the shortened first delay. Each further consecutive failure doubles the
+base up to `max(30 s, 4 × I)`. The loop applies ±25% jitter **after** these
+limits. For example, with a 2 s interval, the first two scheduled delays
+are 75–125 ms and 3–5 s.
+
+The 125 ms first-retry bound applies only to the **scheduled delay**
+(`retry_delay_ns` on `learner_sync_failed`). The **actual gap**
+(`elapsed_ns` on `learner_retry`) runs from failure to the next attempt
+and can be longer. Cancellation can prevent that attempt entirely.
+
+Grant submits `learner_receive`, `learner_install` and `learner_publish` only after successful publication,
 preserving each stage's actual end time. A single successful callback,
 the ready SDK instance and the published view must agree on a nonempty
 source ID and nonzero slot. Rows counts returned snapshot rows. Guarded
@@ -294,7 +340,7 @@ not just SQLite or a single refresh.
 
 These are diagnostic samples, not an audit trail. Source timings can
 appear on errors; failed attempts may lack later stages. No attempt ID,
-lineage or outcome is logged. Provider and slot alone cannot uniquely
+lineage or authorization outcome is logged. Provider and slot alone cannot uniquely
 join retries or prove that a revoke was enforced. Do not sum overlapping
 intervals or subtract wall clocks across hosts. Protect logs containing
 provider IDs. Producers enqueue without waiting for stderr. A background

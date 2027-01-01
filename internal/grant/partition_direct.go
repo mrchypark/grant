@@ -10,22 +10,33 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mrchypark/rhiza"
 	"github.com/mrchypark/rhiza/pkg/partition"
 )
 
-// DB.Query allows 10,000 rows and 16 MiB including result overhead. Probe
-// only keys up to row 10,001, and use mutually exclusive LIMITs within one
-// strong statement. Small partitions retain the 12 MiB ungrouped fast path.
-// For larger ones sort only rowids and sequence numbers, fetching each
-// payload by rowid at aggregation time in the very same snapshot.
+const directProjectionColumns = "partition_id,entry_key,entry_kind,organization_id,subject_type,subject_id,application_id,action_id,resource_type,resource_id,allow,valid_from,valid_until,payload_json"
+
+// DB.Query allows 10,000 rows and 16 MiB including result overhead. Keep
+// the small (up to 12 MiB ungrouped), dense and sparse paths mutually
+// exclusive in one strong statement. For large partitions, count at most
+// max+1 matching keys. Unique rowids fill [lo, hi] iff the span equals
+// the count and the probe did not overflow. Only then can we stream
+// 16-row ranges relative to lo without sorting or numbering all keys.
+// Gaps or overflow require the ordered sparse path, including its extra
+// row for detecting truncation.
 func (s *Store) directPartitionSnapshot(ctx context.Context, sourceID, providerID string) (partition.Snapshot, error) {
 	sqlStart := time.Now()
-	const columns = "partition_id,entry_key,entry_kind,organization_id,subject_type,subject_id,application_id,action_id,resource_type,resource_id,allow,valid_from,valid_until,payload_json"
 	const query = `WITH large AS MATERIALIZED (
     SELECT EXISTS(SELECT 1 FROM provider_authz_projection
                   WHERE partition_id COLLATE BINARY = ? LIMIT 1 OFFSET 10000) AS big
+), dense AS MATERIALIZED (
+    SELECT min(rid) AS lo, max(rid) AS hi FROM (
+        SELECT rowid AS rid FROM provider_authz_projection WHERE partition_id COLLATE BINARY = ?
+        LIMIT (SELECT CASE WHEN big THEN ? ELSE 0 END FROM large)
+    )
+    HAVING count(*) BETWEEN 1 AND ? AND max(rid)-min(rid) = count(*)-1
 ), payload AS MATERIALIZED (
-    SELECT rowid AS pos, json_array(` + columns + `) AS raw
+    SELECT rowid AS pos, json_array(` + directProjectionColumns + `) AS raw
     FROM provider_authz_projection WHERE partition_id COLLATE BINARY = ?
     ORDER BY rowid LIMIT (SELECT CASE WHEN big THEN 0 ELSE 10000 END FROM large)
 ), size AS MATERIALIZED (
@@ -44,27 +55,49 @@ SELECT * FROM (
 )
 UNION ALL
 SELECT * FROM (
+    SELECT (
+        SELECT '[' || group_concat(json_array(` + directProjectionColumns + `), ',' ORDER BY rowid) || ']'
+        FROM provider_authz_projection NOT INDEXED
+        WHERE rowid BETWEEN first AND CASE WHEN hi-first < 16 THEN hi ELSE first+15 END
+          AND partition_id COLLATE BINARY = ?
+    ) FROM (
+        SELECT rowid AS first, (SELECT hi FROM dense) AS hi
+        FROM provider_authz_projection NOT INDEXED
+        WHERE rowid BETWEEN (SELECT lo FROM dense) AND (SELECT hi FROM dense)
+          AND (rowid-(SELECT lo FROM dense))%16 = 0
+    ) ORDER BY first
+)
+UNION ALL
+SELECT * FROM (
     SELECT '[' || group_concat((
-        SELECT json_array(` + columns + `) FROM provider_authz_projection WHERE rowid = rid
+        SELECT json_array(` + directProjectionColumns + `) FROM provider_authz_projection WHERE rowid = rid
     ), ',' ORDER BY seq) || ']' FROM (
         SELECT rowid AS rid, row_number() OVER (ORDER BY rowid) AS seq
         FROM provider_authz_projection WHERE partition_id COLLATE BINARY = ?
-        ORDER BY rowid LIMIT (SELECT CASE WHEN big THEN ? ELSE 0 END FROM large)
+        ORDER BY rowid LIMIT (SELECT CASE WHEN big AND NOT EXISTS(SELECT 1 FROM dense) THEN ? ELSE 0 END FROM large)
     ) GROUP BY (seq-1)/16 ORDER BY (seq-1)/16
 )`
-	result, err := s.QueryRaw(ctx, ReadStrong, query, providerID, providerID, providerID, partitionMaxRows+1)
+	result, err := s.QueryRaw(ctx, ReadStrong, query,
+		providerID, providerID, partitionMaxRows+1, partitionMaxRows, // large, dense
+		providerID, providerID, providerID, partitionMaxRows+1) // small, ranges, sparse
+	queryEnd := time.Now()
 	if err != nil {
-		partitionTiming("snapshot_sql_failed", providerID, result.AppliedSlot, sqlStart, len(result.Rows))
+		snapshotTiming(ctx, "snapshot_sql_failed", providerID, result.AppliedSlot, sqlStart, queryEnd, len(result.Rows), snapshotFailureReason(err, "query_failed"))
 		return partition.Snapshot{}, err
 	}
-	partitionTiming("snapshot_sql", providerID, result.AppliedSlot, sqlStart, len(result.Rows))
+	snapshotTiming(ctx, "snapshot_sql", providerID, result.AppliedSlot, sqlStart, queryEnd, len(result.Rows), "")
+	return decodeDirectSnapshot(ctx, sourceID, providerID, result)
+}
+
+func decodeDirectSnapshot(ctx context.Context, sourceID, providerID string, result rhiza.QueryResponse) (partition.Snapshot, error) {
 	decodeStart := time.Now()
 	decodeStage := "snapshot_decode_failed"
+	reason := ""
 	var rows [][]any
 	defer func() {
-		partitionTiming(decodeStage, providerID, result.AppliedSlot, decodeStart, len(rows))
+		snapshotTiming(ctx, decodeStage, providerID, result.AppliedSlot, decodeStart, time.Time{}, len(rows), reason)
 	}()
-	cols := strings.Split(columns, ",")
+	cols := strings.Split(directProjectionColumns, ",")
 	// SQLite emits ["partition",...] for individual rows and [[...],...]
 	// for batches. Keep the original byte accounting even for single rows.
 	width := 16
@@ -76,6 +109,7 @@ SELECT * FROM (
 	}
 	// Bound preallocation before decoding. Only the final group may be partial.
 	if len(result.Rows) > (partitionMaxRows+width-1)/width {
+		reason = "row_limit"
 		return partition.Snapshot{}, fmt.Errorf("partition exceeds %d rows", partitionMaxRows)
 	}
 	rows = make([][]any, len(result.Rows)*width)
@@ -91,13 +125,16 @@ SELECT * FROM (
 	var groupBytes int
 	for i, group := range result.Rows {
 		if err := ctx.Err(); err != nil {
+			reason = snapshotFailureReason(err, "context_failed")
 			return partition.Snapshot{}, err
 		}
 		if len(group) != 1 {
+			reason = "aggregate_shape"
 			return partition.Snapshot{}, fmt.Errorf("invalid projection aggregate")
 		}
 		raw, ok := group[0].(string)
 		if !ok || len(raw) > 1<<20 || len(raw) > remaining || !utf8.ValidString(raw) {
+			reason = "aggregate_invalid_or_oversized"
 			return partition.Snapshot{}, fmt.Errorf("invalid or oversized projection aggregate")
 		}
 		remaining -= len(raw)
@@ -111,6 +148,7 @@ SELECT * FROM (
 			groupBytes += len(raw) + framing
 			remaining -= framing
 			if groupBytes > 1<<20 || remaining < 0 {
+				reason = "byte_limit"
 				return partition.Snapshot{}, fmt.Errorf("oversized projection aggregate")
 			}
 		}
@@ -119,12 +157,15 @@ SELECT * FROM (
 		decoder.Reset(&input)
 		n, err := decodeProjectionBatch(decoder, rows[len(rows):len(rows)+width], providerID)
 		if err != nil {
+			reason = "projection_validation"
 			return partition.Snapshot{}, err
 		}
 		if n < width && i+1 != len(result.Rows) {
+			reason = "batch_size"
 			return partition.Snapshot{}, fmt.Errorf("invalid projection batch size")
 		}
 		if len(rows)+n > partitionMaxRows {
+			reason = "row_limit"
 			return partition.Snapshot{}, fmt.Errorf("partition exceeds %d rows", partitionMaxRows)
 		}
 		rows = rows[:len(rows)+n]
